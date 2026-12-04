@@ -161,6 +161,7 @@ def summarize(path):
     last_lab_delay = None
     last_ventilator_failure = None
     last_dialysis_failure = None
+    last_cardiac_arrest = None
     last_partition = None
     last_dropout = None
     last_alarm_storm = None
@@ -243,6 +244,8 @@ def summarize(path):
                 last_ventilator_failure = obj["ventilator_failure"]
             if isinstance(obj.get("dialysis_failure"), dict):
                 last_dialysis_failure = obj["dialysis_failure"]
+            if isinstance(obj.get("cardiac_arrest"), dict):
+                last_cardiac_arrest = obj["cardiac_arrest"]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
             if isinstance(obj.get("dropout"), dict):
@@ -1206,6 +1209,30 @@ def summarize(path):
                 ),
             }
             if last_dialysis_failure is not None
+            else None
+        ),
+        # Cardiac-arrest totals from the last tick: how many
+        # beds have a patient in arrest, how many are drifting
+        # off a beating heart, the largest drift per vital,
+        # and each drifting bed's drift — so a run's arrests
+        # and their clinical cost are visible without replaying
+        # every tick.
+        "cardiac_arrest": (
+            {
+                "beds_affected": (
+                    last_cardiac_arrest["beds_affected"]
+                ),
+                "beds_drifting": (
+                    last_cardiac_arrest["beds_drifting"]
+                ),
+                "max_drift": last_cardiac_arrest["max_drift"],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_cardiac_arrest["beds"]
+                    if b["drifting"]
+                },
+            }
+            if last_cardiac_arrest is not None
             else None
         ),
     }

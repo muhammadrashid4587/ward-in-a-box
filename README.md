@@ -15,7 +15,9 @@ locally, pharmacy stockouts, infusion pump failures that stop
 a patient's drug mid-infusion, ventilator failures that leave a
 ventilated patient losing saturation and breathing faster,
 dialysis failures that leave a patient off renal replacement
-with a climbing heart rate and blood pressure, and
+with a climbing heart rate and blood pressure, cardiac
+arrests that stop a patient's heart beating effectively,
+and
 lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
 CLI runs a scenario file.
@@ -353,6 +355,20 @@ python3 -m ward.cli scenarios/dialysis-failure.json --seed 42
 # endpoint; a dead endpoint is logged, never fatal)
 python3 -m ward.cli scenarios/dialysis-failure-hooks.json --seed 42
 
+# Cardiac arrest: bed 0's heart stops beating effectively
+# from 5 s to 60 s — a cardiac_arrest alarm raises at 5 s and
+# clears at 60 s, the patient's heart rate falls 1.0 bpm a tick
+# to -55.0 by 59 s — reading 30.0, the plausible floor, with the
+# NEWS2 heart-rate component at 3 — the SpO2 falls 0.25 points
+# a tick to -13.75 — reading 82.42 with the NEWS2 SpO2
+# component at 3 — and the respiratory rate falls 0.3 a tick to
+# -16.5 — reading 6.0 with the NEWS2 respiratory-rate component
+# at 3, score 9 (high) — then all three recover 0.5 a tick once
+# the arrest ends, the SpO2 drift gone at 87 s, the
+# respiratory-rate drift at 92 s, and the heart rate back to zero
+# at 169 s, while bed 1, not targeted, is untouched
+python3 -m ward.cli scenarios/cardiac-arrest.json --seed 42
+
 # Alarm-storm hooks: an alarm storm on beds 0-2 from 10 s,
 # with the storm starting at 12 s — when the 10th alarm in
 # 60 s lands — and ending at 73 s, once the burst has aged
@@ -570,6 +586,13 @@ python3 -m ward.cli scenarios/example.json --seed 42
   many machines are down, how many beds are drifting, and
   the largest drift per vital — as JSON
   (503 while partitioned)
+- `GET /cardiac-arrest` — per-bed cardiac-arrest state:
+  whether the patient is in arrest, when the arrest ends,
+  and how far each vital has drifted for want of a beating
+  heart, plus ward totals — how many beds have a patient in
+  arrest, how many beds are drifting, and the largest drift
+  per vital — as JSON
+  (503 while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -752,6 +775,7 @@ summary from `/news2`, and the sensor-drift summary from
 `/pump-failure`, and the lab-delay summary from `/lab-delay`,
 and the ventilator-failure summary from `/ventilator-failure`,
 and the dialysis-failure summary from `/dialysis-failure`,
+and the cardiac-arrest summary from `/cardiac-arrest`,
 and the partition summary from `/partition`,
 and the alarm-storm summary from `/alarm-storm`,
 so a client gets bed occupancy, vitals, alarms, staffing,
@@ -969,6 +993,23 @@ Chaos types:
   and is untouched. Once the machine is running again the
   drift recovers at `recovery_rate` per second. See Dialysis
   failure below.
+- `cardiac_arrest` — a patient's heart stops beating
+  effectively for `duration` seconds; needs
+  `"cardiac_arrest"`, a map with `"drift"` (a map of vital
+  to drift rate per second, required — for example
+  `{"heart_rate": -1.0, "spo2": -0.25, "resp_rate": -0.3}`),
+  and `"recovery_rate"` (how fast each vital's drift shrinks
+  back per second once the arrest is over, default the
+  largest absolute drift rate). While the arrest runs the
+  patient drifts: their true vitals move by the configured
+  rates per second, the alarms, the NEWS2 score, trend
+  alerts, and escalations all respond, and a
+  `cardiac_arrest` alarm raises until the arrest ends. Any
+  patient can arrest — there is no device to be on, so no
+  bed is exempt — and which patient is affected is the
+  event's target beds. Once the arrest is over the drift
+  recovers at `recovery_rate` per second, the return of
+  spontaneous circulation. See Cardiac arrest below.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -2324,6 +2365,71 @@ example: over a seeded 70-tick run the same ward as
 and restarts it at 60 s — POSTed to the configured webhook,
 with 2 hook deliveries invoked and 0 failed against a stub
 server.
+
+## Cardiac arrest
+
+A `cardiac_arrest` chaos event stops a patient's heart beating
+effectively for a window — so the patient drifts off a beating
+heart:
+
+```json
+{"type": "cardiac_arrest", "at": 5, "duration": 55,
+ "cardiac_arrest": {"drift": {"heart_rate": -1.0, "spo2": -0.25,
+                              "resp_rate": -0.3},
+                    "recovery_rate": 0.5}}
+```
+
+Any patient can arrest: there is no device to be on, so no
+patient flag gates the event — which patient is affected is
+the event's target beds, and a bed the event does not target
+is untouched. While the arrest runs, the patient's true vitals
+move by the configured `drift` rates per second — the heart
+rate falls toward asystole, the saturation falls as no blood
+is moving, and the respiratory rate falls as breathing stops
+— so the bradycardia and low_spo2 alarms, the NEWS2 score,
+trend alerts, and escalations all respond exactly as they
+would to a patient genuinely arresting, and a
+`cardiac_arrest` alarm raises the tick the arrest starts and
+clears the tick it ends. It is a real change, not a sensor
+error: the drift is added to the patient's walked vitals,
+like the dialysis-failure drift, and the reported reading is
+still clamped inside the plausible envelope — a long arrest
+at a steep rate holds the heart rate at the 30 bpm floor
+rather than reporting something no monitor would ever show.
+Once the arrest is over the drift shrinks back toward zero
+at `recovery_rate` per second, the return of spontaneous
+circulation. The drift is cleared on a new admission, like
+the oxygen deficit — and an arrest still running starts
+drifting the new patient again from zero. Every reading
+carries its drift (`"cardiac_arrest_drift"`), every snapshot
+carries a `"cardiac_arrest"` object with the per-bed arrest
+state — whether the patient is in arrest, when the arrest
+ends, and how far each vital has drifted — and ward totals
+(how many beds have a patient in arrest, how many beds are
+drifting, and the largest drift per vital), served on its own
+by `GET /cardiac-arrest` and carried in every WebSocket
+frame, and the run summary (`--summary`) reports the same
+totals from the last tick. One honest limitation, shared with
+the dialysis failure: the drift has no cap of its own — a
+very long arrest keeps drifting the patient until it ends,
+and only the plausible-envelope clamp on the reported reading
+bounds it, so a scenario with a long window should use a
+modest rate. There are no cardiac-arrest hooks yet — the
+arrest is recorded in the summary, the snapshots, and the run
+summary, but nothing is POSTed to a webhook when one starts
+or ends. See `scenarios/cardiac-arrest.json` for a runnable
+example: over a seeded 200-tick run bed 0 arrests from 5 s to
+60 s, the `cardiac_arrest` alarm raises at 5 s and clears at
+60 s, the patient's heart rate falls 1.0 bpm a tick to -55.0
+at 59 s — reading 30.0, the plausible floor, with the NEWS2
+heart-rate component at 3 — the SpO2 falls 0.25 points a tick
+to -13.75 — reading 82.42 with the NEWS2 SpO2 component at
+3 — and the respiratory rate falls 0.3 a tick to -16.5 —
+reading 6.0 with the NEWS2 respiratory-rate component at 3,
+score 9 (high) — then all three recover 0.5 a tick once the
+arrest ends, the SpO2 drift gone at 87 s, the respiratory-rate
+drift at 92 s, and the heart rate back to zero at 169 s, while
+bed 1, not targeted, never drifts.
 
 ## Lab-result delay
 
@@ -5152,3 +5258,15 @@ the hook totals.
   snapshots, WebSocket frames, and the run summary
   keep both shifts')
   — done in v0.94.0
+- Cardiac arrest (a chaos event that stops a patient's
+  heart beating effectively for a window — the heart rate,
+  SpO2, and respiratory rate drift down by configured rates
+  per second, so the bradycardia and low_spo2 alarms, the
+  NEWS2 score, trend alerts, and escalations all respond,
+  and a `cardiac_arrest` alarm raises until the arrest ends,
+  with the drift recovering at a configured rate once it is
+  over; any patient can arrest, so the event targets beds
+  directly with no device flag to gate on; in every snapshot,
+  WebSocket frame, a `GET /cardiac-arrest` endpoint, and the
+  run summary — hooks not yet, that is the next version)
+  — done in v0.95.0

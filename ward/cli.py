@@ -172,6 +172,7 @@ def load_scenario(path):
                     lab=ev.get("lab"),
                     ventilator=ev.get("ventilator"),
                     dialysis=ev.get("dialysis"),
+                    cardiac_arrest=ev.get("cardiac_arrest"),
                 )
             )
         except KeyError as e:

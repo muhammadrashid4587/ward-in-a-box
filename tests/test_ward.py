@@ -13556,6 +13556,412 @@ class TestVentilatorFailure(unittest.TestCase):
         self.assertEqual(snaps, snaps2)
 
 
+class TestCardiacArrest(unittest.TestCase):
+    # A cardiac arrest: bed 0's heart stops beating
+    # effectively from t=5 for 55 s, so the patient drifts —
+    # their heart rate falls 1.0 bpm a tick, their SpO2 0.25
+    # points a tick, and their respiratory rate 0.3 a tick
+    # while the arrest runs, then all three recover 0.5 a
+    # tick once it is over — and a cardiac_arrest alarm
+    # raises until the arrest ends. Bed 1, not targeted, is
+    # untouched.
+    ARREST = {
+        "drift": {"heart_rate": -1.0, "spo2": -0.25, "resp_rate": -0.3},
+        "recovery_rate": 0.5,
+    }
+
+    def _arrest_ward(self):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "cardiac_arrest",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    cardiac_arrest=self.ARREST,
+                )
+            ],
+            seed=42,
+        )
+
+    def test_cardiac_arrest_config_validation(self):
+        # A cardiac-arrest event needs a cardiac_arrest config.
+        with self.assertRaises(ValueError):
+            ChaosEvent("cardiac_arrest", at=0, duration=10, bed=0)
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "cardiac_arrest",
+                at=0,
+                duration=10,
+                bed=0,
+                cardiac_arrest="heart_rate",
+            )
+        # The drift map is required: unknown vitals and all-zero
+        # rates are rejected, like a sensor drift.
+        for bad_drift in (None, {}, {"heart_rate": 0}, {"wbc": 0.5}):
+            with self.assertRaises(ValueError):
+                ChaosEvent(
+                    "cardiac_arrest",
+                    at=0,
+                    duration=10,
+                    bed=0,
+                    cardiac_arrest={"drift": bad_drift},
+                )
+        # The recovery rate must be positive too.
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "cardiac_arrest",
+                at=0,
+                duration=10,
+                bed=0,
+                cardiac_arrest={
+                    "drift": {"heart_rate": -1.0},
+                    "recovery_rate": 0,
+                },
+            )
+        # Defaults: the recovery rate is the largest absolute
+        # drift rate unless told otherwise.
+        ev = ChaosEvent(
+            "cardiac_arrest",
+            at=0,
+            duration=10,
+            bed=0,
+            cardiac_arrest={"drift": {"heart_rate": -1.0, "spo2": -0.25}},
+        )
+        self.assertEqual(
+            ev.cardiac_arrest,
+            {
+                "drift": {"heart_rate": -1.0, "spo2": -0.25},
+                "recovery_rate": 1.0,
+            },
+        )
+        ev = ChaosEvent(
+            "cardiac_arrest",
+            at=0,
+            duration=10,
+            bed=0,
+            cardiac_arrest=self.ARREST,
+        )
+        self.assertEqual(ev.cardiac_arrest, self.ARREST)
+
+    def test_vitals_drift_while_arrested(self):
+        ward = self._arrest_ward()
+        snaps = [ward.tick() for _ in range(60)]
+        # Nothing drifts before the arrest starts at t=5.
+        self.assertEqual(
+            snaps[3]["beds"][0]["cardiac_arrest_drift"], {}
+        )
+        # The drift ramps exactly: heart rate 1.0 bpm a tick
+        # down, SpO2 0.25 points a tick down, and respiratory
+        # rate 0.3 a tick down from t=5, so -55.0, -13.75, and
+        # -16.5 by t=59 — and the reported vitals carry it,
+        # while the control bed never drifts.
+        self.assertEqual(
+            snaps[4]["beds"][0]["cardiac_arrest_drift"],
+            {"heart_rate": -1.0, "spo2": -0.25, "resp_rate": -0.3},
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0]["cardiac_arrest_drift"],
+            {"heart_rate": -55.0, "spo2": -13.75, "resp_rate": -16.5},
+        )
+        # The heart rate has fallen to the plausible floor.
+        self.assertEqual(snaps[58]["beds"][0]["heart_rate"], 30.0)
+        self.assertEqual(snaps[58]["beds"][0]["spo2"], 82.42)
+        self.assertEqual(snaps[58]["beds"][0]["resp_rate"], 6.0)
+        self.assertTrue(
+            all(
+                s["beds"][1]["cardiac_arrest_drift"] == {}
+                for s in snaps
+            )
+        )
+        # The drift is a real arrest: every NEWS2 component the
+        # drift touches climbs with it, to 3 each and a score of
+        # 9 (high) at t=59.
+        self.assertEqual(
+            snaps[58]["beds"][0]["news2"]["components"]["heart_rate"],
+            3,
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0]["news2"]["components"]["spo2"], 3
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0]["news2"]["components"]["resp_rate"],
+            3,
+        )
+        self.assertEqual(snaps[58]["beds"][0]["news2"]["score"], 9)
+        # The per-bed detail: the arrest window and the drift.
+        detail = snaps[29]["cardiac_arrest"]["beds"][0]
+        self.assertTrue(detail["arrest_active"])
+        self.assertEqual(detail["arrest_until"], 60.0)
+        self.assertEqual(
+            detail["drift"],
+            {"heart_rate": -26.0, "spo2": -6.5, "resp_rate": -7.8},
+        )
+        self.assertTrue(detail["drifting"])
+        summary = snaps[29]["cardiac_arrest"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"heart_rate": -26.0, "spo2": -6.5, "resp_rate": -7.8},
+        )
+
+    def test_cardiac_arrest_alarm(self):
+        ward = self._arrest_ward()
+        snaps = [ward.tick() for _ in range(200)]
+        # The alarm raises the tick the arrest starts and
+        # clears the tick it ends — the control bed never
+        # alarms.
+        self.assertNotIn(
+            "cardiac_arrest", snaps[3]["beds"][0]["alarms"]
+        )
+        self.assertIn(
+            "cardiac_arrest", snaps[4]["beds"][0]["alarms"]
+        )
+        self.assertIn(
+            "cardiac_arrest", snaps[58]["beds"][0]["alarms"]
+        )
+        self.assertNotIn(
+            "cardiac_arrest", snaps[59]["beds"][0]["alarms"]
+        )
+        self.assertTrue(
+            all(
+                "cardiac_arrest" not in s["beds"][1]["alarms"]
+                for s in snaps
+            )
+        )
+        history = list(ward.monitors[0].alarm_history)
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "cardiac_arrest"],
+            [{"alarm": "cardiac_arrest", "raised_t": 5.0,
+              "cleared_t": 60.0}],
+        )
+        # The drift itself trips the clinical alarms: low_spo2
+        # as the saturation falls below 90, bradycardia as the
+        # heart rate falls below 50.
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "low_spo2"][0],
+            {"alarm": "low_spo2", "raised_t": 31.0,
+             "cleared_t": 72.0},
+        )
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "bradycardia"][0],
+            {"alarm": "bradycardia", "raised_t": 32.0,
+             "cleared_t": 116.0},
+        )
+
+    def test_drift_recovers_after_arrest_ends(self):
+        ward = self._arrest_ward()
+        snaps = [ward.tick() for _ in range(200)]
+        # The arrest ends at t=60: all three drifts shrink 0.5
+        # a tick from -55.0, -13.75, and -16.5, so -54.5, -13.25,
+        # and -16.0 at t=60, the SpO2 drift is gone at t=87, the
+        # respiratory-rate drift at t=92, and the heart-rate
+        # drift — the largest one — at t=169.
+        self.assertEqual(
+            snaps[59]["beds"][0]["cardiac_arrest_drift"],
+            {"heart_rate": -54.5, "spo2": -13.25, "resp_rate": -16.0},
+        )
+        self.assertEqual(
+            snaps[86]["beds"][0]["cardiac_arrest_drift"],
+            {"heart_rate": -41.0, "resp_rate": -2.5},
+        )
+        self.assertEqual(
+            snaps[91]["beds"][0]["cardiac_arrest_drift"],
+            {"heart_rate": -38.5},
+        )
+        self.assertEqual(
+            snaps[167]["beds"][0]["cardiac_arrest_drift"],
+            {"heart_rate": -0.5},
+        )
+        self.assertEqual(
+            snaps[168]["beds"][0]["cardiac_arrest_drift"], {}
+        )
+        self.assertFalse(
+            snaps[168]["cardiac_arrest"]["beds"][0]["drifting"]
+        )
+        self.assertEqual(
+            snaps[168]["cardiac_arrest"]["beds_drifting"], 0
+        )
+        self.assertEqual(
+            snaps[168]["cardiac_arrest"]["max_drift"], {}
+        )
+
+    def test_drift_clears_on_new_admission(self):
+        ward = Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "cardiac_arrest",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    cardiac_arrest=self.ARREST,
+                )
+            ],
+            seed=42,
+            cleaning_s=1.0,
+        )
+        for _ in range(30):
+            ward.tick()
+        m = ward.monitors[0]
+        self.assertEqual(
+            m.cardiac_arrest_drift,
+            {"heart_rate": -26.0, "spo2": -6.5, "resp_rate": -7.8},
+        )
+        # Discharged, cleaned, and re-admitted — the new patient
+        # starts with no drift, even though the arrest is still
+        # running.
+        ward.discharge(0)
+        ward.tick()
+        ward.admit(0, profile="stable")
+        self.assertEqual(m.cardiac_arrest_drift, {})
+
+    def test_cardiac_arrest_summary_and_endpoint(self):
+        ward = self._arrest_ward()
+        snaps = [ward.tick() for _ in range(40)]
+        summary = snaps[39]["cardiac_arrest"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"heart_rate": -36.0, "spo2": -9.0, "resp_rate": -10.8},
+        )
+        server, port = serve_in_thread(ward)
+        try:
+            status, body = get(port, "/cardiac-arrest")
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                json.loads(body)["beds"][0]["drift"],
+                {"heart_rate": -36.0, "spo2": -9.0, "resp_rate": -10.8},
+            )
+            self.assertEqual(
+                json.loads(body)["beds_affected"], 1
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        # 503 while partitioned, like the other live endpoints.
+        partitioned = Ward(
+            beds=2,
+            chaos=[ChaosEvent("partition", at=1, duration=5)],
+            seed=4,
+        )
+        partitioned.tick()  # t=1: partitioned
+        server, port = serve_in_thread(partitioned)
+        try:
+            status, body = get(port, "/cardiac-arrest")
+            self.assertEqual(status, 503)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_summary_reports_cardiac_arrest(self):
+        ward = self._arrest_ward()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        with Recorder(path, ward.beds, ward.rate_hz, seed=42) as rec:
+            ward.recorder = rec
+            for _ in range(40):
+                ward.tick()
+        summary = summarize(path)
+        self.assertEqual(
+            summary["cardiac_arrest"],
+            {
+                "beds_affected": 1,
+                "beds_drifting": 1,
+                "max_drift": {
+                    "heart_rate": -36.0,
+                    "spo2": -9.0,
+                    "resp_rate": -10.8,
+                },
+                "beds": {
+                    "0": {
+                        "heart_rate": -36.0,
+                        "spo2": -9.0,
+                        "resp_rate": -10.8,
+                    }
+                },
+            },
+        )
+
+    def test_websocket_carries_cardiac_arrest(self):
+        ward = self._arrest_ward()
+        for _ in range(10):
+            ward.tick()  # t=10: the drift is -6.0 HR, -1.5 SpO2, -1.8 resp
+        server, port = serve_in_thread(ward)
+        try:
+            ws = WsClient(port)
+            try:
+                msg = json.loads(ws.read_until_opcode(1))
+                # The frame is the next tick, t=11, so the drift
+                # has grown one more step past the t=10 tick.
+                self.assertEqual(
+                    msg["cardiac_arrest"]["beds_affected"], 1
+                )
+                self.assertEqual(
+                    msg["cardiac_arrest"]["beds"][0]["drift"],
+                    {"heart_rate": -7.0, "spo2": -1.75, "resp_rate": -2.1},
+                )
+                self.assertEqual(
+                    msg["beds"][0]["cardiac_arrest_drift"],
+                    {"heart_rate": -7.0, "spo2": -1.75, "resp_rate": -2.1},
+                )
+            finally:
+                ws.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_scenario_file_loads_and_runs(self):
+        cfg = load_scenario("scenarios/cardiac-arrest.json")
+        self.assertEqual(len(cfg["chaos"]), 1)
+        self.assertEqual(cfg["chaos"][0].type, "cardiac_arrest")
+        self.assertEqual(cfg["chaos"][0].cardiac_arrest, self.ARREST)
+        ward = build_ward(cfg, seed=42)
+        snaps = [ward.tick() for _ in range(200)]
+        # Bed 0 arrests from t=5 to t=60 — the heart rate falls
+        # 1.0 bpm a tick, the SpO2 0.25 points a tick, and the
+        # respiratory rate 0.3 a tick, to -55.0, -13.75, and
+        # -16.5 at t=59, then all three recover 0.5 a tick once
+        # the arrest ends and are back to zero by t=169, while
+        # bed 1, not targeted, never drifts.
+        self.assertEqual(
+            snaps[58]["cardiac_arrest"]["beds_affected"], 1
+        )
+        self.assertEqual(
+            snaps[58]["cardiac_arrest"]["beds_drifting"], 1
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0]["cardiac_arrest_drift"],
+            {"heart_rate": -55.0, "spo2": -13.75, "resp_rate": -16.5},
+        )
+        self.assertEqual(
+            snaps[58]["beds"][1]["cardiac_arrest_drift"], {}
+        )
+        self.assertEqual(
+            snaps[167]["beds"][0]["cardiac_arrest_drift"],
+            {"heart_rate": -0.5},
+        )
+        self.assertEqual(
+            snaps[168]["beds"][0]["cardiac_arrest_drift"], {}
+        )
+        # The cardiac_arrest alarm raises at 5 s and clears
+        # at 60 s, when the arrest ends.
+        self.assertEqual(
+            [a for a in ward.monitors[0].alarm_history
+             if a["alarm"] == "cardiac_arrest"],
+            [{"alarm": "cardiac_arrest", "raised_t": 5.0,
+              "cleared_t": 60.0}],
+        )
+        # Seeded, so a second run reproduces every tick.
+        ward2 = build_ward(cfg, seed=42)
+        snaps2 = [ward2.tick() for _ in range(200)]
+        self.assertEqual(snaps, snaps2)
+
+
 class TestDialysisFailure(unittest.TestCase):
     # A dialysis failure: bed 0's dialysis machine stops from
     # t=5 for 55 s, so the patient loses renal replacement —
