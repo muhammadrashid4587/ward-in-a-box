@@ -633,6 +633,24 @@ python3 -m ward.cli scenarios/example.json --seed 42
   are not per bed. Snapshots, WebSocket frames, and the run
   summary keep the whole-ward summary — a per-bed filter
   there would hide the ward the snapshot is about.
+  `GET /alarm-storm?shift=night` returns the same summary
+  for one shift only — the storms with a bed whose last
+  ack landed on that shift, each with only the beds that
+  shift cleared, the acknowledgement totals over those
+  storms, that shift's per-bed totals, slowest-bed alerts,
+  alert history, and episode counts, and only the events
+  naming that shift (400 for a shift that is not day or
+  night, or for a bed combined with a shift, 503 while
+  partitioned). A shift with no ack on it yet gets empty
+  storms, totals, alerts, history, and events — except
+  that a storm still open belongs to the shift on duty
+  now, even before any of its alarms has been acked, so
+  it shows as active there with empty beds until a bed's
+  alarms are acked. The hook totals stay ward-wide: hook
+  deliveries are not per bed or per shift. Snapshots,
+  WebSocket frames, and the run summary keep the
+  whole-ward summary — a per-shift filter there would hide
+  the ward the snapshot is about.
 
 A reading looks like:
 
@@ -4871,7 +4889,15 @@ the hook totals.
   the hook totals stay ward-wide, and snapshots, WebSocket
   frames, and the run summary keep the whole-ward summary)
   — done in v0.83.0
-- Next: alarm-storm summary filtered by shift, so
+- Alarm-storm summary filtered by shift, so
   `GET /alarm-storm?shift=night` returns the storms, ack
   totals, and slowest-bed alerts for the shift on duty
-  when each bed's last ack landed
+  when each bed's last ack landed (400 for a shift that is
+  not day or night, or for a bed combined with a shift;
+  the hook totals stay ward-wide, and snapshots, WebSocket
+  frames, and the run summary keep the whole-ward summary)
+  — done in v0.84.0
+- Next: alarm-storm summary filtered by bed and shift
+  together, so `GET /alarm-storm?bed=N&shift=night`
+  returns one bed's storms, ack totals, and slowest-bed
+  alerts for one shift only

@@ -189,12 +189,31 @@ def make_handler(ward):
                 if ward.partitioned:
                     self._send_json(503, {"error": "partitioned"})
                     return
-                raw = query.get("bed", [None])[0]
-                if raw is None:
+                raw_bed = query.get("bed", [None])[0]
+                raw_shift = query.get("shift", [None])[0]
+                if raw_bed is None and raw_shift is None:
                     self._send_json(200, ward.alarm_storm_summary())
                     return
+                if raw_bed is not None and raw_shift is not None:
+                    self._send_json(
+                        400,
+                        {"error": "bed and shift cannot be combined"},
+                    )
+                    return
+                if raw_shift is not None:
+                    if raw_shift not in ("day", "night"):
+                        self._send_json(
+                            400,
+                            {"error": "shift must be day or night"},
+                        )
+                        return
+                    self._send_json(
+                        200,
+                        ward.alarm_storm_summary(shift=raw_shift),
+                    )
+                    return
                 try:
-                    bed_id = int(raw)
+                    bed_id = int(raw_bed)
                 except ValueError:
                     self._send_json(400, {"error": "bed must be an integer"})
                     return
@@ -203,7 +222,7 @@ def make_handler(ward):
                         200, ward.alarm_storm_summary(bed_id)
                     )
                 except ValueError:
-                    self._send_json(404, {"error": "no bed %s" % raw})
+                    self._send_json(404, {"error": "no bed %s" % raw_bed})
             elif path == "/stream":
                 if ward.partitioned:
                     self._send_json(503, {"error": "partitioned"})
