@@ -607,7 +607,10 @@ python3 -m ward.cli scenarios/example.json --seed 42
   shift (a bed's own per-bed-per-shift threshold for that
   shift where one is set, else its per-bed threshold,
   else that shift's per-shift threshold, else the
-  ward-wide one),
+  ward-wide one), and a filtered summary narrows those
+  maps to the bed or shift it names, so
+  `GET /alarm-storm?bed=N&shift=night` reports only that
+  bed's resolved threshold on that shift,
   and the beds whose mean time to ack across the storms
   they fully cleared is above it — each bed newly crossing
   it also fires an `alarm_storm_slowest_bed` hook event in
@@ -648,7 +651,9 @@ python3 -m ward.cli scenarios/example.json --seed 42
   (400 for a non-integer bed, 404 for a bed the ward does
   not have, 503 while partitioned). A bed that raised in
   no storm gets empty storms, totals, alerts, history, and
-  events. The hook totals stay ward-wide: hook deliveries
+  events. The threshold maps carry only that bed: its
+  per-bed threshold and its per-bed-per-shift thresholds
+  for both shifts. The hook totals stay ward-wide: hook deliveries
   are not per bed. Snapshots, WebSocket frames, and the run
   summary keep the whole-ward summary — a per-bed filter
   there would hide the ward the snapshot is about.
@@ -664,7 +669,9 @@ python3 -m ward.cli scenarios/example.json --seed 42
   that a storm still open belongs to the shift on duty
   now, even before any of its alarms has been acked, so
   it shows as active there with empty beds until a bed's
-  alarms are acked. The hook totals stay ward-wide: hook
+  alarms are acked. The threshold maps carry only that
+  shift: its per-shift threshold and every bed's
+  per-bed-per-shift threshold on that shift. The hook totals stay ward-wide: hook
   deliveries are not per bed or per shift. Snapshots,
   WebSocket frames, and the run summary keep the
   whole-ward summary — a per-shift filter there would hide
@@ -684,7 +691,10 @@ python3 -m ward.cli scenarios/example.json --seed 42
   events — except that a storm still open belongs to the
   shift on duty now, even before any of its alarms has
   been acked, so it shows as active there with empty beds
-  until that bed's alarms are acked. The hook totals stay
+  until that bed's alarms are acked. The threshold maps
+  carry only that bed on that shift: its resolved
+  per-bed-per-shift threshold, its per-bed threshold, and
+  that shift's threshold. The hook totals stay
   ward-wide: hook deliveries are not per bed or per shift.
   Snapshots, WebSocket frames, and the run summary keep
   the whole-ward summary — a per-bed-per-shift filter
@@ -5073,8 +5083,19 @@ the hook totals.
   the per-shift alerts, hook events, and alert history
   all use it, so the surfaces cannot disagree)
   — done in v0.89.0
-- Next: per-bed-per-shift slowest-bed alert thresholds
-  in the filtered alarm-storm summaries, so
-  `GET /alarm-storm?bed=N&shift=night` reports only the
-  thresholds for that bed on that shift instead of the
-  whole ward's
+- Per-bed-per-shift slowest-bed alert thresholds in the
+  filtered alarm-storm summaries (a summary filtered to
+  one bed, one shift, or one bed on one shift reports
+  only the thresholds for what it names — so
+  `GET /alarm-storm?bed=N&shift=night` carries only that
+  bed's resolved per-bed-per-shift threshold on that
+  shift, with only that bed's per-bed threshold and only
+  that shift's threshold beside it — while the ward-wide
+  detection threshold stays the configured one and the
+  unfiltered summary, snapshots, WebSocket frames, and
+  run summary keep the whole ward's)
+  — done in v0.90.0
+- Next: slowest-bed alerts by shift in the filtered
+  alarm-storm summaries, so
+  `GET /alarm-storm?shift=night` reports only that
+  shift's alerts instead of both shifts'

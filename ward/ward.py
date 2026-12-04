@@ -3276,6 +3276,7 @@ class Ward:
         reads is the one the ward-wide alerts and hook events
         actually use. A bed's own threshold also wins over a
         per-shift one for that bed's per-shift alerts.
+        Filtered to one bed, the map carries only that bed.
         ``slowest_bed_alert_threshold_s_by_bed_and_shift``
         carries the effective slowest-bed threshold for each
         bed on each shift — day, then night — the bed's own
@@ -3287,14 +3288,20 @@ class Ward:
         use, and a bed whose threshold differs between day
         and night shows up as two different figures. The
         ward-wide alerts never use a per-bed-per-shift
-        threshold, having no shift to judge by.
+        threshold, having no shift to judge by. Filtered to
+        one bed, one shift, or one bed on one shift, the map
+        carries only that bed, that shift, or that bed on
+        that shift — so ``GET /alarm-storm?bed=N&shift=night``
+        reports only the resolved threshold for that bed on
+        that shift, not the whole ward's.
         ``slowest_bed_alert_threshold_s_by_shift`` carries
         the effective slowest-bed threshold for each shift —
         day, then night — the shift's own per-shift
         threshold where one is set, else the ward-wide
         threshold, so the figure a dashboard reads is the
         one the per-shift alerts and hook events actually
-        use. ``slowest_bed_alert_episode_count`` counts
+        use. Filtered to one shift, the map carries only
+        that shift. ``slowest_bed_alert_episode_count`` counts
         every slowest-bed alert episode this run and
         ``slowest_bed_alert_history`` is those episodes
         grouped per bed — each with when the bed crossed,
@@ -3493,6 +3500,40 @@ class Ward:
             if s["time_to_ack_s"] is not None
         ]
         bed_ack_totals = self._bed_ack_totals(storms)
+        thresholds_by_shift = (
+            self._slowest_bed_thresholds_by_shift()
+        )
+        thresholds_by_bed = self._slowest_bed_thresholds_by_bed()
+        thresholds_by_bed_and_shift = (
+            self._slowest_bed_thresholds_by_bed_and_shift()
+        )
+        if shift is not None:
+            # A filtered summary reports only the shift it
+            # names: that shift's threshold, and every
+            # bed's threshold on that shift alone.
+            thresholds_by_shift = {
+                shift: thresholds_by_shift[shift]
+            }
+            thresholds_by_bed_and_shift = {
+                bed: {shift: thresholds[shift]}
+                for bed, thresholds in (
+                    thresholds_by_bed_and_shift.items()
+                )
+            }
+        if bed_id is not None:
+            # A filtered summary reports only the bed it
+            # names: that bed's threshold, and its
+            # thresholds on each shift it still carries.
+            thresholds_by_bed = {
+                bed_id: thresholds_by_bed[bed_id]
+            }
+            thresholds_by_bed_and_shift = {
+                bed: thresholds
+                for bed, thresholds in (
+                    thresholds_by_bed_and_shift.items()
+                )
+                if bed == bed_id
+            }
         summary = {
             "t": self.elapsed,
             "storm_active": storm_active,
@@ -3520,18 +3561,16 @@ class Ward:
                 "slowest_bed_alert_threshold_s"
             ],
             "slowest_bed_alert_threshold_s_by_shift": (
-                self._slowest_bed_thresholds_by_shift()
+                thresholds_by_shift
             ),
             "slowest_bed_alert_threshold_s_by_bed": {
                 str(bed): threshold
-                for bed, threshold in (
-                    self._slowest_bed_thresholds_by_bed().items()
-                )
+                for bed, threshold in thresholds_by_bed.items()
             },
             "slowest_bed_alert_threshold_s_by_bed_and_shift": {
                 str(bed): thresholds
                 for bed, thresholds in (
-                    self._slowest_bed_thresholds_by_bed_and_shift().items()
+                    thresholds_by_bed_and_shift.items()
                 )
             },
             "slowest_bed_alerts": self._slowest_bed_alerts(
