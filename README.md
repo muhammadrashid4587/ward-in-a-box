@@ -5118,7 +5118,37 @@ the hook totals.
   summary, snapshots, WebSocket frames, and run summary
   keep both shifts')
   — done in v0.91.0
-- Next: per-bed acknowledgement totals by shift in the
-  filtered alarm-storm summaries, so
-  `GET /alarm-storm?shift=night` reports only that
-  shift's per-bed totals instead of both shifts'
+- Per-bed acknowledgement totals by shift in the
+  filtered alarm-storm summaries (a summary filtered to
+  one shift, or to one bed on one shift, reports only
+  that shift's per-bed acknowledgement totals instead
+  of both shifts', so `GET /alarm-storm?shift=night`
+  carries only the night list, consistent with the
+  slowest-bed alerts the filtered summary already
+  narrowed, while the unfiltered summary, snapshots,
+  WebSocket frames, and the run summary keep both
+  shifts')
+  — done in v0.92.0
+- Acknowledgement totals by shift in the filtered
+  alarm-storm summaries (a summary filtered to one
+  shift, or to one bed on one shift, reports only that
+  shift's acknowledgement totals — its
+  `acknowledgement.by_shift` — instead of both shifts',
+  so `GET /alarm-storm?shift=night` carries only the
+  night entry, consistent with the per-bed totals the
+  filtered summary already narrowed, while the
+  unfiltered summary, snapshots, WebSocket frames, and
+  the run summary keep both shifts')
+  — done in v0.93.0
+- Filtered alarm-storm summary audit (every by-shift
+  map — the acknowledgement totals, per-bed
+  acknowledgement totals, slowest-bed alerts, alert
+  history, episode counts, and thresholds — audited
+  against a run with slowest-bed episodes on both
+  shifts: a filtered summary carries only the shift it
+  names, with no leak of the other shift anywhere, and
+  a regression test pins that for both shifts and for
+  one bed on one shift, while the unfiltered summary,
+  snapshots, WebSocket frames, and the run summary
+  keep both shifts')
+  — done in v0.94.0

@@ -17483,6 +17483,112 @@ class TestAlarmStormHooks(unittest.TestCase):
         )
         self.assertEqual(zero_night["slowest_bed_alert_history"], {})
 
+    def test_alarm_storm_summary_filtered_by_shift_no_other_shift(self):
+        # The history-by-shift scenario has slowest-bed
+        # episodes, alerts, and acks on both shifts — four
+        # episodes on days, three on nights — so a filtered
+        # summary that leaked the other shift would show it
+        # here. Filtered to one shift, every by-shift map
+        # carries only that shift, with the same values the
+        # whole-ward summary carries under it; the
+        # unfiltered summary still carries both. The same
+        # holds for one bed on one shift.
+        cfg = load_scenario(
+            os.path.join(
+                HERE,
+                "..",
+                "scenarios",
+                "alarm-storm-ack-slowest-bed-history-by-shift.json",
+            )
+        )
+        ward = build_ward(cfg, seed=42)
+        for _ in range(3800):
+            ward.tick()
+        full = ward.alarm_storm_summary()
+        self.assertEqual(
+            full["slowest_bed_alert_episode_count_by_shift"],
+            {"day": 4, "night": 3},
+        )
+        by_shift_keys = [
+            "acknowledgement",
+            "bed_ack_totals_by_shift",
+            "slowest_bed_alerts_by_shift",
+            "slowest_bed_alert_episode_count_by_shift",
+            "slowest_bed_alert_history_by_shift",
+            "slowest_bed_alert_threshold_s_by_shift",
+        ]
+        for shift in ("day", "night"):
+            summary = ward.alarm_storm_summary(shift=shift)
+            self.assertEqual(summary["shift"], shift)
+            self.assertEqual(
+                set(summary["acknowledgement"]["by_shift"]),
+                {shift},
+            )
+            self.assertEqual(
+                summary["acknowledgement"]["by_shift"],
+                {
+                    shift: full["acknowledgement"][
+                        "by_shift"
+                    ][shift]
+                },
+            )
+            for key in by_shift_keys[1:]:
+                self.assertEqual(set(summary[key]), {shift})
+                self.assertEqual(
+                    summary[key],
+                    {shift: full[key][shift]},
+                )
+            # The per-bed-per-shift thresholds narrow to
+            # the named shift inside every bed's entry.
+            self.assertEqual(
+                {
+                    bed: set(thresholds)
+                    for bed, thresholds in summary[
+                        "slowest_bed_alert_threshold_s_by_bed_and_shift"
+                    ].items()
+                },
+                {
+                    bed: {shift}
+                    for bed in full[
+                        "slowest_bed_alert_threshold_s_by_bed_and_shift"
+                    ]
+                },
+            )
+            self.assertEqual(
+                summary[
+                    "slowest_bed_alert_threshold_s_by_bed_and_shift"
+                ],
+                {
+                    bed: {shift: thresholds[shift]}
+                    for bed, thresholds in full[
+                        "slowest_bed_alert_threshold_s_by_bed_and_shift"
+                    ].items()
+                },
+            )
+            one = ward.alarm_storm_summary(1, shift=shift)
+            self.assertEqual(one["bed"], 1)
+            self.assertEqual(one["shift"], shift)
+            for key in by_shift_keys[1:]:
+                self.assertEqual(set(one[key]), {shift})
+            self.assertEqual(
+                set(one["acknowledgement"]["by_shift"]),
+                {shift},
+            )
+            self.assertEqual(
+                one["slowest_bed_alert_episode_count_by_shift"],
+                {
+                    shift: len(
+                        [
+                            e
+                            for e in full[
+                                "slowest_bed_alert_history_by_shift"
+                            ][shift]
+                            if e["bed"] == 1
+                        ]
+                    )
+                },
+            )
+
     def test_alarm_storm_endpoint_bed_filter(self):
         ward = self._storm_ward()
         server, port = serve_in_thread(ward)
