@@ -640,8 +640,7 @@ python3 -m ward.cli scenarios/example.json --seed 42
   storms, that shift's per-bed totals, slowest-bed alerts,
   alert history, and episode counts, and only the events
   naming that shift (400 for a shift that is not day or
-  night, or for a bed combined with a shift, 503 while
-  partitioned). A shift with no ack on it yet gets empty
+  night, 503 while partitioned). A shift with no ack on it yet gets empty
   storms, totals, alerts, history, and events — except
   that a storm still open belongs to the shift on duty
   now, even before any of its alarms has been acked, so
@@ -651,6 +650,26 @@ python3 -m ward.cli scenarios/example.json --seed 42
   WebSocket frames, and the run summary keep the
   whole-ward summary — a per-shift filter there would hide
   the ward the snapshot is about.
+  `GET /alarm-storm?bed=N&shift=night` returns the same
+  summary for one bed on one shift only — the storms that
+  bed raised in with its last ack landing on that shift,
+  each with only that bed's acknowledgement times, the
+  acknowledgement totals over those storms, that bed's
+  per-bed totals on that shift, slowest-bed alerts,
+  alert history, and episode counts, and only the events
+  naming both the bed and the shift (400 for a
+  non-integer bed or a shift that is not day or night,
+  404 for a bed the ward does not have, 503 while
+  partitioned). A bed that raised in no storm on that
+  shift gets empty storms, totals, alerts, history, and
+  events — except that a storm still open belongs to the
+  shift on duty now, even before any of its alarms has
+  been acked, so it shows as active there with empty beds
+  until that bed's alarms are acked. The hook totals stay
+  ward-wide: hook deliveries are not per bed or per shift.
+  Snapshots, WebSocket frames, and the run summary keep
+  the whole-ward summary — a per-bed-per-shift filter
+  there would hide the ward the snapshot is about.
 
 A reading looks like:
 
@@ -4897,7 +4916,15 @@ the hook totals.
   the hook totals stay ward-wide, and snapshots, WebSocket
   frames, and the run summary keep the whole-ward summary)
   — done in v0.84.0
-- Next: alarm-storm summary filtered by bed and shift
-  together, so `GET /alarm-storm?bed=N&shift=night`
-  returns one bed's storms, ack totals, and slowest-bed
-  alerts for one shift only
+- Alarm-storm summary filtered by bed and shift together,
+  so `GET /alarm-storm?bed=N&shift=night` returns one
+  bed's storms, ack totals, and slowest-bed alerts for one
+  shift only (400 for a non-integer bed or a shift that is
+  not day or night, 404 for a bed the ward does not have;
+  the hook totals stay ward-wide, and snapshots, WebSocket
+  frames, and the run summary keep the whole-ward summary)
+  — done in v0.85.0
+- Next: per-bed-per-shift acknowledgement totals in the run
+  summary, so a dashboard can see which bed is slowest on
+  which shift over a whole run without querying each
+  combination

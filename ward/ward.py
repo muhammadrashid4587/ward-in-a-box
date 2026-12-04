@@ -2552,7 +2552,7 @@ class Ward:
         ward has no such bed); ``shift`` picks one shift
         (``ValueError`` for anything but ``"day"`` or
         ``"night"``); neither picks the whole ward, and the
-        two cannot be combined (``ValueError``).
+        two combine — one bed on one shift.
         For one bed the storms are only the storms that bed
         raised in, each narrowed to that bed's
         acknowledgement times, the acknowledgement totals
@@ -2582,7 +2582,21 @@ class Ward:
         still open belongs to the shift on duty now, even
         before any of its alarms has been acked, so it
         shows as active there with empty beds until a bed's
-        alarms are acked. The hook totals stay
+        alarms are acked. For one bed on one shift the
+        storms are only the storms that bed raised in with
+        its last ack landing on that shift, each narrowed
+        to that bed alone, the acknowledgement totals and
+        per-bed totals are over those storms only, the
+        slowest-bed alerts are that bed's mean on that
+        shift, the alert history keeps the episodes it
+        opened on that shift, and the event list keeps only
+        the events naming both the bed and the shift. A bed
+        that raised in no storm on that shift gets empty
+        storms, totals, alerts, history, and events — except
+        that a storm still open belongs to the shift on duty
+        now, even before any of its alarms has been acked,
+        so it shows as active there with empty beds until
+        that bed's alarms are acked. The hook totals stay
         ward-wide: hook deliveries are not per bed or per
         shift, so there is nothing honest to filter them to.
 
@@ -2686,10 +2700,6 @@ class Ward:
         invoked, how many failed, how many retries were spent,
         and how many deliveries eventually landed.
         """
-        if bed_id is not None and shift is not None:
-            raise ValueError(
-                "bed and shift cannot be combined"
-            )
         if shift is not None and shift not in ("day", "night"):
             raise ValueError("unknown shift %r" % (shift,))
         if bed_id is not None:
@@ -2771,7 +2781,7 @@ class Ward:
                 open_storm["started_t"] if open_storm else None
             )
             alarms_in_window = len(self._alarm_storm_raised)
-        elif bed_id is not None:
+        elif bed_id is not None and shift is None:
             in_open = (
                 open_storm is not None
                 and bed_id in open_storm["beds"]
@@ -2785,7 +2795,7 @@ class Ward:
                 for _, raised_bed, _ in self._alarm_storm_raised
                 if raised_bed == bed_id
             )
-        else:
+        elif bed_id is None:
             in_open = any(
                 storm["ended_t"] is None for storm in storms
             )
@@ -2803,6 +2813,28 @@ class Ward:
                 1
                 for raised_t, _, _ in self._alarm_storm_raised
                 if self.staffing.shift_at(raised_t) == shift
+            )
+        else:
+            # One bed on one shift: the open storm counts
+            # only when that bed raised in it and this shift
+            # is on duty now, and the window counts only
+            # that bed's alarms raised on that shift.
+            current = self.staffing.shift_at(self.elapsed)
+            in_open = (
+                open_storm is not None
+                and bed_id in open_storm["beds"]
+                and current == shift
+            )
+            storm_active = in_open
+            started_t = (
+                open_storm["started_t"] if in_open else None
+            )
+            alarms_in_window = sum(
+                1
+                for raised_t, raised_bed, _
+                in self._alarm_storm_raised
+                if raised_bed == bed_id
+                and self.staffing.shift_at(raised_t) == shift
             )
         acknowledged = [s for s in storms if s["acknowledged"]]
         times = [

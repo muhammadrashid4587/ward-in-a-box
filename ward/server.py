@@ -194,35 +194,39 @@ def make_handler(ward):
                 if raw_bed is None and raw_shift is None:
                     self._send_json(200, ward.alarm_storm_summary())
                     return
-                if raw_bed is not None and raw_shift is not None:
+                if raw_shift is not None and raw_shift not in (
+                    "day",
+                    "night",
+                ):
                     self._send_json(
                         400,
-                        {"error": "bed and shift cannot be combined"},
+                        {"error": "shift must be day or night"},
                     )
                     return
-                if raw_shift is not None:
-                    if raw_shift not in ("day", "night"):
+                if raw_bed is not None:
+                    try:
+                        bed_id = int(raw_bed)
+                    except ValueError:
                         self._send_json(
-                            400,
-                            {"error": "shift must be day or night"},
+                            400, {"error": "bed must be an integer"}
                         )
                         return
-                    self._send_json(
-                        200,
-                        ward.alarm_storm_summary(shift=raw_shift),
-                    )
+                    try:
+                        self._send_json(
+                            200,
+                            ward.alarm_storm_summary(
+                                bed_id, shift=raw_shift
+                            ),
+                        )
+                    except ValueError:
+                        self._send_json(
+                            404, {"error": "no bed %s" % raw_bed}
+                        )
                     return
-                try:
-                    bed_id = int(raw_bed)
-                except ValueError:
-                    self._send_json(400, {"error": "bed must be an integer"})
-                    return
-                try:
-                    self._send_json(
-                        200, ward.alarm_storm_summary(bed_id)
-                    )
-                except ValueError:
-                    self._send_json(404, {"error": "no bed %s" % raw_bed})
+                self._send_json(
+                    200,
+                    ward.alarm_storm_summary(shift=raw_shift),
+                )
             elif path == "/stream":
                 if ward.partitioned:
                     self._send_json(503, {"error": "partitioned"})

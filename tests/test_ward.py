@@ -16571,8 +16571,8 @@ class TestAlarmStormHooks(unittest.TestCase):
         # 3600, it is active on nights too — the shift on
         # duty now — with empty beds until a bed's alarms
         # are acked on it, and no alarm in its window was
-        # raised on nights yet. An unknown shift, or a bed
-        # combined with a shift, raises ValueError.
+        # raised on nights yet. An unknown shift raises
+        # ValueError.
         cfg = load_scenario(
             os.path.join(
                 HERE,
@@ -16705,8 +16705,170 @@ class TestAlarmStormHooks(unittest.TestCase):
         self.assertEqual(night["alarms_in_window"], 0)
         with self.assertRaises(ValueError):
             ward.alarm_storm_summary(shift="week")
+
+    def test_alarm_storm_summary_filtered_by_bed_and_shift(self):
+        # Two storms across a shift change, on a ward whose
+        # clock starts at 18:00: the first storm is raised
+        # and acknowledged on the day shift, the second
+        # straddles the 19:00 change — bed 0's alarms are
+        # acked at 3595, still on days, beds 1 and 2's at
+        # 3605, on nights. Filtered to bed 1 on nights, the
+        # summary carries only the second storm, narrowed to
+        # bed 1; filtered to bed 1 on days, only the first;
+        # bed 0 on nights carries no storm at all, because
+        # bed 0 was cleared on days both times. While the
+        # second storm is still open, at 3600, it is active
+        # for bed 1 on nights — the shift on duty now — with
+        # empty beds until bed 1's alarms are acked on it,
+        # and no alarm in its window was raised on nights
+        # yet. An unknown bed, or an unknown shift, still
+        # raises ValueError.
+        cfg = load_scenario(
+            os.path.join(
+                HERE,
+                "..",
+                "scenarios",
+                "alarm-storm-ack-by-shift.json",
+            )
+        )
+        ward = build_ward(cfg, seed=42)
+        for _ in range(3600):
+            ward.tick()
+        one_night = ward.alarm_storm_summary(1, shift="night")
+        self.assertEqual(one_night["bed"], 1)
+        self.assertEqual(one_night["shift"], "night")
+        self.assertTrue(one_night["storm_active"])
+        self.assertEqual(one_night["started_t"], 3574.0)
+        self.assertEqual(len(one_night["storms"]), 1)
+        self.assertEqual(one_night["storms"][0]["beds"], [])
+        self.assertEqual(one_night["storms"][0]["bed_acks"], [])
+        self.assertEqual(one_night["alarms_in_window"], 0)
+        self.assertEqual(one_night["events"], [])
+        self.assertEqual(one_night["event_count"], 0)
+        one_day = ward.alarm_storm_summary(1, shift="day")
+        self.assertFalse(one_day["storm_active"])
+        self.assertEqual(len(one_day["storms"]), 1)
+        self.assertEqual(one_day["storms"][0]["beds"], [1])
+        self.assertEqual(one_day["alarms_in_window"], 5)
+        zero_night = ward.alarm_storm_summary(0, shift="night")
+        self.assertTrue(zero_night["storm_active"])
+        self.assertEqual(zero_night["started_t"], 3574.0)
+        self.assertEqual(len(zero_night["storms"]), 1)
+        self.assertEqual(zero_night["storms"][0]["beds"], [])
+        self.assertEqual(zero_night["alarms_in_window"], 0)
+        for _ in range(200):
+            ward.tick()
+        one_night = ward.alarm_storm_summary(1, shift="night")
+        one_day = ward.alarm_storm_summary(1, shift="day")
+        zero_night = ward.alarm_storm_summary(0, shift="night")
+        zero_day = ward.alarm_storm_summary(0, shift="day")
+        self.assertFalse(one_night["storm_active"])
+        self.assertEqual(len(one_night["storms"]), 1)
+        self.assertEqual(
+            [
+                (b["bed"], b["time_to_ack_s"], b["ack_shift"])
+                for b in one_night["storms"][0]["bed_acks"]
+            ],
+            [(1, 31.0, "night")],
+        )
+        self.assertEqual(
+            [t["bed"] for t in one_night["bed_ack_totals"]],
+            [1],
+        )
+        self.assertEqual(
+            one_night["bed_ack_totals"][0][
+                "mean_time_to_ack_s"
+            ],
+            31.0,
+        )
+        self.assertEqual(
+            one_night["acknowledgement"],
+            {
+                "storms": 1,
+                "acknowledged": 1,
+                "unacknowledged": 0,
+                "mean_time_to_ack_s": 31.0,
+                "max_time_to_ack_s": 31.0,
+                "by_shift": {
+                    "day": {
+                        "storms": 0,
+                        "mean_time_to_ack_s": None,
+                        "max_time_to_ack_s": None,
+                    },
+                    "night": {
+                        "storms": 1,
+                        "mean_time_to_ack_s": 31.0,
+                        "max_time_to_ack_s": 31.0,
+                    },
+                },
+            },
+        )
+        self.assertEqual(
+            [(e["event"], e["t"]) for e in one_night["events"]],
+            [
+                ("alarm_storm_ended", 3634.0),
+                ("alarm_storm_acknowledged", 3634.0),
+            ],
+        )
+        self.assertEqual(
+            one_night["event_count"], len(one_night["events"])
+        )
+        self.assertEqual(len(one_day["storms"]), 1)
+        self.assertEqual(
+            [
+                (b["bed"], b["time_to_ack_s"], b["ack_shift"])
+                for b in one_day["storms"][0]["bed_acks"]
+            ],
+            [(1, 30.0, "day")],
+        )
+        self.assertEqual(
+            one_day["bed_ack_totals"][0][
+                "mean_time_to_ack_s"
+            ],
+            30.0,
+        )
+        self.assertEqual(
+            [(e["event"], e["t"]) for e in one_day["events"]],
+            [
+                ("alarm_storm_started", 17.0),
+                ("alarm_storm_ended", 77.0),
+                ("alarm_storm_acknowledged", 77.0),
+                ("alarm_storm_started", 3574.0),
+                ("alarm_storm_acknowledged", 3634.0),
+            ],
+        )
+        self.assertEqual(len(zero_night["storms"]), 0)
+        self.assertEqual(zero_night["bed_ack_totals"], [])
+        self.assertEqual(zero_night["slowest_bed_alerts"], [])
+        self.assertEqual(zero_night["slowest_bed_alert_history"], {})
+        self.assertFalse(zero_night["storm_active"])
+        self.assertEqual(zero_night["alarms_in_window"], 0)
+        self.assertEqual(
+            [(e["event"], e["t"]) for e in zero_night["events"]],
+            [
+                ("alarm_storm_ended", 3634.0),
+                ("alarm_storm_acknowledged", 3634.0),
+            ],
+        )
+        self.assertEqual(len(zero_day["storms"]), 2)
+        self.assertEqual(
+            [
+                (b["bed"], b["time_to_ack_s"], b["ack_shift"])
+                for s in zero_day["storms"]
+                for b in s["bed_acks"]
+            ],
+            [(0, 26.0, "day"), (0, 21.0, "day")],
+        )
+        self.assertEqual(
+            zero_day["bed_ack_totals"][0][
+                "mean_time_to_ack_s"
+            ],
+            23.5,
+        )
         with self.assertRaises(ValueError):
-            ward.alarm_storm_summary(0, shift="day")
+            ward.alarm_storm_summary(99, shift="night")
+        with self.assertRaises(ValueError):
+            ward.alarm_storm_summary(1, shift="week")
 
     def test_alarm_storm_summary_filtered_by_shift_alerts(self):
         # The same two storms across the shift change, with a
@@ -16818,6 +16980,115 @@ class TestAlarmStormHooks(unittest.TestCase):
             day["event_count"], full["event_count"]
         )
 
+    def test_alarm_storm_summary_filtered_by_bed_and_shift_alerts(self):
+        # The same two storms across the shift change, with a
+        # 30.0 s slowest-bed threshold: beds 1 and 2 cross it
+        # on nights only, at 3605 s, when the second storm's
+        # acks land — their day mean is exactly 30.0 s, not
+        # above it. Filtered to bed 1 on nights, the summary
+        # carries bed 1's night alert, its history, and its
+        # episode counts; filtered to bed 1 on days, or to
+        # bed 0 on nights, none of them.
+        cfg = load_scenario(
+            os.path.join(
+                HERE,
+                "..",
+                "scenarios",
+                "alarm-storm-ack-slowest-bed-by-shift.json",
+            )
+        )
+        ward = build_ward(cfg, seed=42)
+        for _ in range(3800):
+            ward.tick()
+        full = ward.alarm_storm_summary()
+        one_night = ward.alarm_storm_summary(1, shift="night")
+        one_day = ward.alarm_storm_summary(1, shift="day")
+        zero_night = ward.alarm_storm_summary(0, shift="night")
+        self.assertEqual(
+            one_night["slowest_bed_alerts"],
+            [
+                {
+                    "bed": 1,
+                    "mean_time_to_ack_s": 31.0,
+                    "max_time_to_ack_s": 31.0,
+                    "threshold_s": 30.0,
+                    "storms": 1,
+                    "cleared_storms": 1,
+                },
+            ],
+        )
+        self.assertEqual(
+            one_night["slowest_bed_alerts_by_shift"],
+            {
+                "day": [],
+                "night": [
+                    {
+                        "bed": 1,
+                        "mean_time_to_ack_s": 31.0,
+                        "max_time_to_ack_s": 31.0,
+                        "threshold_s": 30.0,
+                        "storms": 1,
+                    },
+                ],
+            },
+        )
+        self.assertEqual(
+            one_night["slowest_bed_alert_episode_count"], 1
+        )
+        self.assertEqual(
+            one_night[
+                "slowest_bed_alert_episode_count_by_shift"
+            ],
+            {"day": 0, "night": 1},
+        )
+        self.assertEqual(
+            one_night["slowest_bed_alert_history"],
+            {"1": full["slowest_bed_alert_history"]["1"]},
+        )
+        self.assertEqual(
+            one_night["slowest_bed_alert_history_by_shift"],
+            {
+                "day": [],
+                "night": [
+                    e
+                    for e in full[
+                        "slowest_bed_alert_history_by_shift"
+                    ]["night"]
+                    if e["bed"] == 1
+                ],
+            },
+        )
+        self.assertEqual(
+            [(e["event"], e["t"]) for e in one_night["events"]],
+            [
+                ("alarm_storm_slowest_bed", 3605.0),
+                (
+                    "alarm_storm_slowest_bed_by_shift",
+                    3605.0,
+                ),
+                ("alarm_storm_ended", 3634.0),
+                ("alarm_storm_acknowledged", 3634.0),
+            ],
+        )
+        self.assertEqual(one_day["slowest_bed_alerts"], [])
+        self.assertEqual(
+            one_day["slowest_bed_alerts_by_shift"],
+            {"day": [], "night": []},
+        )
+        self.assertEqual(
+            one_day["slowest_bed_alert_episode_count"], 0
+        )
+        self.assertEqual(one_day["slowest_bed_alert_history"], {})
+        self.assertEqual(
+            one_day["slowest_bed_alert_history_by_shift"],
+            {"day": [], "night": []},
+        )
+        self.assertEqual(zero_night["slowest_bed_alerts"], [])
+        self.assertEqual(
+            zero_night["slowest_bed_alert_episode_count"], 0
+        )
+        self.assertEqual(zero_night["slowest_bed_alert_history"], {})
+
     def test_alarm_storm_endpoint_bed_filter(self):
         ward = self._storm_ward()
         server, port = serve_in_thread(ward)
@@ -16891,14 +17162,61 @@ class TestAlarmStormHooks(unittest.TestCase):
             self.assertEqual(data["event_count"], 0)
             status, _ = get(port, "/alarm-storm?shift=week")
             self.assertEqual(status, 400)
-            status, _ = get(port, "/alarm-storm?bed=0&shift=day")
-            self.assertEqual(status, 400)
             # 503 while partitioned, filtered or not.
             ward.partitioned = True
             status, _ = get(port, "/alarm-storm?shift=day")
             self.assertEqual(status, 503)
             ward.partitioned = False
             status, body = get(port, "/alarm-storm?shift=day")
+            self.assertEqual(status, 200)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_alarm_storm_endpoint_bed_and_shift_filter(self):
+        ward = self._storm_ward()
+        server, port = serve_in_thread(ward)
+        try:
+            for _ in range(12):
+                ward.tick()  # t=12: the storm starts, on days
+            status, body = get(port, "/alarm-storm?bed=0&shift=day")
+            self.assertEqual(status, 200)
+            data = json.loads(body)
+            self.assertEqual(data["bed"], 0)
+            self.assertEqual(data["shift"], "day")
+            self.assertTrue(data["storm_active"])
+            # The storm is still open and bed 0's alarms are
+            # still landing, so no bed's alarms have all been
+            # acked on days yet: the storm lists no beds, and
+            # the per-bed totals are empty too.
+            self.assertEqual(
+                [s["beds"] for s in data["storms"]], [[]]
+            )
+            self.assertEqual(data["bed_ack_totals"], [])
+            # Nothing has been raised or acked on nights yet:
+            # empty storms, no active storm, no alarms in its
+            # window, no events.
+            status, body = get(port, "/alarm-storm?bed=0&shift=night")
+            self.assertEqual(status, 200)
+            data = json.loads(body)
+            self.assertEqual(data["bed"], 0)
+            self.assertEqual(data["shift"], "night")
+            self.assertEqual(data["storms"], [])
+            self.assertFalse(data["storm_active"])
+            self.assertEqual(data["alarms_in_window"], 0)
+            self.assertEqual(data["event_count"], 0)
+            status, _ = get(port, "/alarm-storm?bed=99&shift=night")
+            self.assertEqual(status, 404)
+            status, _ = get(port, "/alarm-storm?bed=x&shift=night")
+            self.assertEqual(status, 400)
+            status, _ = get(port, "/alarm-storm?bed=0&shift=week")
+            self.assertEqual(status, 400)
+            # 503 while partitioned, filtered or not.
+            ward.partitioned = True
+            status, _ = get(port, "/alarm-storm?bed=0&shift=day")
+            self.assertEqual(status, 503)
+            ward.partitioned = False
+            status, body = get(port, "/alarm-storm?bed=0&shift=day")
             self.assertEqual(status, 200)
         finally:
             server.shutdown()
