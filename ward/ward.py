@@ -3173,7 +3173,8 @@ class Ward:
         are only the storms with a bed whose last ack landed
         on that shift, each narrowed to the beds that shift
         cleared, the acknowledgement totals and per-bed
-        totals are over those storms only, the slowest-bed
+        totals are over those storms only, the per-bed
+        totals by shift carry only that shift, the slowest-bed
         alerts are the beds whose mean on that shift is
         above the threshold, the alert history keeps the
         episodes that opened on that shift, and the
@@ -3259,6 +3260,9 @@ class Ward:
         still pending in a storm counts for neither shift
         yet, and a storm that straddles a shift change
         counts for the shift that cleared each bed.
+        Filtered to one shift, the map carries only that
+        shift; filtered to one bed, its lists name only
+        that bed.
         ``slowest_bed_alerts`` lists the beds whose mean time
         to ack across the storms they fully cleared is above
         that bed's threshold — its own
@@ -3547,6 +3551,9 @@ class Ward:
         alerts_by_shift = self._slowest_bed_alerts_by_shift(
             storms
         )
+        bed_ack_totals_by_shift = self._bed_ack_totals_by_shift(
+            storms
+        )
         history_by_shift = (
             self._slowest_bed_alert_history_by_shift(
                 bed_id, episodes=episodes_by_shift
@@ -3573,6 +3580,13 @@ class Ward:
             episode_count_by_shift = {
                 shift: episode_count_by_shift[shift]
             }
+            # And only that shift's per-bed ack totals: the
+            # other shift's list is empty there by
+            # construction, so carrying it would say nothing
+            # a caller asking about one shift needs.
+            bed_ack_totals_by_shift = {
+                shift: bed_ack_totals_by_shift[shift]
+            }
         summary = {
             "t": self.elapsed,
             "storm_active": storm_active,
@@ -3593,9 +3607,7 @@ class Ward:
             },
             "storms": storms,
             "bed_ack_totals": bed_ack_totals,
-            "bed_ack_totals_by_shift": (
-                self._bed_ack_totals_by_shift(storms)
-            ),
+            "bed_ack_totals_by_shift": bed_ack_totals_by_shift,
             "slowest_bed_alert_threshold_s": self.alarm_storm[
                 "slowest_bed_alert_threshold_s"
             ],

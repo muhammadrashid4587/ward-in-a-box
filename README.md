@@ -597,7 +597,10 @@ python3 -m ward.cli scenarios/example.json --seed 42
   still pending, and the mean and longest time it took to
   clear a storm's alarms), and the same totals split by
   bed and shift (one list per shift, so a bed slow on
-  nights but fine on days shows up only under night),
+  nights but fine on days shows up only under night —
+  and a filtered summary carries only the shift it names,
+  so `GET /alarm-storm?shift=night` reports only the
+  night list),
   the slowest-bed alert threshold, the effective
   threshold for each shift (a shift's own per-shift
   threshold where one is set, else the ward-wide one),

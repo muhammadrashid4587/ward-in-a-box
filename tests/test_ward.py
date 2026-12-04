@@ -16995,10 +16995,10 @@ class TestAlarmStormHooks(unittest.TestCase):
             [(0, 23.5), (1, 30.0), (2, 30.0)],
         )
         self.assertEqual(
-            day["bed_ack_totals_by_shift"]["night"], []
+            set(day["bed_ack_totals_by_shift"]), {"day"}
         )
         self.assertEqual(
-            night["bed_ack_totals_by_shift"]["day"], []
+            set(night["bed_ack_totals_by_shift"]), {"night"}
         )
         self.assertEqual(
             [
@@ -17115,7 +17115,6 @@ class TestAlarmStormHooks(unittest.TestCase):
         self.assertEqual(
             one_night["bed_ack_totals_by_shift"],
             {
-                "day": [],
                 "night": [
                     {
                         "bed": 1,
@@ -17189,7 +17188,6 @@ class TestAlarmStormHooks(unittest.TestCase):
                         "max_time_to_ack_s": 30.0,
                     }
                 ],
-                "night": [],
             },
         )
         self.assertEqual(
@@ -17206,7 +17204,7 @@ class TestAlarmStormHooks(unittest.TestCase):
         self.assertEqual(zero_night["bed_ack_totals"], [])
         self.assertEqual(
             zero_night["bed_ack_totals_by_shift"],
-            {"day": [], "night": []},
+            {"night": []},
         )
         self.assertEqual(zero_night["slowest_bed_alerts"], [])
         self.assertEqual(zero_night["slowest_bed_alert_history"], {})
@@ -17248,7 +17246,6 @@ class TestAlarmStormHooks(unittest.TestCase):
                         "max_time_to_ack_s": 26.0,
                     }
                 ],
-                "night": [],
             },
         )
         with self.assertRaises(ValueError):
@@ -17597,7 +17594,7 @@ class TestAlarmStormHooks(unittest.TestCase):
             self.assertEqual(data["bed_ack_totals"], [])
             self.assertEqual(
                 data["bed_ack_totals_by_shift"],
-                {"day": [], "night": []},
+                {"day": []},
             )
             # Nothing has been raised or acked on nights yet:
             # empty storms, no active storm, no alarms in its
