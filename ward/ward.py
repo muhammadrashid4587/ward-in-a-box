@@ -2532,7 +2532,9 @@ class Ward:
         slow on nights but fine on days alerts only under
         ``night`` — its day mean never crosses — so a
         dashboard can page the shift that is actually
-        falling behind instead of the bed as a whole. Empty
+        falling behind instead of the bed as a whole.
+        Filtered to one shift, the map carries only that
+        shift. Empty
         lists while a bed has no threshold on a shift (null)
         or no bed's per-shift mean crosses it, and a bed
         with no fully-cleared storm on a shift never alerts
@@ -2668,7 +2670,8 @@ class Ward:
         at the clearing tick — so a dashboard can see
         each shift's crossings and clearings this run
         without scanning the event list. A shift with no
-        crossing has an empty list. A bed that crossed
+        crossing has an empty list. Filtered to one shift,
+        the map carries only that shift. A bed that crossed
         on nights and recovered there leaves a night
         episode and no day one. ``bed_id`` keeps only
         that bed's episodes. ``episodes`` is a
@@ -3173,7 +3176,12 @@ class Ward:
         totals are over those storms only, the slowest-bed
         alerts are the beds whose mean on that shift is
         above the threshold, the alert history keeps the
-        episodes that opened on that shift, and the event
+        episodes that opened on that shift, and the
+        by-shift alert lists —
+        ``slowest_bed_alerts_by_shift``,
+        ``slowest_bed_alert_history_by_shift``, and
+        ``slowest_bed_alert_episode_count_by_shift`` —
+        carry only that shift, and the event
         list keeps only the events that name the shift — a
         by-shift slowest-bed crossing or recovery for it, an
         acknowledgement that cleared a bed on it, or any
@@ -3341,6 +3349,8 @@ class Ward:
         ``slowest_bed_alert_episode_count_by_shift`` counts
         them per shift, so a dashboard can see which shift
         keeps falling behind and when it recovered.
+        Filtered to one shift, both maps carry only that
+        shift.
         ``event_count``
         counts every alarm-storm hook event this run — storms
         starting, ending, being acknowledged, and beds
@@ -3534,6 +3544,35 @@ class Ward:
                 )
                 if bed == bed_id
             }
+        alerts_by_shift = self._slowest_bed_alerts_by_shift(
+            storms
+        )
+        history_by_shift = (
+            self._slowest_bed_alert_history_by_shift(
+                bed_id, episodes=episodes_by_shift
+            )
+        )
+        episode_count_by_shift = {
+            s: len(
+                [
+                    episode
+                    for episode in episodes_by_shift
+                    if episode["shift"] == s
+                ]
+            )
+            for s in ("day", "night")
+        }
+        if shift is not None:
+            # A filtered summary reports only the shift it
+            # names: that shift's slowest-bed alerts, alert
+            # history, and episode count alone.
+            alerts_by_shift = {shift: alerts_by_shift[shift]}
+            history_by_shift = {
+                shift: history_by_shift[shift]
+            }
+            episode_count_by_shift = {
+                shift: episode_count_by_shift[shift]
+            }
         summary = {
             "t": self.elapsed,
             "storm_active": storm_active,
@@ -3576,30 +3615,17 @@ class Ward:
             "slowest_bed_alerts": self._slowest_bed_alerts(
                 bed_ack_totals, storms
             ),
-            "slowest_bed_alerts_by_shift": (
-                self._slowest_bed_alerts_by_shift(storms)
-            ),
+            "slowest_bed_alerts_by_shift": alerts_by_shift,
             "slowest_bed_alert_episode_count": len(episodes),
-            "slowest_bed_alert_episode_count_by_shift": {
-                shift: len(
-                    [
-                        episode
-                        for episode in episodes_by_shift
-                        if episode["shift"] == shift
-                    ]
-                )
-                for shift in ("day", "night")
-            },
+            "slowest_bed_alert_episode_count_by_shift": (
+                episode_count_by_shift
+            ),
             "slowest_bed_alert_history": (
                 self._slowest_bed_alert_history(
                     bed_id, episodes=episodes
                 )
             ),
-            "slowest_bed_alert_history_by_shift": (
-                self._slowest_bed_alert_history_by_shift(
-                    bed_id, episodes=episodes_by_shift
-                )
-            ),
+            "slowest_bed_alert_history_by_shift": history_by_shift,
             "event_count": len(events),
             "events": events,
             "alarm_storm_hooks": (

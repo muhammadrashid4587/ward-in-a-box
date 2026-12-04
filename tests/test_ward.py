@@ -17324,11 +17324,15 @@ class TestAlarmStormHooks(unittest.TestCase):
         self.assertEqual(day["slowest_bed_alerts"], [])
         self.assertEqual(
             night["slowest_bed_alerts_by_shift"],
-            full["slowest_bed_alerts_by_shift"],
+            {
+                "night": full["slowest_bed_alerts_by_shift"][
+                    "night"
+                ]
+            },
         )
         self.assertEqual(
             day["slowest_bed_alerts_by_shift"],
-            {"day": [], "night": []},
+            {"day": []},
         )
         self.assertEqual(
             night["slowest_bed_alert_episode_count"],
@@ -17344,15 +17348,23 @@ class TestAlarmStormHooks(unittest.TestCase):
         self.assertEqual(day["slowest_bed_alert_history"], {})
         self.assertEqual(
             night["slowest_bed_alert_history_by_shift"],
-            full["slowest_bed_alert_history_by_shift"],
+            {
+                "night": full[
+                    "slowest_bed_alert_history_by_shift"
+                ]["night"]
+            },
         )
         self.assertEqual(
             day["slowest_bed_alert_history_by_shift"],
-            {"day": [], "night": []},
+            {"day": []},
         )
         self.assertEqual(
             night["slowest_bed_alert_episode_count_by_shift"],
-            {"day": 0, "night": 2},
+            {"night": 2},
+        )
+        self.assertEqual(
+            day["slowest_bed_alert_episode_count_by_shift"],
+            {"day": 0},
         )
         self.assertEqual(night["event_count"], 6)
         self.assertTrue(
@@ -17406,7 +17418,6 @@ class TestAlarmStormHooks(unittest.TestCase):
         self.assertEqual(
             one_night["slowest_bed_alerts_by_shift"],
             {
-                "day": [],
                 "night": [
                     {
                         "bed": 1,
@@ -17425,7 +17436,7 @@ class TestAlarmStormHooks(unittest.TestCase):
             one_night[
                 "slowest_bed_alert_episode_count_by_shift"
             ],
-            {"day": 0, "night": 1},
+            {"night": 1},
         )
         self.assertEqual(
             one_night["slowest_bed_alert_history"],
@@ -17434,7 +17445,6 @@ class TestAlarmStormHooks(unittest.TestCase):
         self.assertEqual(
             one_night["slowest_bed_alert_history_by_shift"],
             {
-                "day": [],
                 "night": [
                     e
                     for e in full[
@@ -17459,15 +17469,21 @@ class TestAlarmStormHooks(unittest.TestCase):
         self.assertEqual(one_day["slowest_bed_alerts"], [])
         self.assertEqual(
             one_day["slowest_bed_alerts_by_shift"],
-            {"day": [], "night": []},
+            {"day": []},
         )
         self.assertEqual(
             one_day["slowest_bed_alert_episode_count"], 0
         )
+        self.assertEqual(
+            one_day[
+                "slowest_bed_alert_episode_count_by_shift"
+            ],
+            {"day": 0},
+        )
         self.assertEqual(one_day["slowest_bed_alert_history"], {})
         self.assertEqual(
             one_day["slowest_bed_alert_history_by_shift"],
-            {"day": [], "night": []},
+            {"day": []},
         )
         self.assertEqual(zero_night["slowest_bed_alerts"], [])
         self.assertEqual(
@@ -19798,7 +19814,7 @@ class TestAlarmStormHooks(unittest.TestCase):
             ],
         )
         self.assertEqual(
-            one["slowest_bed_alerts_by_shift"], {"day": [], "night": []}
+            one["slowest_bed_alerts_by_shift"], {"night": []}
         )
         bed = ward.alarm_storm_summary(1)
         self.assertEqual(

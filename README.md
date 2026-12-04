@@ -671,7 +671,10 @@ python3 -m ward.cli scenarios/example.json --seed 42
   it shows as active there with empty beds until a bed's
   alarms are acked. The threshold maps carry only that
   shift: its per-shift threshold and every bed's
-  per-bed-per-shift threshold on that shift. The hook totals stay ward-wide: hook
+  per-bed-per-shift threshold on that shift. The by-shift
+  slowest-bed alert lists carry only that shift too: its
+  alerts, alert history, and episode count, not the other
+  shift's. The hook totals stay ward-wide: hook
   deliveries are not per bed or per shift. Snapshots,
   WebSocket frames, and the run summary keep the
   whole-ward summary — a per-shift filter there would hide
@@ -694,7 +697,10 @@ python3 -m ward.cli scenarios/example.json --seed 42
   until that bed's alarms are acked. The threshold maps
   carry only that bed on that shift: its resolved
   per-bed-per-shift threshold, its per-bed threshold, and
-  that shift's threshold. The hook totals stay
+  that shift's threshold. The by-shift slowest-bed alert
+  lists carry only that shift too: that bed's alerts,
+  alert history, and episode count on that shift, not the
+  other shift's. The hook totals stay
   ward-wide: hook deliveries are not per bed or per shift.
   Snapshots, WebSocket frames, and the run summary keep
   the whole-ward summary — a per-bed-per-shift filter
@@ -5095,7 +5101,19 @@ the hook totals.
   unfiltered summary, snapshots, WebSocket frames, and
   run summary keep the whole ward's)
   — done in v0.90.0
-- Next: slowest-bed alerts by shift in the filtered
-  alarm-storm summaries, so
+- Slowest-bed alerts by shift in the filtered
+  alarm-storm summaries (a summary filtered to one
+  shift, or to one bed on one shift, reports only that
+  shift's slowest-bed alerts — its
+  `slowest_bed_alerts_by_shift`, alert history, and
+  episode count — instead of both shifts', so
+  `GET /alarm-storm?shift=night` carries only the night
+  alerts, consistent with the thresholds the filtered
+  summary already narrowed, while the unfiltered
+  summary, snapshots, WebSocket frames, and run summary
+  keep both shifts')
+  — done in v0.91.0
+- Next: per-bed acknowledgement totals by shift in the
+  filtered alarm-storm summaries, so
   `GET /alarm-storm?shift=night` reports only that
-  shift's alerts instead of both shifts'
+  shift's per-bed totals instead of both shifts'
