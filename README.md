@@ -664,7 +664,9 @@ python3 -m ward.cli scenarios/example.json --seed 42
   for one shift only — the storms with a bed whose last
   ack landed on that shift, each with only the beds that
   shift cleared, the acknowledgement totals over those
-  storms, that shift's per-bed totals, slowest-bed alerts,
+  storms, that shift's per-bed totals, the
+  acknowledgement totals by shift carrying only that
+  shift, slowest-bed alerts,
   alert history, and episode counts, and only the events
   naming that shift (400 for a shift that is not day or
   night, 503 while partitioned). A shift with no ack on it yet gets empty

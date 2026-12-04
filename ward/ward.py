@@ -3174,7 +3174,9 @@ class Ward:
         on that shift, each narrowed to the beds that shift
         cleared, the acknowledgement totals and per-bed
         totals are over those storms only, the per-bed
-        totals by shift carry only that shift, the slowest-bed
+        totals by shift carry only that shift, the
+        acknowledgement totals by shift carry only that
+        shift, the slowest-bed
         alerts are the beds whose mean on that shift is
         above the threshold, the alert history keeps the
         episodes that opened on that shift, and the
@@ -3224,7 +3226,12 @@ class Ward:
         last ack, broken down by shift in ``by_shift`` — how
         many storms the day shift acknowledged and how many
         the night shift did, with the mean and longest time
-        to ack for each — and ``storms`` lists every storm this run,
+        to ack for each. Filtered to one shift, ``by_shift``
+        carries only that shift — so
+        ``GET /alarm-storm?shift=night`` reports only the
+        night entry. Unfiltered, both shifts are
+        always there, even one that has acknowledged no
+        storm yet — and ``storms`` lists every storm this run,
         each with when it started and ended, how many alarms
         it raised and how many of them have been acked, how
         many were still pending when it ended, and when it
@@ -3554,6 +3561,7 @@ class Ward:
         bed_ack_totals_by_shift = self._bed_ack_totals_by_shift(
             storms
         )
+        ack_by_shift = self._ack_totals_by_shift(storms)
         history_by_shift = (
             self._slowest_bed_alert_history_by_shift(
                 bed_id, episodes=episodes_by_shift
@@ -3587,6 +3595,12 @@ class Ward:
             bed_ack_totals_by_shift = {
                 shift: bed_ack_totals_by_shift[shift]
             }
+            # And only that shift's acknowledgement totals:
+            # the other shift's entry names a shift the
+            # caller did not ask about, so carrying it
+            # would say nothing a caller asking about one
+            # shift needs.
+            ack_by_shift = {shift: ack_by_shift[shift]}
         summary = {
             "t": self.elapsed,
             "storm_active": storm_active,
@@ -3603,7 +3617,7 @@ class Ward:
                     if times else None
                 ),
                 "max_time_to_ack_s": max(times) if times else None,
-                "by_shift": self._ack_totals_by_shift(storms),
+                "by_shift": ack_by_shift,
             },
             "storms": storms,
             "bed_ack_totals": bed_ack_totals,

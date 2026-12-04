@@ -16946,11 +16946,6 @@ class TestAlarmStormHooks(unittest.TestCase):
                         "mean_time_to_ack_s": 30.0,
                         "max_time_to_ack_s": 30.0,
                     },
-                    "night": {
-                        "storms": 1,
-                        "mean_time_to_ack_s": 31.0,
-                        "max_time_to_ack_s": 31.0,
-                    },
                 },
             },
         )
@@ -16963,11 +16958,6 @@ class TestAlarmStormHooks(unittest.TestCase):
                 "mean_time_to_ack_s": 31.0,
                 "max_time_to_ack_s": 31.0,
                 "by_shift": {
-                    "day": {
-                        "storms": 0,
-                        "mean_time_to_ack_s": None,
-                        "max_time_to_ack_s": None,
-                    },
                     "night": {
                         "storms": 1,
                         "mean_time_to_ack_s": 31.0,
@@ -16975,6 +16965,12 @@ class TestAlarmStormHooks(unittest.TestCase):
                     },
                 },
             },
+        )
+        self.assertEqual(
+            set(day["acknowledgement"]["by_shift"]), {"day"}
+        )
+        self.assertEqual(
+            set(night["acknowledgement"]["by_shift"]), {"night"}
         )
         self.assertEqual(
             [t["bed"] for t in night["bed_ack_totals"]],
@@ -17137,11 +17133,6 @@ class TestAlarmStormHooks(unittest.TestCase):
                 "mean_time_to_ack_s": 31.0,
                 "max_time_to_ack_s": 31.0,
                 "by_shift": {
-                    "day": {
-                        "storms": 0,
-                        "mean_time_to_ack_s": None,
-                        "max_time_to_ack_s": None,
-                    },
                     "night": {
                         "storms": 1,
                         "mean_time_to_ack_s": 31.0,
@@ -17149,6 +17140,10 @@ class TestAlarmStormHooks(unittest.TestCase):
                     },
                 },
             },
+        )
+        self.assertEqual(
+            set(one_night["acknowledgement"]["by_shift"]),
+            {"night"},
         )
         self.assertEqual(
             [(e["event"], e["t"]) for e in one_night["events"]],
@@ -17548,6 +17543,18 @@ class TestAlarmStormHooks(unittest.TestCase):
             self.assertEqual(data["storms"][0]["beds"], [])
             self.assertEqual(data["storms"][0]["bed_acks"], [])
             self.assertGreater(data["alarms_in_window"], 0)
+            # The acknowledgement totals by shift carry
+            # only the shift the caller asked about.
+            self.assertEqual(
+                data["acknowledgement"]["by_shift"],
+                {
+                    "day": {
+                        "storms": 0,
+                        "mean_time_to_ack_s": None,
+                        "max_time_to_ack_s": None,
+                    },
+                },
+            )
             # No storm alarm has been raised on nights yet:
             # empty storms, no active storm, no alarms in
             # its window, no events.
@@ -17559,6 +17566,16 @@ class TestAlarmStormHooks(unittest.TestCase):
             self.assertFalse(data["storm_active"])
             self.assertEqual(data["alarms_in_window"], 0)
             self.assertEqual(data["event_count"], 0)
+            self.assertEqual(
+                data["acknowledgement"]["by_shift"],
+                {
+                    "night": {
+                        "storms": 0,
+                        "mean_time_to_ack_s": None,
+                        "max_time_to_ack_s": None,
+                    },
+                },
+            )
             status, _ = get(port, "/alarm-storm?shift=week")
             self.assertEqual(status, 400)
             # 503 while partitioned, filtered or not.
