@@ -598,7 +598,9 @@ python3 -m ward.cli scenarios/example.json --seed 42
   clear a storm's alarms), and the same totals split by
   bed and shift (one list per shift, so a bed slow on
   nights but fine on days shows up only under night),
-  the slowest-bed alert threshold
+  the slowest-bed alert threshold, the effective
+  threshold for each shift (a shift's own per-shift
+  threshold where one is set, else the ward-wide one),
   and the beds whose mean time to ack across the storms
   they fully cleared is above it — each bed newly crossing
   it also fires an `alarm_storm_slowest_bed` hook event in
@@ -609,7 +611,8 @@ python3 -m ward.cli scenarios/example.json --seed 42
   alert episodes, grouped per bed, each with when the bed
   crossed, its mean and longest time then, the threshold,
   and when it cleared (null while still open) — and the
-  slowest-bed alerts split by shift, one list per shift, so
+  slowest-bed alerts split by shift, one list per shift,
+  each shift judged against its own threshold, so
   a bed that is slow on nights but fine on days alerts only
   under night, with its mean and longest time on that shift
   and how many storms it cleared there — each bed newly
@@ -1523,7 +1526,37 @@ mean is null. See
 runnable example: over a seeded 220-tick run the same
 burst twice leaves bed 0 averaging 26.0 s and quiet,
 while beds 1 and 2 average 30.5 s and alert against a
-30.0 s threshold. The `alarm_storm_acknowledged` hook event carries
+30.0 s threshold. And a ward that wants nights judged
+more leniently than days sets a threshold per shift:
+
+```json
+{"alarm_storm": {"slowest_bed_alert_threshold_s": 30.0, "slowest_bed_alert_threshold_s_by_shift": {"night": 32.0}}}
+```
+
+Each shift's per-shift alerts in
+`"slowest_bed_alerts_by_shift"` — and the
+`alarm_storm_slowest_bed_by_shift` and
+`alarm_storm_slowest_bed_by_shift_cleared` hook events,
+and the per-shift alert history — are judged against
+that shift's own threshold, falling back to the
+ward-wide threshold where a shift is left null, so
+nights, with a thinner roster, can let a bed average
+31.0 s without paging while days, on the ward-wide
+30.0 s, would page it. A per-shift threshold alone,
+with the ward-wide threshold off, still pages its
+shift. The summary reports the resolved threshold for
+each shift in
+`"slowest_bed_alert_threshold_s_by_shift"`, so the
+figure a dashboard reads is the one the alerts
+actually use. The ward-wide alerts in
+`"slowest_bed_alerts"` keep using the ward-wide
+threshold only. See
+`scenarios/alarm-storm-ack-slowest-bed-by-shift-thresholds.json`
+for a runnable example: the same two storms across the
+shift change leave beds 1 and 2 alerting ward-wide at
+30.5 s, but neither shift pages — their day mean is
+exactly 30.0 s and their night mean is 31.0 s, below
+the 32.0 s night threshold. The `alarm_storm_acknowledged` hook event carries
 the same per-bed times. The summary totals it up:
 how many storms there have been, how many are
 acknowledged and how many are not, and the mean and
@@ -4953,6 +4986,18 @@ the hook totals.
   run summary, so a dashboard can see which bed is slowest
   on which shift over a whole run without querying each
   combination) — done in v0.86.0
-- Next: per-shift slowest-bed alert thresholds, so nights —
-  with a thinner roster — can have a higher mean-ack
-  threshold than days before a bed pages
+- Per-shift slowest-bed alert thresholds (a
+  `slowest_bed_alert_threshold_s_by_shift` on the storm
+  detection config — day and/or night, each a number
+  above 0 or null — so nights, with a thinner roster,
+  can have a higher mean-ack threshold than days before
+  a bed pages; a shift left null falls back to the
+  ward-wide threshold, and a per-shift threshold alone,
+  with the ward-wide threshold off, still pages its
+  shift; the summary reports the resolved threshold for
+  each shift, and the per-shift alerts, hook events, and
+  alert history all use it, so the surfaces cannot
+  disagree) — done in v0.87.0
+- Next: per-bed slowest-bed alert thresholds, so a bed
+  that always runs slow — a side room, say — gets its
+  own threshold instead of paging the whole ward
