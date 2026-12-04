@@ -818,6 +818,11 @@ def summarize(path):
                         "slowest_bed_alert_threshold_s_by_shift"
                     )
                 ),
+                "slowest_bed_alert_threshold_s_by_bed": (
+                    last_alarm_storm.get(
+                        "slowest_bed_alert_threshold_s_by_bed"
+                    )
+                ),
                 "slowest_bed_alerts": last_alarm_storm.get(
                     "slowest_bed_alerts", []
                 ),
