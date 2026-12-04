@@ -84,6 +84,25 @@ DEFAULT_PROFILES = ["stable", "stable", "stable", "tachycardic", "hypoxic", "feb
 # bed. A per-bed threshold also wins over a per-shift one
 # for that bed's per-shift alerts, because the bed is the
 # most specific thing to judge.
+# ``slowest_bed_alert_threshold_s_by_bed_and_shift`` sets
+# that threshold per bed per shift — bed numbers as keys,
+# each a dict with ``day`` and/or ``night``, each a number
+# above 0 or null — for the per-shift alerts in
+# ``slowest_bed_alerts_by_shift``: a bed set here is judged
+# against its own threshold on that shift, so a bed that
+# runs slow only at night gets a higher threshold there
+# while days still page it on the ward-wide one. A shift
+# left null, or left out, falls back to the bed's own
+# per-bed threshold where one is set, else that shift's
+# per-shift threshold, else the ward-wide threshold, and a
+# per-bed-per-shift threshold alone, with the ward-wide,
+# per-shift, and per-bed thresholds all off, still pages
+# that bed on that shift. The ward-wide alerts have no
+# shift to judge by, so they never use a
+# per-bed-per-shift threshold — a bed's ward-wide alert
+# still uses its per-bed threshold, else the ward-wide
+# one — and a bed can alert ward-wide while staying quiet
+# on the shift its per-bed-per-shift threshold covers.
 DEFAULT_ALARM_STORM = {
     "threshold": 10,
     "window_s": 60.0,
@@ -93,6 +112,7 @@ DEFAULT_ALARM_STORM = {
         "night": None,
     },
     "slowest_bed_alert_threshold_s_by_bed": {},
+    "slowest_bed_alert_threshold_s_by_bed_and_shift": {},
 }
 
 
@@ -117,9 +137,23 @@ def validate_alarm_storm(value):
     slowest-bed threshold for that bed's ward-wide alert,
     falling back to ``slowest_bed_alert_threshold_s``
     where null or left out, and winning over the
-    per-shift threshold for that bed's per-shift alerts).
+    per-shift threshold for that bed's per-shift alerts),
+    and
+    ``slowest_bed_alert_threshold_s_by_bed_and_shift`` (a
+    dict with bed numbers as keys — ints, or strings
+    holding an int, as JSON gives — each a dict with
+    ``day`` and/or ``night`` keys, each a number above 0
+    or null: the slowest-bed threshold for that bed on
+    that shift's per-shift alert, falling back to the
+    bed's own per-bed threshold where null or left out,
+    then that shift's per-shift threshold, then
+    ``slowest_bed_alert_threshold_s``, and winning over
+    the per-bed and per-shift thresholds for that bed on
+    that shift; the ward-wide alerts never use it, having
+    no shift to judge by).
     Bed numbers must be 0..63. Returns the normalized dict,
-    with the per-bed keys as ints.
+    with the per-bed keys as ints, and the per-bed-per-shift
+    keys as ints with ``day``/``night`` keys filled in.
     """
     if value is None:
         out = dict(DEFAULT_ALARM_STORM)
@@ -131,6 +165,13 @@ def validate_alarm_storm(value):
         out["slowest_bed_alert_threshold_s_by_bed"] = dict(
             DEFAULT_ALARM_STORM[
                 "slowest_bed_alert_threshold_s_by_bed"
+            ]
+        )
+        out[
+            "slowest_bed_alert_threshold_s_by_bed_and_shift"
+        ] = dict(
+            DEFAULT_ALARM_STORM[
+                "slowest_bed_alert_threshold_s_by_bed_and_shift"
             ]
         )
         return out
@@ -153,6 +194,13 @@ def validate_alarm_storm(value):
         DEFAULT_ALARM_STORM[
             "slowest_bed_alert_threshold_s_by_bed"
         ]
+    )
+    out["slowest_bed_alert_threshold_s_by_bed_and_shift"] = (
+        dict(
+            DEFAULT_ALARM_STORM[
+                "slowest_bed_alert_threshold_s_by_bed_and_shift"
+            ]
+        )
     )
     for key, threshold in value.items():
         if key == "threshold":
@@ -274,6 +322,79 @@ def validate_alarm_storm(value):
                     if per_bed is None
                     else float(per_bed)
                 )
+        elif key == "slowest_bed_alert_threshold_s_by_bed_and_shift":
+            if not isinstance(threshold, dict):
+                raise ValueError(
+                    "alarm_storm"
+                    " slowest_bed_alert_threshold_s_by_bed_and_shift"
+                    " must be a dict, got %r" % (threshold,)
+                )
+            for bed, per_bed in threshold.items():
+                if isinstance(bed, bool) or isinstance(
+                    bed, float
+                ):
+                    raise ValueError(
+                        "alarm_storm"
+                        " slowest_bed_alert_threshold_s_by_bed_and_shift"
+                        " keys must be bed numbers 0..63,"
+                        " got %r" % (bed,)
+                    )
+                if isinstance(bed, str):
+                    try:
+                        bed = int(bed)
+                    except ValueError:
+                        raise ValueError(
+                            "alarm_storm"
+                            " slowest_bed_alert_threshold_s_by_bed_and_shift"
+                            " keys must be bed numbers 0..63,"
+                            " got %r" % (bed,)
+                        )
+                if not 0 <= bed <= 63:
+                    raise ValueError(
+                        "alarm_storm"
+                        " slowest_bed_alert_threshold_s_by_bed_and_shift"
+                        " keys must be bed numbers 0..63,"
+                        " got %r" % (bed,)
+                    )
+                if not isinstance(per_bed, dict):
+                    raise ValueError(
+                        "alarm_storm"
+                        " slowest_bed_alert_threshold_s_by_bed_and_shift"
+                        " bed %d must be a dict, got %r"
+                        % (bed, per_bed)
+                    )
+                unknown_shifts = sorted(
+                    set(per_bed) - {"day", "night"}
+                )
+                if unknown_shifts:
+                    raise ValueError(
+                        "alarm_storm"
+                        " slowest_bed_alert_threshold_s_by_bed_and_shift"
+                        " bed %d has unknown shifts: %s"
+                        % (bed, ", ".join(unknown_shifts))
+                    )
+                normalized = {"day": None, "night": None}
+                for shift, per_shift in per_bed.items():
+                    if per_shift is not None and (
+                        isinstance(per_shift, bool)
+                        or not isinstance(
+                            per_shift, (int, float)
+                        )
+                        or per_shift <= 0
+                    ):
+                        raise ValueError(
+                            "alarm_storm"
+                            " slowest_bed_alert_threshold_s_by_bed_and_shift"
+                            " bed %d %s must be a number > 0"
+                            " or null, got %r"
+                            % (bed, shift, per_shift)
+                        )
+                    normalized[shift] = (
+                        None
+                        if per_shift is None
+                        else float(per_shift)
+                    )
+                out[key][bed] = normalized
     return out
 
 
@@ -577,6 +698,18 @@ class Ward:
                 raise ValueError(
                     "alarm_storm"
                     " slowest_bed_alert_threshold_s_by_bed"
+                    " has no bed %d in a %d-bed ward"
+                    % (bed, beds)
+                )
+        # The same for a per-bed-per-shift threshold: a bed
+        # the ward does not have would silently never fire.
+        for bed in self.alarm_storm[
+            "slowest_bed_alert_threshold_s_by_bed_and_shift"
+        ]:
+            if bed >= beds:
+                raise ValueError(
+                    "alarm_storm"
+                    " slowest_bed_alert_threshold_s_by_bed_and_shift"
                     " has no bed %d in a %d-bed ward"
                     % (bed, beds)
                 )
@@ -2285,19 +2418,82 @@ class Ward:
             for bed in range(self.beds)
         }
 
+    def _slowest_bed_thresholds_by_bed_and_shift(self):
+        """The effective slowest-bed threshold for each bed on each shift.
+
+        One threshold per bed in the ward, per shift — day,
+        then night: the bed's own
+        ``slowest_bed_alert_threshold_s_by_bed_and_shift``
+        for that shift where one is set, falling back to the
+        bed's own
+        ``slowest_bed_alert_threshold_s_by_bed`` where one
+        is set, else that shift's
+        ``slowest_bed_alert_threshold_s_by_shift`` where
+        one is set, else the ward-wide
+        ``slowest_bed_alert_threshold_s`` — so a bed with no
+        per-bed-per-shift threshold on a shift is judged
+        exactly as it would be without the new key, and the
+        new key only ever makes a bed's threshold on one
+        shift more specific. Null for a bed on a shift means
+        no threshold at all there — the per-shift alerts for
+        that bed on that shift stay off. The summary reports
+        these resolved thresholds, so the figure a dashboard
+        reads is the one the per-shift alerts and hook events
+        actually use, and the surfaces cannot disagree about
+        it.
+        """
+        per_bed_and_shift = self.alarm_storm[
+            "slowest_bed_alert_threshold_s_by_bed_and_shift"
+        ]
+        per_bed = self.alarm_storm[
+            "slowest_bed_alert_threshold_s_by_bed"
+        ]
+        per_shift = self._slowest_bed_thresholds_by_shift()
+        return {
+            bed: {
+                shift: (
+                    per_bed_and_shift[bed][shift]
+                    if (
+                        bed in per_bed_and_shift
+                        and per_bed_and_shift[bed][shift]
+                        is not None
+                    )
+                    else per_bed.get(bed)
+                    if per_bed.get(bed) is not None
+                    else per_shift[shift]
+                )
+                for shift in ("day", "night")
+            }
+            for bed in range(self.beds)
+        }
+
     def _slowest_bed_threshold_for_bed(self, bed, shift=None):
         """The effective slowest-bed threshold for one bed.
 
         The bed's own
+        ``slowest_bed_alert_threshold_s_by_bed_and_shift``
+        for the shift where one is set — the most specific
+        thing to judge — else the bed's own
         ``slowest_bed_alert_threshold_s_by_bed`` where one
-        is set — the most specific thing to judge — else,
-        for a shift, that shift's
+        is set, else, for a shift, that shift's
         ``slowest_bed_alert_threshold_s_by_shift`` where
         one is set, else the ward-wide
-        ``slowest_bed_alert_threshold_s``. Null means no
-        threshold at all for that bed, or that bed on that
-        shift.
+        ``slowest_bed_alert_threshold_s``. With no shift
+        the per-bed-per-shift threshold has nothing to
+        judge by, so the ward-wide alert for a bed uses
+        its per-bed threshold, else the ward-wide one.
+        Null means no threshold at all for that bed, or
+        that bed on that shift.
         """
+        if shift is not None:
+            per_bed_and_shift = self.alarm_storm[
+                "slowest_bed_alert_threshold_s_by_bed_and_shift"
+            ]
+            if (
+                bed in per_bed_and_shift
+                and per_bed_and_shift[bed][shift] is not None
+            ):
+                return per_bed_and_shift[bed][shift]
         per_bed = self.alarm_storm[
             "slowest_bed_alert_threshold_s_by_bed"
         ]
@@ -2318,15 +2514,21 @@ class Ward:
         whose mean time to ack, over the storms they fully
         cleared with their last ack landing on that shift,
         is above that bed's threshold on that shift: its
-        own ``slowest_bed_alert_threshold_s_by_bed`` where
-        one is set, else that shift's
+        own
+        ``slowest_bed_alert_threshold_s_by_bed_and_shift``
+        for that shift where one is set, else its own
+        ``slowest_bed_alert_threshold_s_by_bed`` where one
+        is set, else that shift's
         ``slowest_bed_alert_threshold_s_by_shift`` where
         one is set, else the ward-wide
         ``slowest_bed_alert_threshold_s`` — so nights, with
         a higher threshold, can let a bed average 31.0 s
         without paging while days, on the ward-wide 30.0 s,
-        would page it, and a bed with its own threshold is
-        judged against that on both shifts. A bed that is
+        would page it, a bed with its own threshold is
+        judged against that on both shifts, and a bed with
+        its own threshold for nights alone is judged
+        against that on nights and against the rest of the
+        chain on days. A bed that is
         slow on nights but fine on days alerts only under
         ``night`` — its day mean never crosses — so a
         dashboard can page the shift that is actually
@@ -2347,6 +2549,12 @@ class Ward:
             for t in self.alarm_storm[
                 "slowest_bed_alert_threshold_s_by_bed"
             ].values()
+        ) and not any(
+            t is not None
+            for per_bed in self.alarm_storm[
+                "slowest_bed_alert_threshold_s_by_bed_and_shift"
+            ].values()
+            for t in per_bed.values()
         ):
             return by_shift
         times = self._slowest_bed_times_by_shift(storms)
@@ -2631,14 +2839,20 @@ class Ward:
         for that shift, so a bed that recovers on days and
         falls behind again there pages again, while its
         night alert is untouched. Each shift is judged
-        against its own threshold — its
+        against its own threshold — a bed's
+        ``slowest_bed_alert_threshold_s_by_bed_and_shift``
+        for that shift where one is set, else its
+        ``slowest_bed_alert_threshold_s_by_bed`` where one
+        is set, else that shift's
         ``slowest_bed_alert_threshold_s_by_shift`` where
         one is set, else the ward-wide threshold — and a
-        bed's own ``slowest_bed_alert_threshold_s_by_bed``,
-        where one is set, wins over both for that bed — so
-        a bed can cross on days while staying quiet on
-        nights, and a per-shift threshold alone, with the
-        ward-wide threshold off, still pages that shift.
+        per-bed-per-shift threshold alone, with the
+        ward-wide, per-shift, and per-bed thresholds all
+        off, still pages that bed on that shift, while the
+        ward-wide alert never uses it, having no shift to
+        judge by, so a bed can alert ward-wide while
+        staying quiet on the shift its per-bed-per-shift
+        threshold covers.
         """
         thresholds_by_bed = (
             self._slowest_bed_thresholds_by_bed()
@@ -2753,6 +2967,12 @@ class Ward:
             t is not None for t in thresholds_by_shift.values()
         ) or any(
             t is not None for t in thresholds_by_bed.values()
+        ) or any(
+            t is not None
+            for per_bed in self.alarm_storm[
+                "slowest_bed_alert_threshold_s_by_bed_and_shift"
+            ].values()
+            for t in per_bed.values()
         ):
             # The same crossings and recoveries, per shift,
             # each judged against that shift's own threshold:
@@ -3056,6 +3276,18 @@ class Ward:
         reads is the one the ward-wide alerts and hook events
         actually use. A bed's own threshold also wins over a
         per-shift one for that bed's per-shift alerts.
+        ``slowest_bed_alert_threshold_s_by_bed_and_shift``
+        carries the effective slowest-bed threshold for each
+        bed on each shift — day, then night — the bed's own
+        per-bed-per-shift threshold for that shift where
+        one is set, else its per-bed threshold, else that
+        shift's per-shift threshold, else the ward-wide
+        threshold — so the figure a dashboard reads is the
+        one the per-shift alerts and hook events actually
+        use, and a bed whose threshold differs between day
+        and night shows up as two different figures. The
+        ward-wide alerts never use a per-bed-per-shift
+        threshold, having no shift to judge by.
         ``slowest_bed_alert_threshold_s_by_shift`` carries
         the effective slowest-bed threshold for each shift —
         day, then night — the shift's own per-shift
@@ -3075,8 +3307,9 @@ class Ward:
         splits those alerts by the shift on duty when each
         bed's last ack landed — one list per shift, day then
         night, each bed on each shift judged against its own
-        threshold — its per-bed threshold where one is set,
-        else that shift's threshold from
+        threshold — its per-bed-per-shift threshold for that
+        shift where one is set, else its per-bed threshold
+        where one is set, else that shift's threshold from
         ``slowest_bed_alert_threshold_s_by_shift``, else the
         ward-wide threshold — so a bed that is slow on
         nights but fine on days alerts only under ``night``, with its mean and
@@ -3293,6 +3526,12 @@ class Ward:
                 str(bed): threshold
                 for bed, threshold in (
                     self._slowest_bed_thresholds_by_bed().items()
+                )
+            },
+            "slowest_bed_alert_threshold_s_by_bed_and_shift": {
+                str(bed): thresholds
+                for bed, thresholds in (
+                    self._slowest_bed_thresholds_by_bed_and_shift().items()
                 )
             },
             "slowest_bed_alerts": self._slowest_bed_alerts(

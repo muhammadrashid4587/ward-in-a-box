@@ -601,6 +601,13 @@ python3 -m ward.cli scenarios/example.json --seed 42
   the slowest-bed alert threshold, the effective
   threshold for each shift (a shift's own per-shift
   threshold where one is set, else the ward-wide one),
+  the effective threshold for each bed (a bed's own
+  per-bed threshold where one is set, else the ward-wide
+  one), and the effective threshold for each bed on each
+  shift (a bed's own per-bed-per-shift threshold for that
+  shift where one is set, else its per-bed threshold,
+  else that shift's per-shift threshold, else the
+  ward-wide one),
   and the beds whose mean time to ack across the storms
   they fully cleared is above it — each bed newly crossing
   it also fires an `alarm_storm_slowest_bed` hook event in
@@ -612,7 +619,10 @@ python3 -m ward.cli scenarios/example.json --seed 42
   crossed, its mean and longest time then, the threshold,
   and when it cleared (null while still open) — and the
   slowest-bed alerts split by shift, one list per shift,
-  each shift judged against its own threshold, so
+  each bed on each shift judged against its own threshold
+  — its per-bed-per-shift threshold for that shift where
+  one is set, else its per-bed threshold, else that
+  shift's, else the ward-wide one — so
   a bed that is slow on nights but fine on days alerts only
   under night, with its mean and longest time on that shift
   and how many storms it cleared there — each bed newly
@@ -1580,7 +1590,16 @@ for a runnable example of the per-bed kind: the same
 two storms across the shift change leave bed 2
 alerting ward-wide at 30.5 s and under night at
 31.0 s, while bed 1, at the same means, stays quiet
-against its own 32.0 s threshold. The `alarm_storm_acknowledged` hook event carries
+against its own 32.0 s threshold. See
+`scenarios/alarm-storm-ack-slowest-bed-by-bed-and-shift-thresholds.json`
+for a runnable example of the per-bed-per-shift kind:
+the same two storms across the shift change leave
+beds 1 and 2 alerting ward-wide at 30.5 s, but bed 1
+stays quiet on nights — its 31.0 s night mean is below
+its own 32.0 s night threshold — while bed 2 pages
+there at 31.0 s against the ward-wide 30.0 s. The
+ward-wide alert never uses a per-bed-per-shift
+threshold, having no shift to judge by. The `alarm_storm_acknowledged` hook event carries
 the same per-bed times. The summary totals it up:
 how many storms there have been, how many are
 acknowledged and how many are not, and the mean and
@@ -5036,6 +5055,26 @@ the hook totals.
   alerts, per-shift alerts, hook events, and alert
   history all use it, so the surfaces cannot disagree)
   — done in v0.88.0
-- Next: per-bed-per-shift slowest-bed alert thresholds,
-  so a bed's own threshold can differ between day and
-  night
+- Per-bed-per-shift slowest-bed alert thresholds (a
+  `slowest_bed_alert_threshold_s_by_bed_and_shift` on the
+  storm detection config — bed numbers as keys, each a
+  dict with `day` and/or `night`, each a number above 0
+  or null — so a bed's own threshold can differ between
+  day and night; a shift left null or out falls back to
+  the bed's own per-bed threshold, then that shift's
+  per-shift threshold, then the ward-wide one, and a
+  per-bed-per-shift threshold alone, with the ward-wide,
+  per-shift, and per-bed thresholds all off, still pages
+  that bed on that shift, while the ward-wide alert never
+  uses it, having no shift to judge by, so a bed can
+  alert ward-wide while staying quiet on the shift its
+  per-bed-per-shift threshold covers; the summary reports
+  the resolved threshold for each bed on each shift, and
+  the per-shift alerts, hook events, and alert history
+  all use it, so the surfaces cannot disagree)
+  — done in v0.89.0
+- Next: per-bed-per-shift slowest-bed alert thresholds
+  in the filtered alarm-storm summaries, so
+  `GET /alarm-storm?bed=N&shift=night` reports only the
+  thresholds for that bed on that shift instead of the
+  whole ward's

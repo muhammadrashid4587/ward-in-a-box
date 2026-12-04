@@ -15359,6 +15359,7 @@ class TestAlarmStormHooks(unittest.TestCase):
                     "night": None,
                 },
                 "slowest_bed_alert_threshold_s_by_bed": {},
+                "slowest_bed_alert_threshold_s_by_bed_and_shift": {},
             },
         )
         self.assertEqual(
@@ -15372,6 +15373,7 @@ class TestAlarmStormHooks(unittest.TestCase):
                     "night": None,
                 },
                 "slowest_bed_alert_threshold_s_by_bed": {},
+                "slowest_bed_alert_threshold_s_by_bed_and_shift": {},
             },
         )
         self.assertEqual(
@@ -15385,6 +15387,7 @@ class TestAlarmStormHooks(unittest.TestCase):
                     "night": None,
                 },
                 "slowest_bed_alert_threshold_s_by_bed": {},
+                "slowest_bed_alert_threshold_s_by_bed_and_shift": {},
             },
         )
         with self.assertRaises(ValueError):
@@ -16469,6 +16472,7 @@ class TestAlarmStormHooks(unittest.TestCase):
                     "night": None,
                 },
                 "slowest_bed_alert_threshold_s_by_bed": {},
+                "slowest_bed_alert_threshold_s_by_bed_and_shift": {},
             },
         )
         self.assertIsNone(
@@ -16617,6 +16621,87 @@ class TestAlarmStormHooks(unittest.TestCase):
                 alarm_storm={
                     "slowest_bed_alert_threshold_s_by_bed": {
                         5: 30.0
+                    }
+                },
+            )
+
+    def test_validate_alarm_storm_slowest_bed_threshold_by_bed_and_shift(
+        self,
+    ):
+        # A per-bed-per-shift threshold is a dict of bed
+        # numbers — ints, or strings holding an int, as
+        # JSON gives — each a dict of day and/or night,
+        # each a number above 0 or null; a shift left out
+        # stays null and falls back to the bed's own
+        # per-bed threshold, then the per-shift one, then
+        # the ward-wide one, string keys normalize to
+        # ints, and the defaults are not shared between
+        # calls — a threshold for a bed the ward does not
+        # have fails at Ward construction instead of
+        # silently never firing.
+        self.assertEqual(
+            validate_alarm_storm(
+                {
+                    "slowest_bed_alert_threshold_s_by_bed_and_shift": {
+                        "1": {"night": 45}
+                    }
+                }
+            )["slowest_bed_alert_threshold_s_by_bed_and_shift"],
+            {1: {"day": None, "night": 45.0}},
+        )
+        self.assertEqual(
+            validate_alarm_storm(
+                {
+                    "slowest_bed_alert_threshold_s_by_bed_and_shift": {
+                        2: {"day": 25.0, "night": None},
+                    }
+                }
+            )["slowest_bed_alert_threshold_s_by_bed_and_shift"],
+            {2: {"day": 25.0, "night": None}},
+        )
+        self.assertEqual(
+            validate_alarm_storm(None)[
+                "slowest_bed_alert_threshold_s_by_bed_and_shift"
+            ],
+            {},
+        )
+        for bad in ("30", 30, True, 0, -5, ["1"], None):
+            with self.assertRaises(ValueError):
+                validate_alarm_storm(
+                    {
+                        "slowest_bed_alert_threshold_s_by_bed_and_shift": (
+                            bad
+                        )
+                    }
+                )
+        for bad_bed in (
+            {"dawn": {"night": 30.0}},
+            {64: {"night": 30.0}},
+            {-1: {"night": 30.0}},
+            {1.0: {"night": 30.0}},
+            {True: {"night": 30.0}},
+            {"x": {"night": 30.0}},
+            {1: 30.0},
+            {1: {"dawn": 30.0}},
+            {1: {"night": True}},
+            {1: {"night": 0}},
+            {1: {"night": -5}},
+            {1: {"night": "30"}},
+        ):
+            with self.assertRaises(ValueError):
+                validate_alarm_storm(
+                    {
+                        "slowest_bed_alert_threshold_s_by_bed_and_shift": (
+                            bad_bed
+                        )
+                    }
+                )
+        with self.assertRaises(ValueError):
+            Ward(
+                beds=4,
+                alarm_storm={
+                    "slowest_bed_alert_threshold_s_by_bed_and_shift": {
+                        5: {"night": 30.0}
                     }
                 },
             )
@@ -19498,6 +19583,222 @@ class TestAlarmStormHooks(unittest.TestCase):
         self.assertEqual(
             list(summary["slowest_bed_alert_history"]),
             ["2"],
+        )
+
+    def test_scenario_slowest_bed_alert_thresholds_by_bed_and_shift(
+        self,
+    ):
+        # The same two storms across the shift change, with
+        # a 30.0 s ward-wide threshold and a 32.0 s
+        # threshold for bed 1 on nights alone: bed 1 still
+        # alerts ward-wide at 30.5 s — the ward-wide alert
+        # has no shift to judge by, so it never uses a
+        # per-bed-per-shift threshold — but stays quiet on
+        # nights, where its 31.0 s mean is below 32.0 s,
+        # while bed 2 pages there at 31.0 s against 30.0 s.
+        # The summary reports the resolved threshold for
+        # each bed on each shift — 32.0 s for bed 1 on
+        # nights, 30.0 s everywhere else — in every tick
+        # snapshot and in the run summary, and no
+        # slowest-bed hook event fires for bed 1 on nights.
+        cfg = load_scenario(
+            os.path.join(
+                HERE,
+                "..",
+                "scenarios",
+                "alarm-storm-ack-slowest-bed-by-bed-and-shift-thresholds.json",
+            )
+        )
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        ward = build_ward(cfg, seed=42)
+        with Recorder(path, ward.beds, ward.rate_hz, seed=42) as rec:
+            ward.recorder = rec
+            for _ in range(3800):
+                snap = ward.tick()
+        summary = ward.alarm_storm_summary()
+        self.assertEqual(
+            summary[
+                "slowest_bed_alert_threshold_s_by_bed_and_shift"
+            ],
+            {
+                str(bed): {
+                    "day": 30.0,
+                    "night": 32.0 if bed == 1 else 30.0,
+                }
+                for bed in range(12)
+            },
+        )
+        self.assertEqual(
+            summary["slowest_bed_alerts"],
+            [
+                {
+                    "bed": 1,
+                    "mean_time_to_ack_s": 30.5,
+                    "max_time_to_ack_s": 31.0,
+                    "threshold_s": 30.0,
+                    "storms": 2,
+                    "cleared_storms": 2,
+                },
+                {
+                    "bed": 2,
+                    "mean_time_to_ack_s": 30.5,
+                    "max_time_to_ack_s": 31.0,
+                    "threshold_s": 30.0,
+                    "storms": 2,
+                    "cleared_storms": 2,
+                },
+            ],
+        )
+        self.assertEqual(
+            summary["slowest_bed_alerts_by_shift"],
+            {
+                "day": [],
+                "night": [
+                    {
+                        "bed": 2,
+                        "mean_time_to_ack_s": 31.0,
+                        "max_time_to_ack_s": 31.0,
+                        "threshold_s": 30.0,
+                        "storms": 1,
+                    },
+                ],
+            },
+        )
+        self.assertEqual(
+            snap["alarm_storm"][
+                "slowest_bed_alert_threshold_s_by_bed_and_shift"
+            ],
+            summary[
+                "slowest_bed_alert_threshold_s_by_bed_and_shift"
+            ],
+        )
+        self.assertEqual(
+            snap["alarm_storm"]["slowest_bed_alerts"],
+            summary["slowest_bed_alerts"],
+        )
+        self.assertEqual(
+            snap["alarm_storm"]["slowest_bed_alerts_by_shift"],
+            summary["slowest_bed_alerts_by_shift"],
+        )
+        run = summarize(path)
+        self.assertEqual(
+            run["alarm_storm"][
+                "slowest_bed_alert_threshold_s_by_bed_and_shift"
+            ],
+            summary[
+                "slowest_bed_alert_threshold_s_by_bed_and_shift"
+            ],
+        )
+        self.assertEqual(
+            run["alarm_storm"]["slowest_bed_alerts"],
+            summary["slowest_bed_alerts"],
+        )
+        self.assertEqual(
+            run["alarm_storm"]["slowest_bed_alerts_by_shift"],
+            summary["slowest_bed_alerts_by_shift"],
+        )
+        kinds = [e["event"] for e in summary["events"]]
+        self.assertIn("alarm_storm_slowest_bed", kinds)
+        self.assertIn(
+            "alarm_storm_slowest_bed_by_shift", kinds
+        )
+        self.assertEqual(
+            [
+                e
+                for e in summary["events"]
+                if "slowest" in e["event"]
+                and e.get("bed") == 1
+                and e.get("shift") == "night"
+            ],
+            [],
+        )
+        self.assertEqual(
+            summary["slowest_bed_alert_episode_count"], 2
+        )
+        self.assertEqual(
+            summary["slowest_bed_alert_episode_count_by_shift"],
+            {"day": 0, "night": 1},
+        )
+        self.assertEqual(
+            list(summary["slowest_bed_alert_history"]),
+            ["1", "2"],
+        )
+
+    def test_slowest_bed_alerts_by_bed_and_shift_without_ward_wide_threshold(
+        self,
+    ):
+        # A per-bed-per-shift threshold alone pages its bed
+        # on its shift even with the ward-wide, per-shift,
+        # and per-bed thresholds all off: the same two
+        # storms across the shift change, bed 1 30.0 s on
+        # nights alone — bed 1 alerts under night at 31.0 s
+        # and nothing alerts ward-wide, because the
+        # ward-wide alert never uses a per-bed-per-shift
+        # threshold, and bed 2 alerts nowhere, because its
+        # threshold resolves to null on both shifts. The
+        # other beds resolve to null too, so the ward stays
+        # quiet for them.
+        cfg = load_scenario(
+            os.path.join(
+                HERE,
+                "..",
+                "scenarios",
+                "alarm-storm-ack-slowest-bed-by-shift.json",
+            )
+        )
+        cfg["alarm_storm"] = {
+            "slowest_bed_alert_threshold_s_by_bed_and_shift": {
+                1: {"night": 30.0}
+            }
+        }
+        ward = build_ward(cfg, seed=42)
+        for _ in range(3800):
+            ward.tick()
+        summary = ward.alarm_storm_summary()
+        self.assertIsNone(
+            summary["slowest_bed_alert_threshold_s"]
+        )
+        self.assertEqual(
+            summary[
+                "slowest_bed_alert_threshold_s_by_bed_and_shift"
+            ],
+            {
+                str(bed): {
+                    "day": None,
+                    "night": 30.0 if bed == 1 else None,
+                }
+                for bed in range(12)
+            },
+        )
+        self.assertEqual(summary["slowest_bed_alerts"], [])
+        self.assertEqual(
+            summary["slowest_bed_alerts_by_shift"],
+            {
+                "day": [],
+                "night": [
+                    {
+                        "bed": 1,
+                        "mean_time_to_ack_s": 31.0,
+                        "max_time_to_ack_s": 31.0,
+                        "threshold_s": 30.0,
+                        "storms": 1,
+                    },
+                ],
+            },
+        )
+        kinds = [e["event"] for e in summary["events"]]
+        self.assertNotIn("alarm_storm_slowest_bed", kinds)
+        self.assertIn(
+            "alarm_storm_slowest_bed_by_shift", kinds
+        )
+        self.assertEqual(
+            [
+                e
+                for e in summary["events"]
+                if "slowest" in e["event"]
+                and e.get("bed") == 2
+            ],
+            [],
         )
 
     def test_slowest_bed_alerts_by_bed_without_ward_wide_threshold(
