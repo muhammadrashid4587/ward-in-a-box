@@ -763,7 +763,8 @@ def summarize(path):
         # bed, the per-bed history of those slowest-bed
         # alert episodes — when each bed crossed, its mean and
         # longest time then, the threshold, and when it
-        # cleared — and the per-storm records.
+        # cleared — and the same episodes split by shift,
+        # and the per-storm records.
         "alarm_storm": (
             {
                 "storm_active": last_alarm_storm.get(
@@ -817,9 +818,21 @@ def summarize(path):
                         "slowest_bed_alert_episode_count", 0
                     )
                 ),
+                "slowest_bed_alert_episode_count_by_shift": (
+                    last_alarm_storm.get(
+                        "slowest_bed_alert_episode_count_by_shift",
+                        {"day": 0, "night": 0},
+                    )
+                ),
                 "slowest_bed_alert_history": (
                     last_alarm_storm.get(
                         "slowest_bed_alert_history", {}
+                    )
+                ),
+                "slowest_bed_alert_history_by_shift": (
+                    last_alarm_storm.get(
+                        "slowest_bed_alert_history_by_shift",
+                        {"day": [], "night": []},
                     )
                 ),
                 "event_count": last_alarm_storm.get(

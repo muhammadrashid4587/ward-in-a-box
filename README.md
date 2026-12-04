@@ -413,6 +413,20 @@ python3 -m ward.cli scenarios/alarm-storm-ack-slowest-bed-cleared-hooks.json --s
 # cleared
 python3 -m ward.cli scenarios/alarm-storm-ack-slowest-bed-history.json --seed 42
 
+# Slowest-bed alert history by shift: the same four bursts,
+# on a ward whose clock starts at 18:00 with a 20.0 s
+# mean-ack threshold, the last two bursts straddling the
+# 19:00 change — four episodes on days (bed 0 crosses at
+# 43 s at a 26.0 s mean and never recovers there, beds 1
+# and 2 cross at 47 s at 30.0 s and stay open on days,
+# bed 3 crosses at 198 s at 31.0 s) and three on nights
+# (beds 1 and 2 cross at 3605 s at 31.0 s, when the
+# straddling storm's acks land after the change, bed 0
+# crosses at 3730 s at 57.5 s) — seven episodes in total,
+# each recorded per shift with when it crossed, its mean
+# and longest time on that shift then, and when it cleared
+python3 -m ward.cli scenarios/alarm-storm-ack-slowest-bed-history-by-shift.json --seed 42
+
 # Acknowledgement by shift: the same burst twice, on a ward
 # whose clock starts at 18:00 — the first storm is raised and
 # acknowledged on the day shift (3 nurses, bed 0 clears in
@@ -578,7 +592,11 @@ python3 -m ward.cli scenarios/example.json --seed 42
   slowest-bed alerts split by shift, one list per shift, so
   a bed that is slow on nights but fine on days alerts only
   under night, with its mean and longest time on that shift
-  and how many storms it cleared there — the storm event history,
+  and how many storms it cleared there — and the same
+  slowest-bed alert episodes split by shift, one list per
+  shift, each with the bed, when it crossed, its mean and
+  longest time on that shift then, and when it cleared
+  there (null while still open) — the storm event history,
   and the alarm-storm-hook totals, as JSON
   (503 while partitioned)
 
@@ -4777,6 +4795,15 @@ the hook totals.
   summary, every snapshot, WebSocket frame, a
   `GET /alarm-storm` endpoint, and the run summary) —
   done in v0.80.0
-- Next: slowest-bed alert history per shift, so each
-  bed's alert episodes also name the shift that raised
-  and cleared them
+- Slowest-bed alert history per shift (the same slowest-bed
+  alert episodes split by shift instead of by bed — one list
+  per shift, day then night, oldest first, each with the bed,
+  when it crossed, its mean and longest time on that shift
+  then, the threshold, and how many storms it cleared there,
+  plus when it cleared on that shift and the same figures at
+  the clearing tick — in the alarm-storm summary, every
+  snapshot, WebSocket frame, a `GET /alarm-storm` endpoint,
+  and the run summary) — done in v0.81.0
+- Next: slowest-bed alert hooks per shift, so a bed crossing
+  the threshold on a shift — or recovering on it — also fires
+  a hook event naming that shift

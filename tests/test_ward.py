@@ -17196,6 +17196,158 @@ class TestAlarmStormHooks(unittest.TestCase):
             expected,
         )
 
+    def test_scenario_alarm_storm_slowest_bed_history_by_shift(self):
+        # The same four storms as the history scenario, on a
+        # ward whose clock starts at 18:00 with a 20.0 s
+        # mean-ack threshold, the last two bursts straddling
+        # the 19:00 change: seven slowest-bed episodes per
+        # shift this run — four on days, three on nights.
+        # On days bed 0 crosses once at 43 s, at a 26.0 s
+        # mean, and never recovers there; beds 1 and 2 cross
+        # at 47 s at 30.0 s and stay open on days, because
+        # the second storm times them at 0.0 s with no shift
+        # to name, so their day mean never falls; bed 3
+        # crosses once at 198 s at 31.0 s. On nights beds 1
+        # and 2 cross at 3605 s at 31.0 s, when the
+        # straddling storm's acks land after the change,
+        # and bed 0 crosses at 3730 s at 57.5 s on the
+        # fully-night storm. The per-shift history is in the
+        # alarm-storm summary, in every tick snapshot, and
+        # in the run summary — a shift with no crossing has
+        # an empty list.
+        cfg = load_scenario(
+            os.path.join(
+                HERE,
+                "..",
+                "scenarios",
+                "alarm-storm-ack-slowest-bed-history-by-shift.json",
+            )
+        )
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        ward = build_ward(cfg, seed=42)
+        with Recorder(path, ward.beds, ward.rate_hz, seed=42) as rec:
+            ward.recorder = rec
+            for _ in range(3800):
+                snap = ward.tick()
+        expected = {
+            "day": [
+                {
+                    "bed": 0,
+                    "raised_t": 43.0,
+                    "threshold_s": 20.0,
+                    "mean_time_to_ack_s": 26.0,
+                    "max_time_to_ack_s": 26.0,
+                    "storms": 1,
+                    "cleared_t": None,
+                    "mean_time_to_ack_at_clear_s": None,
+                    "max_time_to_ack_at_clear_s": None,
+                    "storms_at_clear": None,
+                },
+                {
+                    "bed": 1,
+                    "raised_t": 47.0,
+                    "threshold_s": 20.0,
+                    "mean_time_to_ack_s": 30.0,
+                    "max_time_to_ack_s": 30.0,
+                    "storms": 1,
+                    "cleared_t": None,
+                    "mean_time_to_ack_at_clear_s": None,
+                    "max_time_to_ack_at_clear_s": None,
+                    "storms_at_clear": None,
+                },
+                {
+                    "bed": 2,
+                    "raised_t": 47.0,
+                    "threshold_s": 20.0,
+                    "mean_time_to_ack_s": 30.0,
+                    "max_time_to_ack_s": 30.0,
+                    "storms": 1,
+                    "cleared_t": None,
+                    "mean_time_to_ack_at_clear_s": None,
+                    "max_time_to_ack_at_clear_s": None,
+                    "storms_at_clear": None,
+                },
+                {
+                    "bed": 3,
+                    "raised_t": 198.0,
+                    "threshold_s": 20.0,
+                    "mean_time_to_ack_s": 31.0,
+                    "max_time_to_ack_s": 31.0,
+                    "storms": 1,
+                    "cleared_t": None,
+                    "mean_time_to_ack_at_clear_s": None,
+                    "max_time_to_ack_at_clear_s": None,
+                    "storms_at_clear": None,
+                },
+            ],
+            "night": [
+                {
+                    "bed": 1,
+                    "raised_t": 3605.0,
+                    "threshold_s": 20.0,
+                    "mean_time_to_ack_s": 31.0,
+                    "max_time_to_ack_s": 31.0,
+                    "storms": 1,
+                    "cleared_t": None,
+                    "mean_time_to_ack_at_clear_s": None,
+                    "max_time_to_ack_at_clear_s": None,
+                    "storms_at_clear": None,
+                },
+                {
+                    "bed": 2,
+                    "raised_t": 3605.0,
+                    "threshold_s": 20.0,
+                    "mean_time_to_ack_s": 31.0,
+                    "max_time_to_ack_s": 31.0,
+                    "storms": 1,
+                    "cleared_t": None,
+                    "mean_time_to_ack_at_clear_s": None,
+                    "max_time_to_ack_at_clear_s": None,
+                    "storms_at_clear": None,
+                },
+                {
+                    "bed": 0,
+                    "raised_t": 3730.0,
+                    "threshold_s": 20.0,
+                    "mean_time_to_ack_s": 57.5,
+                    "max_time_to_ack_s": 57.5,
+                    "storms": 1,
+                    "cleared_t": None,
+                    "mean_time_to_ack_at_clear_s": None,
+                    "max_time_to_ack_at_clear_s": None,
+                    "storms_at_clear": None,
+                },
+            ],
+        }
+        summary = ward.alarm_storm_summary()
+        self.assertEqual(
+            summary["slowest_bed_alert_episode_count_by_shift"],
+            {"day": 4, "night": 3},
+        )
+        self.assertEqual(
+            summary["slowest_bed_alert_history_by_shift"],
+            expected,
+        )
+        self.assertEqual(
+            snap["alarm_storm"][
+                "slowest_bed_alert_history_by_shift"
+            ],
+            expected,
+        )
+        run = summarize(path)
+        self.assertEqual(
+            run["alarm_storm"][
+                "slowest_bed_alert_episode_count_by_shift"
+            ],
+            {"day": 4, "night": 3},
+        )
+        self.assertEqual(
+            run["alarm_storm"][
+                "slowest_bed_alert_history_by_shift"
+            ],
+            expected,
+        )
+
     def test_scenario_alarm_storm_ack_by_shift(self):
         # Two storms across a shift change, on a ward whose
         # clock starts at 18:00: the first storm is raised
@@ -17432,6 +17584,14 @@ class TestAlarmStormHooks(unittest.TestCase):
             summary["slowest_bed_alert_episode_count"], 0
         )
         self.assertEqual(summary["slowest_bed_alert_history"], {})
+        self.assertEqual(
+            summary["slowest_bed_alert_episode_count_by_shift"],
+            {"day": 0, "night": 0},
+        )
+        self.assertEqual(
+            summary["slowest_bed_alert_history_by_shift"],
+            {"day": [], "night": []},
+        )
 
 
 class TestLabDelay(unittest.TestCase):
