@@ -16617,7 +16617,10 @@ class TestAlarmStormHooks(unittest.TestCase):
         # each fires an alarm_storm_slowest_bed event, while
         # the second storm is still open. The event fires
         # once per bed, not once a tick, even though the mean
-        # stays above the threshold for the rest of the run.
+        # stays above the threshold for the rest of the run —
+        # and each also fires one
+        # alarm_storm_slowest_bed_by_shift event naming the
+        # day shift, in the same tick.
         seen = []
         cfg = load_scenario(
             os.path.join(
@@ -16640,6 +16643,8 @@ class TestAlarmStormHooks(unittest.TestCase):
                 ("alarm_storm_started", 127.0),
                 ("alarm_storm_slowest_bed", 158.0),
                 ("alarm_storm_slowest_bed", 158.0),
+                ("alarm_storm_slowest_bed_by_shift", 158.0),
+                ("alarm_storm_slowest_bed_by_shift", 158.0),
                 ("alarm_storm_ended", 187.0),
                 ("alarm_storm_acknowledged", 187.0),
             ],
@@ -16665,17 +16670,17 @@ class TestAlarmStormHooks(unittest.TestCase):
             ],
         )
         # Every event records the invocation, and the hook
-        # totals count the two slowest-bed deliveries with
-        # the rest.
+        # totals count the two slowest-bed deliveries and the
+        # two by-shift deliveries with the rest.
         summary = ward.alarm_storm_summary()
-        self.assertEqual(summary["event_count"], 8)
+        self.assertEqual(summary["event_count"], 10)
         for event in summary["events"]:
             self.assertTrue(event["hook_invoked"])
             self.assertEqual(event["hook_errors"], [])
             self.assertEqual(event["hook_final_status"], "delivered")
         self.assertEqual(
             summary["alarm_storm_hooks"],
-            {"configured": True, "invoked": 8, "failed": 0, "retries": 0, "delivered": 8},
+            {"configured": True, "invoked": 10, "failed": 0, "retries": 0, "delivered": 10},
         )
 
     def test_slowest_bed_hook_fires_once_and_rearms(self):
@@ -16806,13 +16811,55 @@ class TestAlarmStormHooks(unittest.TestCase):
                 (2, 167.0, 15.0, 30.0, 20.0, 2, 2),
             ],
         )
+        # The same crossings, per shift: each bed also fires
+        # one alarm_storm_slowest_bed_by_shift event naming
+        # the day shift — but no by-shift cleared event,
+        # because the second storm times beds 1 and 2 at
+        # 0.0 s with no shift to name, so their day mean
+        # never falls below the threshold even while their
+        # overall mean does, and they never re-fire on days
+        # at 377 s for the same reason.
+        by_shift = [
+            p
+            for p in seen
+            if p["event"] == "alarm_storm_slowest_bed_by_shift"
+        ]
+        self.assertEqual(
+            [
+                (
+                    p["bed"],
+                    p["t"],
+                    p["shift"],
+                    p["mean_time_to_ack_s"],
+                    p["max_time_to_ack_s"],
+                    p["storms"],
+                )
+                for p in by_shift
+            ],
+            [
+                (0, 43.0, "day", 26.0, 26.0, 1),
+                (1, 47.0, "day", 30.0, 30.0, 1),
+                (2, 47.0, "day", 30.0, 30.0, 1),
+                (3, 198.0, "day", 31.0, 31.0, 1),
+            ],
+        )
+        self.assertEqual(
+            [
+                p
+                for p in seen
+                if p["event"]
+                == "alarm_storm_slowest_bed_by_shift_cleared"
+            ],
+            [],
+        )
         # Four storms, three events each, plus the six
-        # slowest-bed events and the two cleared events.
+        # slowest-bed events, the two cleared events, and
+        # the four by-shift events.
         summary = ward.alarm_storm_summary()
-        self.assertEqual(summary["event_count"], 20)
+        self.assertEqual(summary["event_count"], 24)
         self.assertEqual(
             summary["alarm_storm_hooks"],
-            {"configured": True, "invoked": 20, "failed": 0, "retries": 0, "delivered": 20},
+            {"configured": True, "invoked": 24, "failed": 0, "retries": 0, "delivered": 24},
         )
 
     def test_scenario_alarm_storm_slowest_bed_hooks(self):
@@ -16841,21 +16888,24 @@ class TestAlarmStormHooks(unittest.TestCase):
                 for _ in range(220):
                     snap = ward.tick()
             self.assertTrue(ward.alarm_storm_hooks.wait(timeout=5))
-            # Eight events over the run: two storms, each
+            # Ten events over the run: two storms, each
             # starting, ending, and being acknowledged — and
             # beds 1 and 2 each firing a slowest-bed event at
             # 158 s, when the second storm's acks push their
-            # mean over the 30.0 s threshold. The deliveries
+            # mean over the 30.0 s threshold, each also
+            # firing a slowest-bed by-shift event naming the
+            # day shift. The deliveries
             # run in separate daemon threads, so their arrival
             # order at the stub is not guaranteed — sort by
             # event time, then by the order the ward fires
             # them in, then by bed, before asserting.
-            self.assertEqual(len(received), 8)
+            self.assertEqual(len(received), 10)
             order = {
                 "alarm_storm_started": 0,
                 "alarm_storm_slowest_bed": 1,
-                "alarm_storm_ended": 2,
-                "alarm_storm_acknowledged": 3,
+                "alarm_storm_slowest_bed_by_shift": 2,
+                "alarm_storm_ended": 3,
+                "alarm_storm_acknowledged": 4,
             }
             payloads = sorted(
                 (json.loads(r[2]) for r in received),
@@ -16877,6 +16927,16 @@ class TestAlarmStormHooks(unittest.TestCase):
                     ("alarm_storm_started", 127.0, None),
                     ("alarm_storm_slowest_bed", 158.0, 1),
                     ("alarm_storm_slowest_bed", 158.0, 2),
+                    (
+                        "alarm_storm_slowest_bed_by_shift",
+                        158.0,
+                        1,
+                    ),
+                    (
+                        "alarm_storm_slowest_bed_by_shift",
+                        158.0,
+                        2,
+                    ),
                     ("alarm_storm_ended", 187.0, None),
                     ("alarm_storm_acknowledged", 187.0, None),
                 ],
@@ -16892,14 +16952,26 @@ class TestAlarmStormHooks(unittest.TestCase):
                 self.assertEqual(p["threshold_s"], 30.0)
                 self.assertEqual(p["storms"], 2)
                 self.assertEqual(p["cleared_storms"], 2)
+            by_shift = [
+                p
+                for p in payloads
+                if p["event"]
+                == "alarm_storm_slowest_bed_by_shift"
+            ]
+            for p in by_shift:
+                self.assertEqual(p["shift"], "day")
+                self.assertEqual(p["mean_time_to_ack_s"], 30.5)
+                self.assertEqual(p["max_time_to_ack_s"], 31.0)
+                self.assertEqual(p["threshold_s"], 30.0)
+                self.assertEqual(p["storms"], 2)
             # Every event records that its hook was invoked.
             for event in snap["alarm_storm"]["events"]:
                 self.assertTrue(event["hook_invoked"])
             summary = ward.alarm_storm_summary()
-            self.assertEqual(summary["event_count"], 8)
+            self.assertEqual(summary["event_count"], 10)
             self.assertEqual(
                 summary["alarm_storm_hooks"],
-                {"configured": True, "invoked": 8, "failed": 0, "retries": 0, "delivered": 8},
+                {"configured": True, "invoked": 10, "failed": 0, "retries": 0, "delivered": 10},
             )
             # The run summary carries the event count, the
             # hook totals, and the slowest-bed alerts from
@@ -16908,12 +16980,12 @@ class TestAlarmStormHooks(unittest.TestCase):
             # last delivery settled, so delivered is read
             # from the live summary above, not from here.
             run = summarize(path)
-            self.assertEqual(run["alarm_storm"]["event_count"], 8)
+            self.assertEqual(run["alarm_storm"]["event_count"], 10)
             self.assertEqual(
                 run["alarm_storm"]["alarm_storm_hooks"][
                     "invoked"
                 ],
-                8,
+                10,
             )
             self.assertEqual(
                 run["alarm_storm"]["slowest_bed_alerts"],
@@ -16950,7 +17022,7 @@ class TestAlarmStormHooks(unittest.TestCase):
                 for _ in range(500):
                     snap = ward.tick()
             self.assertTrue(ward.alarm_storm_hooks.wait(timeout=5))
-            # Twenty events over the run: four storms, each
+            # Twenty-four events over the run: four storms, each
             # starting, ending, and being acknowledged — beds
             # 0, 1, and 2 each firing a slowest-bed event when
             # the first storm's acks push their mean over the
@@ -16960,18 +17032,26 @@ class TestAlarmStormHooks(unittest.TestCase):
             # 3 firing its slowest-bed event at 198 s, and
             # beds 1 and 2 firing again at 377 s, when the
             # third and fourth storms pull their mean back
-            # over the threshold. The deliveries run in
+            # over the threshold — and each crossing also
+            # firing a slowest-bed by-shift event naming the
+            # day shift, four in total. No by-shift cleared
+            # event fires at 167 s: the second storm times
+            # beds 1 and 2 at 0.0 s with no shift to name,
+            # so their day mean never falls, and no by-shift
+            # event fires again at 377 s for the same reason.
+            # The deliveries run in
             # separate daemon threads, so their arrival order
             # at the stub is not guaranteed — sort by event
             # time, then by the order the ward fires them in,
             # then by bed, before asserting.
-            self.assertEqual(len(received), 20)
+            self.assertEqual(len(received), 24)
             order = {
                 "alarm_storm_started": 0,
                 "alarm_storm_slowest_bed": 1,
-                "alarm_storm_slowest_bed_cleared": 2,
-                "alarm_storm_ended": 3,
-                "alarm_storm_acknowledged": 4,
+                "alarm_storm_slowest_bed_by_shift": 2,
+                "alarm_storm_slowest_bed_cleared": 3,
+                "alarm_storm_ended": 4,
+                "alarm_storm_acknowledged": 5,
             }
             payloads = sorted(
                 (json.loads(r[2]) for r in received),
@@ -16989,8 +17069,23 @@ class TestAlarmStormHooks(unittest.TestCase):
                 [
                     ("alarm_storm_started", 17.0, None),
                     ("alarm_storm_slowest_bed", 43.0, 0),
+                    (
+                        "alarm_storm_slowest_bed_by_shift",
+                        43.0,
+                        0,
+                    ),
                     ("alarm_storm_slowest_bed", 47.0, 1),
                     ("alarm_storm_slowest_bed", 47.0, 2),
+                    (
+                        "alarm_storm_slowest_bed_by_shift",
+                        47.0,
+                        1,
+                    ),
+                    (
+                        "alarm_storm_slowest_bed_by_shift",
+                        47.0,
+                        2,
+                    ),
                     ("alarm_storm_ended", 77.0, None),
                     ("alarm_storm_acknowledged", 77.0, None),
                     ("alarm_storm_started", 167.0, None),
@@ -17005,6 +17100,11 @@ class TestAlarmStormHooks(unittest.TestCase):
                         2,
                     ),
                     ("alarm_storm_slowest_bed", 198.0, 3),
+                    (
+                        "alarm_storm_slowest_bed_by_shift",
+                        198.0,
+                        3,
+                    ),
                     ("alarm_storm_ended", 227.0, None),
                     ("alarm_storm_acknowledged", 227.0, None),
                     ("alarm_storm_started", 237.0, None),
@@ -17032,10 +17132,10 @@ class TestAlarmStormHooks(unittest.TestCase):
             for event in snap["alarm_storm"]["events"]:
                 self.assertTrue(event["hook_invoked"])
             summary = ward.alarm_storm_summary()
-            self.assertEqual(summary["event_count"], 20)
+            self.assertEqual(summary["event_count"], 24)
             self.assertEqual(
                 summary["alarm_storm_hooks"],
-                {"configured": True, "invoked": 20, "failed": 0, "retries": 0, "delivered": 20},
+                {"configured": True, "invoked": 24, "failed": 0, "retries": 0, "delivered": 24},
             )
             # The run summary carries the event count, the
             # hook totals, and the slowest-bed alerts from
@@ -17044,16 +17144,492 @@ class TestAlarmStormHooks(unittest.TestCase):
             # last delivery settled, so delivered is read
             # from the live summary above, not from here.
             run = summarize(path)
-            self.assertEqual(run["alarm_storm"]["event_count"], 20)
+            self.assertEqual(run["alarm_storm"]["event_count"], 24)
             self.assertEqual(
                 run["alarm_storm"]["alarm_storm_hooks"][
                     "invoked"
                 ],
-                20,
+                24,
             )
             self.assertEqual(
                 run["alarm_storm"]["slowest_bed_alerts"],
                 summary["slowest_bed_alerts"],
+            )
+            self.assertFalse(run["alarm_storm"]["storm_active"])
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_callback_hook_fires_for_slowest_bed_by_shift(self):
+        # The same two-storm pattern twice — once on days,
+        # once on nights, on a ward whose clock starts at
+        # 18:00 with a 20.0 s mean-ack threshold: on days
+        # beds 0, 1, and 2 cross at 43 s and 47 s, bed 1
+        # recovers at 116 s when the second storm times it
+        # at 4.0 s and pulls its day mean to 17.0 s, and
+        # bed 3 crosses at 142 s; on nights beds 0, 2, and
+        # 1 cross at 4632 s, 4637 s, and 4638 s, bed 1
+        # recovers at 4711 s when the second night storm
+        # times it at 3.0 s and pulls its night mean to
+        # 17.0 s, and bed 3 crosses at 4738 s. Each
+        # crossing fires an
+        # alarm_storm_slowest_bed_by_shift event naming
+        # the shift, each recovery an
+        # alarm_storm_slowest_bed_by_shift_cleared event,
+        # in the tick it happens, alongside the ward-wide
+        # slowest-bed events — and a bed that is already
+        # slow ward-wide, like bed 0 on nights, fires
+        # only the by-shift event, because the ward-wide
+        # alert is already open.
+        seen = []
+        cfg = load_scenario(
+            os.path.join(
+                HERE,
+                "..",
+                "scenarios",
+                "alarm-storm-ack-slowest-bed-by-shift-hooks.json",
+            )
+        )
+        cfg["alarm_storm_hooks"] = {"callback": seen.append}
+        ward = build_ward(cfg, seed=42)
+        for _ in range(4800):
+            ward.tick()
+        self.assertEqual(
+            [(p["event"], p["t"]) for p in seen],
+            [
+                ("alarm_storm_started", 17.0),
+                ("alarm_storm_slowest_bed", 43.0),
+                ("alarm_storm_slowest_bed_by_shift", 43.0),
+                ("alarm_storm_slowest_bed", 47.0),
+                ("alarm_storm_slowest_bed", 47.0),
+                ("alarm_storm_slowest_bed_by_shift", 47.0),
+                ("alarm_storm_slowest_bed_by_shift", 47.0),
+                ("alarm_storm_ended", 77.0),
+                ("alarm_storm_acknowledged", 77.0),
+                ("alarm_storm_started", 112.0),
+                ("alarm_storm_slowest_bed_cleared", 116.0),
+                (
+                    "alarm_storm_slowest_bed_by_shift_cleared",
+                    116.0,
+                ),
+                ("alarm_storm_slowest_bed", 142.0),
+                ("alarm_storm_slowest_bed_by_shift", 142.0),
+                ("alarm_storm_ended", 172.0),
+                ("alarm_storm_acknowledged", 172.0),
+                ("alarm_storm_started", 4607.0),
+                ("alarm_storm_slowest_bed_by_shift", 4632.0),
+                ("alarm_storm_slowest_bed_by_shift", 4637.0),
+                ("alarm_storm_slowest_bed", 4638.0),
+                ("alarm_storm_slowest_bed_by_shift", 4638.0),
+                ("alarm_storm_ended", 4667.0),
+                ("alarm_storm_acknowledged", 4667.0),
+                ("alarm_storm_started", 4708.0),
+                ("alarm_storm_slowest_bed_cleared", 4711.0),
+                (
+                    "alarm_storm_slowest_bed_by_shift_cleared",
+                    4711.0,
+                ),
+                ("alarm_storm_slowest_bed_by_shift", 4738.0),
+                ("alarm_storm_ended", 4767.0),
+                ("alarm_storm_acknowledged", 4767.0),
+            ],
+        )
+        by_shift = [
+            (
+                p["t"],
+                p["shift"],
+                p["bed"],
+                p["mean_time_to_ack_s"],
+                p["max_time_to_ack_s"],
+                p["threshold_s"],
+                p["storms"],
+            )
+            for p in seen
+            if p["event"] == "alarm_storm_slowest_bed_by_shift"
+        ]
+        self.assertEqual(
+            by_shift,
+            [
+                (43.0, "day", 0, 26.0, 26.0, 20.0, 1),
+                (47.0, "day", 1, 30.0, 30.0, 20.0, 1),
+                (47.0, "day", 2, 30.0, 30.0, 20.0, 1),
+                (142.0, "day", 3, 30.0, 30.0, 20.0, 1),
+                (4632.0, "night", 0, 25.0, 25.0, 20.0, 1),
+                (4637.0, "night", 2, 30.0, 30.0, 20.0, 1),
+                (4638.0, "night", 1, 31.0, 31.0, 20.0, 1),
+                (4738.0, "night", 3, 30.0, 30.0, 20.0, 1),
+            ],
+        )
+        cleared_by_shift = [
+            (
+                p["t"],
+                p["shift"],
+                p["bed"],
+                p["mean_time_to_ack_s"],
+                p["max_time_to_ack_s"],
+                p["threshold_s"],
+                p["storms"],
+            )
+            for p in seen
+            if p["event"]
+            == "alarm_storm_slowest_bed_by_shift_cleared"
+        ]
+        self.assertEqual(
+            cleared_by_shift,
+            [
+                (116.0, "day", 1, 17.0, 30.0, 20.0, 2),
+                (4711.0, "night", 1, 17.0, 31.0, 20.0, 2),
+            ],
+        )
+        # Every event records the invocation, and the hook
+        # totals count the ten by-shift deliveries with the
+        # rest.
+        summary = ward.alarm_storm_summary()
+        self.assertEqual(summary["event_count"], 29)
+        for event in summary["events"]:
+            self.assertTrue(event["hook_invoked"])
+            self.assertEqual(event["hook_errors"], [])
+            self.assertEqual(event["hook_final_status"], "delivered")
+        self.assertEqual(
+            summary["alarm_storm_hooks"],
+            {"configured": True, "invoked": 29, "failed": 0, "retries": 0, "delivered": 29},
+        )
+
+    def test_scenario_alarm_storm_slowest_bed_by_shift_hooks(self):
+        cfg = load_scenario(
+            os.path.join(
+                HERE,
+                "..",
+                "scenarios",
+                "alarm-storm-ack-slowest-bed-by-shift-hooks.json",
+            )
+        )
+        self.assertTrue(cfg["alarm_storm_hooks"].configured)
+        server, port, received = capture_server()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        try:
+            # The scenario's URL is a placeholder; point it at
+            # the stub server for this run.
+            cfg["alarm_storm_hooks"] = (
+                validate_alarm_storm_hooks(
+                    {"webhook_url": "http://127.0.0.1:%d/hooks" % port}
+                )
+            )
+            ward = build_ward(cfg, seed=42)
+            with Recorder(path, ward.beds, ward.rate_hz, seed=42) as rec:
+                ward.recorder = rec
+                for _ in range(4800):
+                    snap = ward.tick()
+            self.assertTrue(ward.alarm_storm_hooks.wait(timeout=5))
+            # Twenty-nine events over the run: four storms,
+            # each starting, ending, and being acknowledged —
+            # beds 0, 1, and 2 each firing a slowest-bed
+            # event when the first storm's acks push their
+            # mean over the 20.0 s threshold, each also
+            # firing a slowest-bed by-shift event naming
+            # the day shift, bed 1 firing both cleared
+            # events at 116 s, when the second storm's
+            # 4.0 s time pulls its day mean back to 17.0 s,
+            # bed 3 firing both events at 142 s, and the
+            # same pattern again on nights — beds 0, 2,
+            # and 1 firing by-shift events at 4632 s,
+            # 4637 s, and 4638 s (bed 0 fires only the
+            # by-shift one, its ward-wide alert already
+            # open since days), bed 1 firing both cleared
+            # events at 4711 s, when the second night
+            # storm's 3.0 s time pulls its night mean back
+            # to 17.0 s, and bed 3 firing its by-shift
+            # event at 4738 s. The deliveries run in
+            # separate daemon threads, so their arrival order
+            # at the stub is not guaranteed — sort by event
+            # time, then by the order the ward fires them in,
+            # then by bed, before asserting.
+            self.assertEqual(len(received), 29)
+            order = {
+                "alarm_storm_started": 0,
+                "alarm_storm_slowest_bed": 1,
+                "alarm_storm_slowest_bed_by_shift": 2,
+                "alarm_storm_slowest_bed_cleared": 3,
+                "alarm_storm_slowest_bed_by_shift_cleared": 4,
+                "alarm_storm_ended": 5,
+                "alarm_storm_acknowledged": 6,
+            }
+            payloads = sorted(
+                (json.loads(r[2]) for r in received),
+                key=lambda p: (
+                    p["t"],
+                    order[p["event"]],
+                    p.get("bed", -1),
+                ),
+            )
+            self.assertEqual(
+                [
+                    (p["event"], p["t"], p.get("bed"))
+                    for p in payloads
+                ],
+                [
+                    ("alarm_storm_started", 17.0, None),
+                    ("alarm_storm_slowest_bed", 43.0, 0),
+                    (
+                        "alarm_storm_slowest_bed_by_shift",
+                        43.0,
+                        0,
+                    ),
+                    ("alarm_storm_slowest_bed", 47.0, 1),
+                    ("alarm_storm_slowest_bed", 47.0, 2),
+                    (
+                        "alarm_storm_slowest_bed_by_shift",
+                        47.0,
+                        1,
+                    ),
+                    (
+                        "alarm_storm_slowest_bed_by_shift",
+                        47.0,
+                        2,
+                    ),
+                    ("alarm_storm_ended", 77.0, None),
+                    ("alarm_storm_acknowledged", 77.0, None),
+                    ("alarm_storm_started", 112.0, None),
+                    (
+                        "alarm_storm_slowest_bed_cleared",
+                        116.0,
+                        1,
+                    ),
+                    (
+                        "alarm_storm_slowest_bed_by_shift_cleared",
+                        116.0,
+                        1,
+                    ),
+                    ("alarm_storm_slowest_bed", 142.0, 3),
+                    (
+                        "alarm_storm_slowest_bed_by_shift",
+                        142.0,
+                        3,
+                    ),
+                    ("alarm_storm_ended", 172.0, None),
+                    ("alarm_storm_acknowledged", 172.0, None),
+                    ("alarm_storm_started", 4607.0, None),
+                    (
+                        "alarm_storm_slowest_bed_by_shift",
+                        4632.0,
+                        0,
+                    ),
+                    (
+                        "alarm_storm_slowest_bed_by_shift",
+                        4637.0,
+                        2,
+                    ),
+                    ("alarm_storm_slowest_bed", 4638.0, 1),
+                    (
+                        "alarm_storm_slowest_bed_by_shift",
+                        4638.0,
+                        1,
+                    ),
+                    ("alarm_storm_ended", 4667.0, None),
+                    ("alarm_storm_acknowledged", 4667.0, None),
+                    ("alarm_storm_started", 4708.0, None),
+                    (
+                        "alarm_storm_slowest_bed_cleared",
+                        4711.0,
+                        1,
+                    ),
+                    (
+                        "alarm_storm_slowest_bed_by_shift_cleared",
+                        4711.0,
+                        1,
+                    ),
+                    (
+                        "alarm_storm_slowest_bed_by_shift",
+                        4738.0,
+                        3,
+                    ),
+                    ("alarm_storm_ended", 4767.0, None),
+                    ("alarm_storm_acknowledged", 4767.0, None),
+                ],
+            )
+            # Every by-shift event names its shift, with
+            # the same figures the per-shift alert lists.
+            by_shift = [
+                p
+                for p in payloads
+                if p["event"]
+                == "alarm_storm_slowest_bed_by_shift"
+            ]
+            for p in by_shift:
+                self.assertIn(p["shift"], ("day", "night"))
+                self.assertEqual(p["threshold_s"], 20.0)
+            cleared_by_shift = [
+                p
+                for p in payloads
+                if p["event"]
+                == "alarm_storm_slowest_bed_by_shift_cleared"
+            ]
+            self.assertEqual(
+                [
+                    (
+                        p["t"],
+                        p["shift"],
+                        p["bed"],
+                        p["mean_time_to_ack_s"],
+                        p["max_time_to_ack_s"],
+                        p["storms"],
+                    )
+                    for p in cleared_by_shift
+                ],
+                [
+                    (116.0, "day", 1, 17.0, 30.0, 2),
+                    (4711.0, "night", 1, 17.0, 31.0, 2),
+                ],
+            )
+            # Every event records that its hook was invoked.
+            for event in snap["alarm_storm"]["events"]:
+                self.assertTrue(event["hook_invoked"])
+            summary = ward.alarm_storm_summary()
+            self.assertEqual(summary["event_count"], 29)
+            self.assertEqual(
+                summary["alarm_storm_hooks"],
+                {"configured": True, "invoked": 29, "failed": 0, "retries": 0, "delivered": 29},
+            )
+            # The per-shift history is in the alarm-storm
+            # summary, in every tick snapshot, and in the
+            # run summary — bed 1's episodes close on both
+            # shifts, the rest stay open.
+            expected_history = {
+                "day": [
+                    {
+                        "bed": 0,
+                        "raised_t": 43.0,
+                        "threshold_s": 20.0,
+                        "mean_time_to_ack_s": 26.0,
+                        "max_time_to_ack_s": 26.0,
+                        "storms": 1,
+                        "cleared_t": None,
+                        "mean_time_to_ack_at_clear_s": None,
+                        "max_time_to_ack_at_clear_s": None,
+                        "storms_at_clear": None,
+                    },
+                    {
+                        "bed": 1,
+                        "raised_t": 47.0,
+                        "threshold_s": 20.0,
+                        "mean_time_to_ack_s": 30.0,
+                        "max_time_to_ack_s": 30.0,
+                        "storms": 1,
+                        "cleared_t": 116.0,
+                        "mean_time_to_ack_at_clear_s": 17.0,
+                        "max_time_to_ack_at_clear_s": 30.0,
+                        "storms_at_clear": 2,
+                    },
+                    {
+                        "bed": 2,
+                        "raised_t": 47.0,
+                        "threshold_s": 20.0,
+                        "mean_time_to_ack_s": 30.0,
+                        "max_time_to_ack_s": 30.0,
+                        "storms": 1,
+                        "cleared_t": None,
+                        "mean_time_to_ack_at_clear_s": None,
+                        "max_time_to_ack_at_clear_s": None,
+                        "storms_at_clear": None,
+                    },
+                    {
+                        "bed": 3,
+                        "raised_t": 142.0,
+                        "threshold_s": 20.0,
+                        "mean_time_to_ack_s": 30.0,
+                        "max_time_to_ack_s": 30.0,
+                        "storms": 1,
+                        "cleared_t": None,
+                        "mean_time_to_ack_at_clear_s": None,
+                        "max_time_to_ack_at_clear_s": None,
+                        "storms_at_clear": None,
+                    },
+                ],
+                "night": [
+                    {
+                        "bed": 0,
+                        "raised_t": 4632.0,
+                        "threshold_s": 20.0,
+                        "mean_time_to_ack_s": 25.0,
+                        "max_time_to_ack_s": 25.0,
+                        "storms": 1,
+                        "cleared_t": None,
+                        "mean_time_to_ack_at_clear_s": None,
+                        "max_time_to_ack_at_clear_s": None,
+                        "storms_at_clear": None,
+                    },
+                    {
+                        "bed": 2,
+                        "raised_t": 4637.0,
+                        "threshold_s": 20.0,
+                        "mean_time_to_ack_s": 30.0,
+                        "max_time_to_ack_s": 30.0,
+                        "storms": 1,
+                        "cleared_t": None,
+                        "mean_time_to_ack_at_clear_s": None,
+                        "max_time_to_ack_at_clear_s": None,
+                        "storms_at_clear": None,
+                    },
+                    {
+                        "bed": 1,
+                        "raised_t": 4638.0,
+                        "threshold_s": 20.0,
+                        "mean_time_to_ack_s": 31.0,
+                        "max_time_to_ack_s": 31.0,
+                        "storms": 1,
+                        "cleared_t": 4711.0,
+                        "mean_time_to_ack_at_clear_s": 17.0,
+                        "max_time_to_ack_at_clear_s": 31.0,
+                        "storms_at_clear": 2,
+                    },
+                    {
+                        "bed": 3,
+                        "raised_t": 4738.0,
+                        "threshold_s": 20.0,
+                        "mean_time_to_ack_s": 30.0,
+                        "max_time_to_ack_s": 30.0,
+                        "storms": 1,
+                        "cleared_t": None,
+                        "mean_time_to_ack_at_clear_s": None,
+                        "max_time_to_ack_at_clear_s": None,
+                        "storms_at_clear": None,
+                    },
+                ],
+            }
+            self.assertEqual(
+                summary["slowest_bed_alert_history_by_shift"],
+                expected_history,
+            )
+            self.assertEqual(
+                snap["alarm_storm"][
+                    "slowest_bed_alert_history_by_shift"
+                ],
+                expected_history,
+            )
+            # The run summary carries the event count, the
+            # hook totals, and the slowest-bed alerts by
+            # shift from the last tick — but only as of that
+            # tick: the snapshot in the file was recorded
+            # before the last delivery settled, so delivered
+            # is read from the live summary above, not from
+            # here.
+            run = summarize(path)
+            self.assertEqual(run["alarm_storm"]["event_count"], 29)
+            self.assertEqual(
+                run["alarm_storm"]["alarm_storm_hooks"][
+                    "invoked"
+                ],
+                29,
+            )
+            self.assertEqual(
+                run["alarm_storm"]["slowest_bed_alerts_by_shift"],
+                summary["slowest_bed_alerts_by_shift"],
+            )
+            self.assertEqual(
+                run["alarm_storm"][
+                    "slowest_bed_alert_history_by_shift"
+                ],
+                expected_history,
             )
             self.assertFalse(run["alarm_storm"]["storm_active"])
         finally:

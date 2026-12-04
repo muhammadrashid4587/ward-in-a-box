@@ -2196,7 +2196,22 @@ class Ward:
         falls behind again pages again. With no threshold
         configured the alert list is empty and nothing fires,
         so a ward with the alert off behaves exactly as
-        before.
+        before. The same crossings and recoveries, per
+        shift, fire their own events: a bed newly above the
+        threshold on a shift gets one
+        ``alarm_storm_slowest_bed_by_shift`` event, in this
+        tick, naming the shift, with the bed, its mean and
+        longest time on that shift, the threshold, and how
+        many storms it cleared there — the same entry the
+        summary lists under
+        ``slowest_bed_alerts_by_shift`` — and a bed whose
+        mean on a shift drops back below it fires one
+        ``alarm_storm_slowest_bed_by_shift_cleared`` event
+        instead, in the tick it recovers on that shift,
+        with the same payload shape, re-arming the alert
+        for that shift, so a bed that recovers on days and
+        falls behind again there pages again, while its
+        night alert is untouched.
         """
         threshold = self.alarm_storm["slowest_bed_alert_threshold_s"]
         storms = self._alarm_storm_views()
@@ -2326,6 +2341,27 @@ class Ward:
                             shift
                         ]
                     ):
+                        # The bed just crossed on this shift:
+                        # page that shift, with the same
+                        # figures the per-shift alert lists.
+                        self._fire_alarm_storm_event(
+                            "alarm_storm_slowest_bed_by_shift",
+                            self.elapsed,
+                            {
+                                "shift": shift,
+                                "bed": alert["bed"],
+                                "mean_time_to_ack_s": alert[
+                                    "mean_time_to_ack_s"
+                                ],
+                                "max_time_to_ack_s": alert[
+                                    "max_time_to_ack_s"
+                                ],
+                                "threshold_s": alert[
+                                    "threshold_s"
+                                ],
+                                "storms": alert["storms"],
+                            },
+                        )
                         self._slowest_bed_alert_episodes_by_shift.append(
                             {
                                 "shift": shift,
@@ -2362,6 +2398,26 @@ class Ward:
                         continue
                     mean = round(
                         sum(bed_times) / len(bed_times), 3
+                    )
+                    # The bed has recovered on this shift:
+                    # its mean there is back below the
+                    # threshold, so page the recovery with
+                    # the same figures the episode closes
+                    # with, and re-arm the alert for that
+                    # shift.
+                    self._fire_alarm_storm_event(
+                        "alarm_storm_slowest_bed_by_shift_cleared",
+                        self.elapsed,
+                        {
+                            "shift": shift,
+                            "bed": bed,
+                            "mean_time_to_ack_s": mean,
+                            "max_time_to_ack_s": max(
+                                bed_times
+                            ),
+                            "threshold_s": threshold,
+                            "storms": len(bed_times),
+                        },
                     )
                     for episode in reversed(
                         self._slowest_bed_alert_episodes_by_shift
@@ -2407,7 +2463,13 @@ class Ward:
         and longest time, the threshold, and how many storms
         it raised in and cleared; a slowest-bed cleared event
         carries the same shape for a bed whose mean has just
-        dropped back below the threshold. The event is
+        dropped back below the threshold. A slowest-bed
+        by-shift event carries the same shape for a bed
+        whose mean on one shift has just crossed the
+        threshold, plus the shift, and a slowest-bed
+        by-shift cleared event the same for a bed whose mean
+        on that shift has just dropped back below it.
+        The event is
         recorded on the audit trail with whether the hook was
         invoked for it, any synchronous error, and the retries
         and final delivery outcome.
@@ -2489,7 +2551,16 @@ class Ward:
         night — so a bed that is slow on nights but fine on
         days alerts only under ``night``, with its mean and
         longest time on that shift and how many storms it
-        cleared there. ``slowest_bed_alert_history_by_shift``
+        cleared there — and each bed newly crossing the
+        threshold on a shift also fires an
+        ``alarm_storm_slowest_bed_by_shift`` hook event in
+        the tick it crosses, naming the shift, through the
+        same ``alarm_storm_hooks``, and a bed whose mean on
+        a shift drops back below the threshold fires an
+        ``alarm_storm_slowest_bed_by_shift_cleared`` event
+        in the tick it recovers on that shift, with the
+        same payload shape, re-arming the alert for that
+        shift. ``slowest_bed_alert_history_by_shift``
         is the same episodes split by shift instead of by
         bed — one list per shift, day then night, oldest
         first, each with the bed, when it crossed, its mean
@@ -2504,7 +2575,8 @@ class Ward:
         counts every alarm-storm hook event this run — storms
         starting, ending, being acknowledged, and beds
         crossing the slowest-bed threshold or recovering
-        below it — and
+        below it, on the ward as a whole and on each shift
+        — and
         ``events`` lists them, each with the tick, the storm's
         shape, and whether the
         ward's hooks were invoked for it (``hook_invoked``)
