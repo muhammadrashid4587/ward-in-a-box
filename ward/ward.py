@@ -1935,6 +1935,59 @@ class Ward:
                 )
         return alerts
 
+    def _slowest_bed_alerts_by_shift(self, storms):
+        """Slowest-bed alerts split by the shift that cleared each bed.
+
+        One list per shift — day, then night — of the beds
+        whose mean time to ack, over the storms they fully
+        cleared with their last ack landing on that shift,
+        is above ``slowest_bed_alert_threshold_s``: the bed,
+        its mean and longest time on that shift, the
+        threshold, and how many storms it cleared on that
+        shift. A bed that is slow on nights but fine on
+        days alerts only under ``night`` — its day mean
+        never crosses — so a dashboard can page the shift
+        that is actually falling behind instead of the bed
+        as a whole. Empty lists while the threshold is off
+        (null) or no bed's per-shift mean crosses it, and a
+        bed with no fully-cleared storm on a shift never
+        alerts for that shift, however slow its still-open
+        storms look, because its mean there is null. A bed
+        whose alarms were all acked before a storm started
+        times at zero with no shift to name, so it counts
+        for neither shift.
+        """
+        threshold = self.alarm_storm["slowest_bed_alert_threshold_s"]
+        by_shift = {"day": [], "night": []}
+        if threshold is None:
+            return by_shift
+        for shift in ("day", "night"):
+            times = {}
+            for storm in storms:
+                for entry in storm["bed_acks"]:
+                    if (
+                        entry["time_to_ack_s"] is None
+                        or entry["ack_shift"] != shift
+                    ):
+                        continue
+                    times.setdefault(entry["bed"], []).append(
+                        entry["time_to_ack_s"]
+                    )
+            for bed in sorted(times):
+                bed_times = times[bed]
+                mean = round(sum(bed_times) / len(bed_times), 3)
+                if mean > threshold:
+                    by_shift[shift].append(
+                        {
+                            "bed": bed,
+                            "mean_time_to_ack_s": mean,
+                            "max_time_to_ack_s": max(bed_times),
+                            "threshold_s": threshold,
+                            "storms": len(bed_times),
+                        }
+                    )
+        return by_shift
+
     def _cleared_storm_counts(self, storms):
         """How many storms each bed fully cleared, by bed.
 
@@ -2265,7 +2318,13 @@ class Ward:
         it cleared (null while still open) and the same
         figures at the clearing tick — so a dashboard can
         see each bed's crossings and clearings without
-        scanning the event list. ``event_count``
+        scanning the event list. ``slowest_bed_alerts_by_shift``
+        splits those alerts by the shift on duty when each
+        bed's last ack landed — one list per shift, day then
+        night — so a bed that is slow on nights but fine on
+        days alerts only under ``night``, with its mean and
+        longest time on that shift and how many storms it
+        cleared there. ``event_count``
         counts every alarm-storm hook event this run — storms
         starting, ending, being acknowledged, and beds
         crossing the slowest-bed threshold or recovering
@@ -2316,6 +2375,9 @@ class Ward:
             ],
             "slowest_bed_alerts": self._slowest_bed_alerts(
                 bed_ack_totals, storms
+            ),
+            "slowest_bed_alerts_by_shift": (
+                self._slowest_bed_alerts_by_shift(storms)
             ),
             "slowest_bed_alert_episode_count": len(
                 self._slowest_bed_alert_episodes

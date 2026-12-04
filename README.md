@@ -574,7 +574,11 @@ python3 -m ward.cli scenarios/example.json --seed 42
   shape — and the per-bed history of those slowest-bed
   alert episodes, grouped per bed, each with when the bed
   crossed, its mean and longest time then, the threshold,
-  and when it cleared (null while still open) — the storm event history,
+  and when it cleared (null while still open) — and the
+  slowest-bed alerts split by shift, one list per shift, so
+  a bed that is slow on nights but fine on days alerts only
+  under night, with its mean and longest time on that shift
+  and how many storms it cleared there — the storm event history,
   and the alarm-storm-hook totals, as JSON
   (503 while partitioned)
 
@@ -4763,6 +4767,16 @@ the hook totals.
   and in the `alarm_storm_acknowledged` hook payload, so a
   dashboard can see whether nights are slower than days) —
   done in v0.79.0
-- Next: slowest-bed alerts per shift, so a bed that is slow
-  on nights but fine on days alerts only for the shift it
-  falls behind on
+- Slowest-bed alerts per shift (the beds whose mean time
+  to ack, over the storms they fully cleared with their
+  last ack landing on a shift, is above the threshold —
+  one list per shift, day then night — so a bed that is
+  slow on nights but fine on days alerts only under night,
+  with its mean and longest time on that shift and how
+  many storms it cleared there — in the alarm-storm
+  summary, every snapshot, WebSocket frame, a
+  `GET /alarm-storm` endpoint, and the run summary) —
+  done in v0.80.0
+- Next: slowest-bed alert history per shift, so each
+  bed's alert episodes also name the shift that raised
+  and cleared them

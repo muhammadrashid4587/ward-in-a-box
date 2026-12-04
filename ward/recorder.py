@@ -759,7 +759,8 @@ def summarize(path):
         # the per-bed acknowledgement totals across storms,
         # the slowest-bed alert threshold and the beds whose
         # mean time to ack across the storms they fully cleared
-        # is above it, the per-bed history of those slowest-bed
+        # is above it, split by the shift that cleared each
+        # bed, the per-bed history of those slowest-bed
         # alert episodes — when each bed crossed, its mean and
         # longest time then, the threshold, and when it
         # cleared — and the per-storm records.
@@ -804,6 +805,12 @@ def summarize(path):
                 ),
                 "slowest_bed_alerts": last_alarm_storm.get(
                     "slowest_bed_alerts", []
+                ),
+                "slowest_bed_alerts_by_shift": (
+                    last_alarm_storm.get(
+                        "slowest_bed_alerts_by_shift",
+                        {"day": [], "night": []},
+                    )
                 ),
                 "slowest_bed_alert_episode_count": (
                     last_alarm_storm.get(

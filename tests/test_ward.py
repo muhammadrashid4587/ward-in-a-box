@@ -16353,6 +16353,24 @@ class TestAlarmStormHooks(unittest.TestCase):
         )
         self.assertEqual(summary["slowest_bed_alerts"], [])
 
+    def test_alarm_storm_slowest_bed_alerts_by_shift_empty_without_threshold(self):
+        # No threshold configured: the same two storms
+        # clear at the same means, but no bed alerts for
+        # either shift.
+        cfg = load_scenario(
+            os.path.join(
+                HERE, "..", "scenarios", "alarm-storm-ack-totals.json"
+            )
+        )
+        ward = build_ward(cfg, seed=42)
+        for _ in range(220):
+            ward.tick()
+        summary = ward.alarm_storm_summary()
+        self.assertEqual(
+            summary["slowest_bed_alerts_by_shift"],
+            {"day": [], "night": []},
+        )
+
     def test_alarm_storm_slowest_bed_alert_ignores_uncleared_storms(self):
         # Twenty ticks in, the first storm is open and no
         # bed has cleared anything yet — a threshold of
@@ -17294,6 +17312,85 @@ class TestAlarmStormHooks(unittest.TestCase):
         )
         self.assertEqual(
             run["alarm_storm"]["storms"], summary["storms"]
+        )
+
+    def test_scenario_alarm_storm_slowest_bed_alerts_by_shift(self):
+        # The same two storms across the shift change, with a
+        # 30.0 s slowest-bed threshold: beds 1 and 2 average
+        # 30.5 s overall and alert globally, but per shift
+        # their day mean is exactly 30.0 s — not above the
+        # threshold — while their night mean is 31.0 s, so
+        # they alert only under night, each with the one
+        # storm it cleared there. Bed 0 averages 23.5 s on
+        # days and clears nothing on nights, so it alerts
+        # for neither shift. The same field is in every tick
+        # snapshot and in the run summary.
+        cfg = load_scenario(
+            os.path.join(
+                HERE,
+                "..",
+                "scenarios",
+                "alarm-storm-ack-slowest-bed-by-shift.json",
+            )
+        )
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        ward = build_ward(cfg, seed=42)
+        with Recorder(path, ward.beds, ward.rate_hz, seed=42) as rec:
+            ward.recorder = rec
+            for _ in range(3800):
+                snap = ward.tick()
+        summary = ward.alarm_storm_summary()
+        self.assertEqual(
+            summary["slowest_bed_alerts"],
+            [
+                {
+                    "bed": 1,
+                    "mean_time_to_ack_s": 30.5,
+                    "max_time_to_ack_s": 31.0,
+                    "threshold_s": 30.0,
+                    "storms": 2,
+                    "cleared_storms": 2,
+                },
+                {
+                    "bed": 2,
+                    "mean_time_to_ack_s": 30.5,
+                    "max_time_to_ack_s": 31.0,
+                    "threshold_s": 30.0,
+                    "storms": 2,
+                    "cleared_storms": 2,
+                },
+            ],
+        )
+        self.assertEqual(
+            summary["slowest_bed_alerts_by_shift"],
+            {
+                "day": [],
+                "night": [
+                    {
+                        "bed": 1,
+                        "mean_time_to_ack_s": 31.0,
+                        "max_time_to_ack_s": 31.0,
+                        "threshold_s": 30.0,
+                        "storms": 1,
+                    },
+                    {
+                        "bed": 2,
+                        "mean_time_to_ack_s": 31.0,
+                        "max_time_to_ack_s": 31.0,
+                        "threshold_s": 30.0,
+                        "storms": 1,
+                    },
+                ],
+            },
+        )
+        self.assertEqual(
+            snap["alarm_storm"]["slowest_bed_alerts_by_shift"],
+            summary["slowest_bed_alerts_by_shift"],
+        )
+        run = summarize(path)
+        self.assertEqual(
+            run["alarm_storm"]["slowest_bed_alerts_by_shift"],
+            summary["slowest_bed_alerts_by_shift"],
         )
 
     def test_ack_by_shift_empty_before_any_storm(self):
