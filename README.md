@@ -620,6 +620,19 @@ python3 -m ward.cli scenarios/example.json --seed 42
   there (null while still open) — the storm event history,
   and the alarm-storm-hook totals, as JSON
   (503 while partitioned)
+  `GET /alarm-storm?bed=N` returns the same summary for
+  one bed only — the storms that bed raised in, each with
+  only that bed's acknowledgement times, the
+  acknowledgement totals over those storms, that bed's
+  per-bed totals, slowest-bed alerts, alert history, and
+  episode counts, and only the events naming that bed
+  (400 for a non-integer bed, 404 for a bed the ward does
+  not have, 503 while partitioned). A bed that raised in
+  no storm gets empty storms, totals, alerts, history, and
+  events. The hook totals stay ward-wide: hook deliveries
+  are not per bed. Snapshots, WebSocket frames, and the run
+  summary keep the whole-ward summary — a per-bed filter
+  there would hide the ward the snapshot is about.
 
 A reading looks like:
 
@@ -4850,7 +4863,15 @@ the hook totals.
   recovery, in the alarm-storm summary, every snapshot,
   WebSocket frame, a `GET /alarm-storm` endpoint, and the
   run summary) — done in v0.82.0
-- Next: alarm-storm summary filtered by bed, so
+- Alarm-storm summary filtered by bed, so
   `GET /alarm-storm?bed=N` returns the storms, per-bed
   acknowledgement times, and slowest-bed alerts for one bed
-  only, mirroring `GET /news2/history?bed=N`
+  only, mirroring `GET /news2/history?bed=N` (400 for a
+  non-integer bed, 404 for a bed the ward does not have;
+  the hook totals stay ward-wide, and snapshots, WebSocket
+  frames, and the run summary keep the whole-ward summary)
+  — done in v0.83.0
+- Next: alarm-storm summary filtered by shift, so
+  `GET /alarm-storm?shift=night` returns the storms, ack
+  totals, and slowest-bed alerts for the shift on duty
+  when each bed's last ack landed

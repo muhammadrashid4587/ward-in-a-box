@@ -16445,6 +16445,161 @@ class TestAlarmStormHooks(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_alarm_storm_summary_filtered_by_bed(self):
+        # The same two storms, threshold 30.0 s: beds 1 and
+        # 2 alert at 30.5 s, bed 0 averages 26.0 s and stays
+        # quiet. Filtered to bed 1, the summary carries only
+        # bed 1's storms, ack times, totals, alerts, history,
+        # and events; bed 0's view has the same storms but no
+        # alerts; bed 5 raised in no storm and gets empty
+        # everything; an unknown bed raises ValueError.
+        cfg = load_scenario(
+            os.path.join(
+                HERE,
+                "..",
+                "scenarios",
+                "alarm-storm-ack-slowest-bed.json",
+            )
+        )
+        ward = build_ward(cfg, seed=42)
+        for _ in range(220):
+            ward.tick()
+        full = ward.alarm_storm_summary()
+        self.assertNotIn("bed", full)
+        self.assertEqual(len(full["storms"]), 2)
+        one = ward.alarm_storm_summary(1)
+        self.assertEqual(one["bed"], 1)
+        self.assertEqual(len(one["storms"]), 2)
+        for storm in one["storms"]:
+            self.assertEqual(storm["beds"], [1])
+            self.assertEqual(
+                [e["bed"] for e in storm["bed_acks"]], [1]
+            )
+        self.assertEqual(
+            [t["bed"] for t in one["bed_ack_totals"]], [1]
+        )
+        self.assertEqual(
+            one["bed_ack_totals"][0]["mean_time_to_ack_s"],
+            30.5,
+        )
+        self.assertEqual(
+            one["slowest_bed_alerts"],
+            [
+                a
+                for a in full["slowest_bed_alerts"]
+                if a["bed"] == 1
+            ],
+        )
+        self.assertEqual(
+            one["slowest_bed_alerts_by_shift"],
+            {
+                shift: [
+                    a
+                    for a in full["slowest_bed_alerts_by_shift"][
+                        shift
+                    ]
+                    if a["bed"] == 1
+                ]
+                for shift in ("day", "night")
+            },
+        )
+        self.assertEqual(
+            set(one["slowest_bed_alert_history"]), {"1"}
+        )
+        self.assertEqual(
+            one["slowest_bed_alert_history"]["1"],
+            full["slowest_bed_alert_history"]["1"],
+        )
+        self.assertEqual(
+            one["slowest_bed_alert_history_by_shift"],
+            {
+                shift: [
+                    e
+                    for e in full[
+                        "slowest_bed_alert_history_by_shift"
+                    ][shift]
+                    if e["bed"] == 1
+                ]
+                for shift in ("day", "night")
+            },
+        )
+        self.assertEqual(
+            one["slowest_bed_alert_episode_count"],
+            full["slowest_bed_alert_episode_count"] // 2,
+        )
+        self.assertEqual(one["event_count"], len(one["events"]))
+        self.assertLess(one["event_count"], full["event_count"])
+        self.assertTrue(
+            all(
+                e.get("bed") == 1 or 1 in e.get("beds", [])
+                for e in one["events"]
+            )
+        )
+        zero = ward.alarm_storm_summary(0)
+        self.assertEqual(len(zero["storms"]), 2)
+        self.assertEqual(zero["slowest_bed_alerts"], [])
+        self.assertEqual(zero["slowest_bed_alert_history"], {})
+        self.assertEqual(
+            [t["bed"] for t in zero["bed_ack_totals"]], [0]
+        )
+        five = ward.alarm_storm_summary(5)
+        self.assertEqual(five["storms"], [])
+        self.assertEqual(five["bed_ack_totals"], [])
+        self.assertEqual(five["slowest_bed_alerts"], [])
+        self.assertEqual(five["slowest_bed_alert_history"], {})
+        self.assertEqual(five["events"], [])
+        self.assertEqual(five["event_count"], 0)
+        self.assertFalse(five["storm_active"])
+        self.assertEqual(five["alarms_in_window"], 0)
+        self.assertEqual(
+            five["acknowledgement"]["storms"], 0
+        )
+        with self.assertRaises(ValueError):
+            ward.alarm_storm_summary(99)
+
+    def test_alarm_storm_endpoint_bed_filter(self):
+        ward = self._storm_ward()
+        server, port = serve_in_thread(ward)
+        try:
+            for _ in range(12):
+                ward.tick()  # t=12: the storm starts
+            status, body = get(port, "/alarm-storm?bed=0")
+            self.assertEqual(status, 200)
+            data = json.loads(body)
+            self.assertEqual(data["bed"], 0)
+            self.assertTrue(data["storm_active"])
+            self.assertEqual(
+                [s["beds"] for s in data["storms"]], [[0]]
+            )
+            self.assertEqual(
+                [t["bed"] for t in data["bed_ack_totals"]],
+                [0],
+            )
+            # Bed 5 raised in no storm alarm: empty storms,
+            # no active storm, no alarms in its window.
+            status, body = get(port, "/alarm-storm?bed=5")
+            self.assertEqual(status, 200)
+            data = json.loads(body)
+            self.assertEqual(data["bed"], 5)
+            self.assertEqual(data["storms"], [])
+            self.assertFalse(data["storm_active"])
+            self.assertEqual(data["alarms_in_window"], 0)
+            self.assertEqual(data["event_count"], 0)
+            status, _ = get(port, "/alarm-storm?bed=99")
+            self.assertEqual(status, 404)
+            status, _ = get(port, "/alarm-storm?bed=x")
+            self.assertEqual(status, 400)
+            # 503 while partitioned, filtered or not.
+            ward.partitioned = True
+            status, _ = get(port, "/alarm-storm?bed=0")
+            self.assertEqual(status, 503)
+            ward.partitioned = False
+            status, body = get(port, "/alarm-storm?bed=0")
+            self.assertEqual(status, 200)
+        finally:
+            server.shutdown()
+            server.server_close()
+
     def test_scenario_alarm_storm_hooks(self):
         cfg = load_scenario(
             os.path.join(

@@ -189,7 +189,21 @@ def make_handler(ward):
                 if ward.partitioned:
                     self._send_json(503, {"error": "partitioned"})
                     return
-                self._send_json(200, ward.alarm_storm_summary())
+                raw = query.get("bed", [None])[0]
+                if raw is None:
+                    self._send_json(200, ward.alarm_storm_summary())
+                    return
+                try:
+                    bed_id = int(raw)
+                except ValueError:
+                    self._send_json(400, {"error": "bed must be an integer"})
+                    return
+                try:
+                    self._send_json(
+                        200, ward.alarm_storm_summary(bed_id)
+                    )
+                except ValueError:
+                    self._send_json(404, {"error": "no bed %s" % raw})
             elif path == "/stream":
                 if ward.partitioned:
                     self._send_json(503, {"error": "partitioned"})

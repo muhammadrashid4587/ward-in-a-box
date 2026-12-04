@@ -2039,7 +2039,7 @@ class Ward:
                     )
         return cleared
 
-    def _slowest_bed_alert_history(self):
+    def _slowest_bed_alert_history(self, bed_id=None):
         """Slowest-bed alert episodes grouped per bed.
 
         One list per bed that has crossed the threshold this
@@ -2051,10 +2051,12 @@ class Ward:
         clearing tick — so a dashboard can see each bed's
         crossings and clearings this run without scanning
         the event list. A bed that never crossed has no
-        entry.
+        entry. ``bed_id`` keeps only that bed's episodes.
         """
         history = {}
         for episode in self._slowest_bed_alert_episodes:
+            if bed_id is not None and episode["bed"] != bed_id:
+                continue
             history.setdefault(
                 str(episode["bed"]), []
             ).append(
@@ -2088,7 +2090,7 @@ class Ward:
             )
         return history
 
-    def _slowest_bed_alert_history_by_shift(self):
+    def _slowest_bed_alert_history_by_shift(self, bed_id=None):
         """Slowest-bed alert episodes grouped per shift.
 
         One list per shift — day, then night — of the
@@ -2103,10 +2105,13 @@ class Ward:
         without scanning the event list. A shift with no
         crossing has an empty list. A bed that crossed
         on nights and recovered there leaves a night
-        episode and no day one.
+        episode and no day one. ``bed_id`` keeps only
+        that bed's episodes.
         """
         history = {"day": [], "night": []}
         for episode in self._slowest_bed_alert_episodes_by_shift:
+            if bed_id is not None and episode["bed"] != bed_id:
+                continue
             history[episode["shift"]].append(
                 {
                     "bed": episode["bed"],
@@ -2152,6 +2157,26 @@ class Ward:
             "ack_shift": storm["ack_shift"],
             "ack_nurses": storm["ack_nurses"],
         }
+
+    def _alarm_storm_view_for_bed(self, view, bed_id):
+        """One storm view narrowed to a single bed.
+
+        The storm keeps its ward-level shape — when it
+        started and ended, its peak and totals, whether it
+        is acknowledged and how long that took — but
+        ``beds`` names only this bed and ``bed_acks`` keeps
+        only this bed's acknowledgement times, so a caller
+        asking about one bed never has to pick its own
+        numbers out of the other beds'.
+        """
+        view = dict(view)
+        view["beds"] = [bed_id]
+        view["bed_acks"] = [
+            entry
+            for entry in view["bed_acks"]
+            if entry["bed"] == bed_id
+        ]
+        return view
 
     def _alarm_storm_views(self):
         """Every storm this run as plain JSON data, oldest first.
@@ -2484,8 +2509,25 @@ class Ward:
         payload["hook_invoked"] = result["invoked"]
         payload["hook_errors"] = result["errors"]
 
-    def alarm_storm_summary(self):
+    def alarm_storm_summary(self, bed_id=None):
         """Current alarm-storm state and hook event history.
+
+        ``bed_id`` picks one bed (``ValueError`` when the
+        ward has no such bed); None returns the whole ward.
+        For one bed the storms are only the storms that bed
+        raised in, each narrowed to that bed's
+        acknowledgement times, the acknowledgement totals
+        and per-bed totals are over those storms only, the
+        slowest-bed alerts and their history and episode
+        counts name only that bed, and the event list keeps
+        only the events that name the bed — a storm start,
+        end, or acknowledgement it raised in, or a
+        slowest-bed crossing or recovery for it. A bed that
+        raised in no storm gets empty storms, totals, alerts,
+        history, and events, with ``storm_active`` false and
+        zero alarms in the window. The hook totals stay
+        ward-wide: hook deliveries are not per bed, so there
+        is nothing honest to filter them to.
 
         ``storm_active`` says whether the ward is inside a
         storm right now, ``started_t`` when it started (null
@@ -2587,8 +2629,55 @@ class Ward:
         invoked, how many failed, how many retries were spent,
         and how many deliveries eventually landed.
         """
+        if bed_id is not None:
+            self._monitor(bed_id)
         open_storm = self._alarm_storm_open
         storms = self._alarm_storm_views()
+        events = [dict(e) for e in self.alarm_storm_events]
+        episodes = list(self._slowest_bed_alert_episodes)
+        episodes_by_shift = list(
+            self._slowest_bed_alert_episodes_by_shift
+        )
+        if bed_id is not None:
+            storms = [
+                self._alarm_storm_view_for_bed(s, bed_id)
+                for s in storms
+                if bed_id in s["beds"]
+            ]
+            events = [
+                e
+                for e in events
+                if e.get("bed") == bed_id
+                or bed_id in e.get("beds", [])
+            ]
+            episodes = [
+                e for e in episodes if e["bed"] == bed_id
+            ]
+            episodes_by_shift = [
+                e
+                for e in episodes_by_shift
+                if e["bed"] == bed_id
+            ]
+        if bed_id is None:
+            storm_active = open_storm is not None
+            started_t = (
+                open_storm["started_t"] if open_storm else None
+            )
+            alarms_in_window = len(self._alarm_storm_raised)
+        else:
+            in_open = (
+                open_storm is not None
+                and bed_id in open_storm["beds"]
+            )
+            storm_active = in_open
+            started_t = (
+                open_storm["started_t"] if in_open else None
+            )
+            alarms_in_window = sum(
+                1
+                for _, raised_bed, _ in self._alarm_storm_raised
+                if raised_bed == bed_id
+            )
         acknowledged = [s for s in storms if s["acknowledged"]]
         times = [
             s["time_to_ack_s"]
@@ -2596,13 +2685,11 @@ class Ward:
             if s["time_to_ack_s"] is not None
         ]
         bed_ack_totals = self._bed_ack_totals(storms)
-        return {
+        summary = {
             "t": self.elapsed,
-            "storm_active": open_storm is not None,
-            "started_t": (
-                open_storm["started_t"] if open_storm else None
-            ),
-            "alarms_in_window": len(self._alarm_storm_raised),
+            "storm_active": storm_active,
+            "started_t": started_t,
+            "alarms_in_window": alarms_in_window,
             "threshold": self.alarm_storm["threshold"],
             "window_s": self.alarm_storm["window_s"],
             "acknowledgement": {
@@ -2627,33 +2714,32 @@ class Ward:
             "slowest_bed_alerts_by_shift": (
                 self._slowest_bed_alerts_by_shift(storms)
             ),
-            "slowest_bed_alert_episode_count": len(
-                self._slowest_bed_alert_episodes
-            ),
+            "slowest_bed_alert_episode_count": len(episodes),
             "slowest_bed_alert_episode_count_by_shift": {
                 shift: len(
                     [
                         episode
-                        for episode in (
-                            self._slowest_bed_alert_episodes_by_shift
-                        )
+                        for episode in episodes_by_shift
                         if episode["shift"] == shift
                     ]
                 )
                 for shift in ("day", "night")
             },
             "slowest_bed_alert_history": (
-                self._slowest_bed_alert_history()
+                self._slowest_bed_alert_history(bed_id)
             ),
             "slowest_bed_alert_history_by_shift": (
-                self._slowest_bed_alert_history_by_shift()
+                self._slowest_bed_alert_history_by_shift(bed_id)
             ),
-            "event_count": len(self.alarm_storm_events),
-            "events": [dict(e) for e in self.alarm_storm_events],
+            "event_count": len(events),
+            "events": events,
             "alarm_storm_hooks": (
                 self.alarm_storm_hooks.summary()
             ),
         }
+        if bed_id is not None:
+            summary["bed"] = bed_id
+        return summary
 
     def _fire_lab_overdue_event(self, kind, bed_id, transition, now):
         """Fire one ward-level lab-overdue hook event.
