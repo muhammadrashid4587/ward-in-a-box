@@ -448,7 +448,10 @@ python3 -m ward.cli scenarios/alarm-storm-ack-slowest-bed-by-shift-hooks.json --
 # 19:00 change (bed 0's alarms are acked at 3595 s, still on
 # days, beds 1 and 2's at 3605 s, on nights with 2 nurses),
 # so the run totals break the storms down by shift: one storm
-# a side, 30.0 s on days against 31.0 s on nights
+# a side, 30.0 s on days against 31.0 s on nights — and the
+# per-bed-per-shift totals say bed 0 cleared twice on days
+# at a 23.5 s mean, beds 1 and 2 once on days at 30.0 s and
+# once on nights at 31.0 s
 python3 -m ward.cli scenarios/alarm-storm-ack-by-shift.json --seed 42
 
 # Reproducible run
@@ -592,7 +595,10 @@ python3 -m ward.cli scenarios/example.json --seed 42
   across storms (how many storms each bed raised in, how
   many of its storm alarms were raised, acked, and are
   still pending, and the mean and longest time it took to
-  clear a storm's alarms), the slowest-bed alert threshold
+  clear a storm's alarms), and the same totals split by
+  bed and shift (one list per shift, so a bed slow on
+  nights but fine on days shows up only under night),
+  the slowest-bed alert threshold
   and the beds whose mean time to ack across the storms
   they fully cleared is above it — each bed newly crossing
   it also fires an `alarm_storm_slowest_bed` hook event in
@@ -1483,7 +1489,19 @@ time it took to clear a storm's alarms — counting only
 the storms it fully cleared, null while none of its
 storms has fully cleared — so a dashboard can see which
 bed is slowest to clear over a whole run, not just
-inside one storm. And a ward that wants to hear about
+inside one storm. The same totals are also split by bed
+and shift (`"bed_ack_totals_by_shift"`): one list per
+shift, day then night, each entry naming the bed, how
+many storms it cleared on that shift, how many of its
+storm alarms were raised and acked there, and the mean
+and longest time it took to clear them — so a dashboard
+can see which bed is slowest on which shift over a whole
+run without querying each combination. A storm counts
+for a bed on a shift only once that bed's alarms are all
+acked, so a bed with alarms still pending in a storm
+counts for neither shift yet, and a storm that straddles
+a shift change counts for the shift that cleared each
+bed. And a ward that wants to hear about
 the bed falling behind without polling those totals sets
 a slowest-bed threshold on the storm detection config:
 
@@ -4924,7 +4942,17 @@ the hook totals.
   the hook totals stay ward-wide, and snapshots, WebSocket
   frames, and the run summary keep the whole-ward summary)
   — done in v0.85.0
-- Next: per-bed-per-shift acknowledgement totals in the run
-  summary, so a dashboard can see which bed is slowest on
-  which shift over a whole run without querying each
-  combination
+- Per-bed-per-shift acknowledgement totals in the run
+  summary (one list per shift — day, then night — of the
+  beds that fully cleared a storm's alarms with their last
+  ack landing on that shift, each with how many storms it
+  cleared there, how many of its storm alarms were raised
+  and acked, and the mean and longest time it took to clear
+  them, in the alarm-storm summary, every snapshot,
+  WebSocket frame, a `GET /alarm-storm` endpoint, and the
+  run summary, so a dashboard can see which bed is slowest
+  on which shift over a whole run without querying each
+  combination) — done in v0.86.0
+- Next: per-shift slowest-bed alert thresholds, so nights —
+  with a thinner roster — can have a higher mean-ack
+  threshold than days before a bed pages
