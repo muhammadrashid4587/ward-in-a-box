@@ -915,6 +915,13 @@ class ChaosEngine:
         # again.
         self._stale_started = set()
         self._stale_ended = set()
+        # Sepsis events fire their start hook once, on the
+        # first tick inside the window, and their end hook
+        # once, on the first tick after it — a second sepsis
+        # window on the same beds is a new event, so it fires
+        # again.
+        self._sepsis_started = set()
+        self._sepsis_ended = set()
 
     def stockouts(self, ward, now):
         """Active pharmacy stockouts: ``{bed_id: {med, ...}}``.
@@ -1176,6 +1183,27 @@ class ChaosEngine:
                 ):
                     self._cardiac_arrest_ended.add(id(ev))
                     ward._cardiac_arrest_ended(ev, now)
+            # Sepsis: the start hook fires once, on the first
+            # tick inside the window, and the end hook once, on
+            # the first tick after it — so scenario code hears
+            # the infection take hold and the patient stabilise
+            # exactly once per event, even across a run that
+            # ticks past the end. The check runs before the
+            # active gate below, so an end is caught on the
+            # tick the window closes. A sepsis window is
+            # per-bed, so the payload names the beds the event
+            # covers, not the whole ward.
+            if ev.type == "sepsis":
+                if ev.active(now):
+                    if id(ev) not in self._sepsis_started:
+                        self._sepsis_started.add(id(ev))
+                        ward._sepsis_started(ev, now)
+                elif (
+                    id(ev) in self._sepsis_started
+                    and id(ev) not in self._sepsis_ended
+                ):
+                    self._sepsis_ended.add(id(ev))
+                    ward._sepsis_ended(ev, now)
             # Staff shortage: the start hook fires once, on the
             # first tick inside the window, and the end hook
             # once, on the first tick after it — so scenario

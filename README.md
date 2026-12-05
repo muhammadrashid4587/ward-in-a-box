@@ -2642,6 +2642,60 @@ temperature drift gone at 63 s, the respiratory-rate drift
 at 88 s, the systolic drift at 104 s, and the heart rate back
 to zero at 148 s, while bed 1, not targeted, never drifts.
 
+## Sepsis hooks
+
+A patient going septic is the moment a ward most needs the
+outside world to hear about it — and the moment the sepsis
+team needs to be paged, because the patient is deteriorating
+now and will keep drifting until the deterioration ends. A
+ward that wants the outside world to hear about that moment
+— a dashboard, a pager, the sepsis team — configures sepsis
+hooks, the same channels as the NEWS2 hooks (webhook and/or
+in-process callback), on the same best-effort, never-fatal
+terms:
+
+```json
+{"sepsis_hooks": {"webhook_url": "http://127.0.0.1:18099/hooks"}}
+```
+
+Two events fire. `sepsis_started` fires once, in the tick
+a patient's infection takes hold, with the sepsis window
+(`"at"`, `"ends"`, `"duration"`), the beds it covers — a
+sepsis window is per-bed, so only the beds the event
+targets — and the sepsis config, its drift rates and its
+recovery rate, so a hook knows how fast the septic patient
+will drift and recover. `sepsis_ended` fires once, in the
+tick the patient stabilises, with the same window and
+config. A patient deteriorating for fifty-five ticks fires
+once, not fifty-five times, and a second sepsis window
+fires again — the start and end are per event, not per run.
+An in-process callback gets the same payloads in the tick
+the event fires (Python API only — a scenario file cannot
+hold a callable), so scenario code can page the sepsis team
+directly. Each event records whether the hook was invoked
+(`"hook_invoked"`, False with no hooks) and any synchronous
+error (`"hook_errors"`), and the sepsis summary carries the
+current state (`"beds_affected"`, `"beds_drifting"`,
+`"max_drift"`, per-bed `"sepsis_active"`,
+`"sepsis_until"`, and `"drift"`), the event totals
+(`"event_count"`, the full `"events"` history) and the ward
+sepsis-hook totals (`"sepsis_hooks"`: whether any hook is
+configured, how many deliveries were invoked, how many
+failed, how many retries were spent, and how many
+deliveries eventually landed) — in `GET /sepsis`, every
+snapshot and WebSocket frame, and the run summary
+(`--summary`). The same retry rules as the NEWS2 hooks
+apply — a failed webhook POST is retried with backoff up to
+`"max_retries"` times, and the event records
+`"hook_retries"` and `"hook_final_status"` alongside
+`"hook_invoked"`. Hooks are off by default, so a ward with
+none configured behaves exactly as before. See
+`scenarios/sepsis-hooks.json` for a runnable example: over
+a seeded 65-tick run bed 0's infection takes hold at 5 s
+and the patient stabilises at 60 s — POSTed to the
+configured webhook, with 2 hook deliveries invoked and 0
+failed against a stub server.
+
 ## Lab-result delay
 
 A `lab_delay` chaos event makes the lab run slow for a window —
@@ -5513,3 +5567,13 @@ the hook totals.
   flag to gate on; in every snapshot, WebSocket frame, a
   `GET /sepsis` endpoint, and the run summary)
   — done in v0.98.0
+- Sepsis hooks (when a patient's infection takes hold or
+  the patient stabilises again, the ward POSTs a
+  `sepsis_started` / `sepsis_ended` event to a configured
+  webhook and/or in-process callback, on the same
+  best-effort, never-fatal terms as the other chaos hooks —
+  with the sepsis window, the beds it covers, and the
+  sepsis drift and recovery config; the event history and
+  hook totals in `GET /sepsis`, every snapshot, WebSocket
+  frame, and the run summary)
+  — done in v0.99.0

@@ -62,14 +62,16 @@ coming back — a bed's monitor going offline and returning —
 fires the ward's ``dropout_hooks``; a monitor going stale
 or fresh again — a bed's monitor freezing on its last
 reading and resuming live readings — fires the ward's
-``stale_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+``stale_hooks``; a patient's infection taking hold or the
+patient stabilising again — a sepsis deterioration starting
+or ending — fires the ward's ``sepsis_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All twenty-four share
+All twenty-five share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -449,6 +451,19 @@ def validate_stale_hooks(value):
     )
 
 
+def validate_sepsis_hooks(value):
+    """Normalize a sepsis hook config (see
+    :func:`_validate_hooks`).
+
+    Fires when a sepsis deterioration starts or ends — when
+    a patient's infection takes hold and when the patient
+    stabilises again — rather than when a NEWS2 event fires.
+    """
+    return _validate_hooks(
+        value, "sepsis", "sepsis_hooks"
+    )
+
+
 def validate_alarm_storm_hooks(value):
     """Normalize an alarm-storm hook config (see
     :func:`_validate_hooks`).
@@ -475,7 +490,7 @@ class AlertHooks:
     ``"pump-failure"``, ``"lab-delay"``, ``"lab-overdue"``,
     ``"ventilator-failure"``, ``"dialysis-failure"``,
     ``"cardiac-arrest"``, ``"staff-shortage"``, ``"partition"``,
-    ``"dropout"``, ``"stale"``, or ``"alarm-storm"``); it changes
+    ``"dropout"``, ``"stale"``, ``"sepsis"``, or ``"alarm-storm"``); it changes
     nothing about delivery.
     """
 
