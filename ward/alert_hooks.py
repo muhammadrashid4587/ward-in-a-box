@@ -47,6 +47,9 @@ overdue fires the ward's ``lab_overdue_hooks``; a ventilator
 failing or restarting fires the ward's
 ``ventilator_failure_hooks``; a dialysis machine failing or
 restarting fires the ward's ``dialysis_failure_hooks``; a
+cardiac arrest starting or ending — a patient's heart
+stopping beating effectively and spontaneous circulation
+returning — fires the ward's ``cardiac_arrest_hooks``; a
 staff shortage starting or ending — a nurse calling in sick
 and the roster coming whole again — fires the ward's
 ``staff_shortage_hooks``; a
@@ -63,7 +66,7 @@ threshold — or dropping back below it — the ward raising at least
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All twenty-two share
+All twenty-three share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -376,6 +379,20 @@ def validate_dialysis_failure_hooks(value):
     )
 
 
+def validate_cardiac_arrest_hooks(value):
+    """Normalize a cardiac-arrest hook config (see
+    :func:`_validate_hooks`).
+
+    Fires when a cardiac arrest starts or ends — when a
+    patient's heart stops beating effectively and when
+    spontaneous circulation returns — rather than when a
+    NEWS2 event fires.
+    """
+    return _validate_hooks(
+        value, "cardiac-arrest", "cardiac_arrest_hooks"
+    )
+
+
 def validate_staff_shortage_hooks(value):
     """Normalize a staff-shortage hook config (see
     :func:`_validate_hooks`).
@@ -440,8 +457,8 @@ class AlertHooks:
     ``"network-outage"``, ``"medication-stockout"``,
     ``"pump-failure"``, ``"lab-delay"``, ``"lab-overdue"``,
     ``"ventilator-failure"``, ``"dialysis-failure"``,
-    ``"staff-shortage"``, ``"partition"``, ``"dropout"``, or
-    ``"alarm-storm"``); it changes
+    ``"cardiac-arrest"``, ``"staff-shortage"``, ``"partition"``,
+    ``"dropout"``, or ``"alarm-storm"``); it changes
     nothing about delivery.
     """
 

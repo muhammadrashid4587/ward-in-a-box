@@ -369,6 +369,13 @@ python3 -m ward.cli scenarios/dialysis-failure-hooks.json --seed 42
 # at 169 s, while bed 1, not targeted, is untouched
 python3 -m ward.cli scenarios/cardiac-arrest.json --seed 42
 
+# Cardiac-arrest hooks: the same ward, with the arrest
+# starting at 5 s and spontaneous circulation returning
+# at 60 s also POSTed to a webhook (here a placeholder URL —
+# point it at your own endpoint; a dead endpoint is logged, never
+# fatal)
+python3 -m ward.cli scenarios/cardiac-arrest-hooks.json --seed 42
+
 # Alarm-storm hooks: an alarm storm on beds 0-2 from 10 s,
 # with the storm starting at 12 s — when the 10th alarm in
 # 60 s lands — and ending at 73 s, once the burst has aged
@@ -591,7 +598,8 @@ python3 -m ward.cli scenarios/example.json --seed 42
   and how far each vital has drifted for want of a beating
   heart, plus ward totals — how many beds have a patient in
   arrest, how many beds are drifting, and the largest drift
-  per vital — as JSON
+  per vital — plus the arrest event history and the
+  cardiac-arrest hook totals, as JSON
   (503 while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
@@ -2414,10 +2422,9 @@ the dialysis failure: the drift has no cap of its own — a
 very long arrest keeps drifting the patient until it ends,
 and only the plausible-envelope clamp on the reported reading
 bounds it, so a scenario with a long window should use a
-modest rate. There are no cardiac-arrest hooks yet — the
-arrest is recorded in the summary, the snapshots, and the run
-summary, but nothing is POSTed to a webhook when one starts
-or ends. See `scenarios/cardiac-arrest.json` for a runnable
+modest rate. See Cardiac-arrest hooks below for the
+webhook hooks that fire when one starts or ends. See
+`scenarios/cardiac-arrest.json` for a runnable
 example: over a seeded 200-tick run bed 0 arrests from 5 s to
 60 s, the `cardiac_arrest` alarm raises at 5 s and clears at
 60 s, the patient's heart rate falls 1.0 bpm a tick to -55.0
@@ -2430,6 +2437,60 @@ score 9 (high) — then all three recover 0.5 a tick once the
 arrest ends, the SpO2 drift gone at 87 s, the respiratory-rate
 drift at 92 s, and the heart rate back to zero at 169 s, while
 bed 1, not targeted, never drifts.
+
+## Cardiac-arrest hooks
+
+A cardiac arrest is the moment a ward most needs the
+outside world to hear about it — the patient's heart has
+stopped beating effectively, their vitals are falling
+toward the floor, and the arrest team has minutes, not
+hours, to get there — so the hook makes sure something
+outside the ward hears about it. A ward that wants the
+outside world to hear about that moment — a dashboard, a
+pager, an arrest team — configures cardiac-arrest hooks,
+the same channels as the NEWS2 hooks (webhook and/or
+in-process callback), on the same best-effort, never-fatal
+terms:
+
+```json
+{"cardiac_arrest_hooks": {"webhook_url": "http://127.0.0.1:18099/hooks"}}
+```
+
+Two events fire. `cardiac_arrest_started` fires once, in
+the tick the patient's heart stops beating effectively,
+with the arrest window (`"at"`, `"ends"`, `"duration"`),
+the beds it targets, and the arrest's cardiac-arrest
+config — its drift rates and its recovery rate.
+`cardiac_arrest_ended` fires once, in the tick
+spontaneous circulation returns, with the same window. A
+patient who stays arrested for fifty ticks fires once,
+not fifty times, and a second arrest fires again — the
+start and end are per event, not per run. An in-process
+callback gets the same payloads in the tick the event
+fires (Python API only — a scenario file cannot hold a
+callable), so scenario code can log or escalate on the
+arrest starting directly. Each event records whether the
+hook was invoked (`"hook_invoked"`, False with no hooks)
+and any synchronous error (`"hook_errors"`), and the
+cardiac-arrest summary carries the event totals
+(`"event_count"`, the full `"events"` history) and the
+ward cardiac-arrest-hook totals (`"cardiac_arrest_hooks"`:
+whether any hook is configured, how many deliveries were
+invoked, how many failed, how many retries were spent,
+and how many deliveries eventually landed) — in
+`GET /cardiac-arrest`, every snapshot and WebSocket frame,
+and the run summary (`--summary`). The same retry rules
+as the NEWS2 hooks apply — a failed webhook POST is
+retried with backoff up to `"max_retries"` times, and the
+event records `"hook_retries"` and `"hook_final_status"`
+alongside `"hook_invoked"`. Hooks are off by default, so a
+ward with none configured behaves exactly as before. See
+`scenarios/cardiac-arrest-hooks.json` for a runnable
+example: over a seeded 70-tick run the same ward as
+`cardiac-arrest.json` arrests bed 0 at 5 s and returns
+spontaneous circulation at 60 s — POSTed to the
+configured webhook, with 2 hook deliveries invoked and 0
+failed against a stub server.
 
 ## Lab-result delay
 
@@ -5268,5 +5329,15 @@ the hook totals.
   over; any patient can arrest, so the event targets beds
   directly with no device flag to gate on; in every snapshot,
   WebSocket frame, a `GET /cardiac-arrest` endpoint, and the
-  run summary — hooks not yet, that is the next version)
+  run summary)
   — done in v0.95.0
+- Cardiac-arrest hooks (when an arrest starts or spontaneous
+  circulation returns, the ward POSTs a
+  `cardiac_arrest_started` / `cardiac_arrest_ended` event to
+  a configured webhook and/or in-process callback, on the
+  same best-effort, never-fatal terms as the other chaos
+  hooks — with the arrest window, the beds it targets, and
+  the arrest's drift and recovery config; the event history
+  and hook totals in `GET /cardiac-arrest`, every snapshot,
+  WebSocket frame, and the run summary)
+  — done in v0.96.0

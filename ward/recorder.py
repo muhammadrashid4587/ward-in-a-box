@@ -1214,8 +1214,12 @@ def summarize(path):
         # Cardiac-arrest totals from the last tick: how many
         # beds have a patient in arrest, how many are drifting
         # off a beating heart, the largest drift per vital,
-        # and each drifting bed's drift — so a run's arrests
-        # and their clinical cost are visible without replaying
+        # and each drifting bed's drift — plus how many
+        # cardiac-arrest hook events fired this run, and
+        # whether the cardiac-arrest hooks are configured and
+        # how many hook deliveries were invoked, failed,
+        # retried, and delivered — so a run's arrests and
+        # their clinical cost are visible without replaying
         # every tick.
         "cardiac_arrest": (
             {
@@ -1231,6 +1235,21 @@ def summarize(path):
                     for b in last_cardiac_arrest["beds"]
                     if b["drifting"]
                 },
+                "event_count": last_cardiac_arrest.get(
+                    "event_count", 0
+                ),
+                "cardiac_arrest_hooks": (
+                    last_cardiac_arrest.get(
+                        "cardiac_arrest_hooks",
+                        {
+                            "configured": False,
+                            "invoked": 0,
+                            "failed": 0,
+                            "retries": 0,
+                            "delivered": 0,
+                        },
+                    )
+                ),
             }
             if last_cardiac_arrest is not None
             else None

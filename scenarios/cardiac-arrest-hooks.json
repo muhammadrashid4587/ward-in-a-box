@@ -1,0 +1,1 @@
+{"beds":2,"cardiac_arrest_hooks":{"webhook_url":"http://127.0.0.1:18099/hooks"},"chaos":[{"at":5,"bed":0,"cardiac_arrest":{"drift":{"heart_rate":-1.0,"resp_rate":-0.3,"spo2":-0.25},"recovery_rate":0.5},"duration":55,"type":"cardiac_arrest"}],"host":"127.0.0.1","patients":[{"bed":0,"profile":"stable"},{"bed":1,"profile":"stable"}],"port":8080,"rate_hz":1.0}
