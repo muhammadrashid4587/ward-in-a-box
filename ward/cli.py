@@ -23,6 +23,7 @@ from .alert_hooks import (
     validate_pump_failure_hooks,
     validate_sensor_drift_hooks,
     validate_staff_shortage_hooks,
+    validate_stale_hooks,
     validate_trend_alert_hooks,
     validate_ventilator_failure_hooks,
     validate_dialysis_failure_hooks,
@@ -474,6 +475,22 @@ def load_scenario(path):
             raise ValueError(
                 "cardiac_arrest_hooks: %s" % e
             )
+    stale_hooks = None
+    if "stale_hooks" in data:
+        if not isinstance(data["stale_hooks"], dict):
+            raise ValueError(
+                "stale_hooks must be an object"
+            )
+        try:
+            stale_hooks = (
+                validate_stale_hooks(
+                    data["stale_hooks"]
+                )
+            )
+        except ValueError as e:
+            raise ValueError(
+                "stale_hooks: %s" % e
+            )
     staff_shortage_hooks = None
     if "staff_shortage_hooks" in data:
         if not isinstance(data["staff_shortage_hooks"], dict):
@@ -569,6 +586,7 @@ def load_scenario(path):
         "ventilator_failure_hooks": ventilator_failure_hooks,
         "dialysis_failure_hooks": dialysis_failure_hooks,
         "cardiac_arrest_hooks": cardiac_arrest_hooks,
+        "stale_hooks": stale_hooks,
         "staff_shortage_hooks": staff_shortage_hooks,
         "partition_hooks": partition_hooks,
         "dropout_hooks": dropout_hooks,
@@ -629,6 +647,7 @@ def build_ward(cfg, seed=None, recorder=None):
         cardiac_arrest_hooks=cfg.get(
             "cardiac_arrest_hooks"
         ),
+        stale_hooks=cfg.get("stale_hooks"),
         staff_shortage_hooks=cfg.get(
             "staff_shortage_hooks"
         ),

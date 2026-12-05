@@ -846,6 +846,13 @@ class ChaosEngine:
         # on the same beds is a new event, so it fires again.
         self._dropout_started = set()
         self._dropout_ended = set()
+        # Stale events fire their start hook once, on the
+        # first tick inside the window, and their end hook
+        # once, on the first tick after it — a second stale
+        # window on the same beds is a new event, so it fires
+        # again.
+        self._stale_started = set()
+        self._stale_ended = set()
 
     def stockouts(self, ward, now):
         """Active pharmacy stockouts: ``{bed_id: {med, ...}}``.
@@ -1169,6 +1176,27 @@ class ChaosEngine:
                 ):
                     self._dropout_ended.add(id(ev))
                     ward._dropout_ended(ev, now)
+            # Stale: the start hook fires once, on the first
+            # tick inside the window, and the end hook once, on
+            # the first tick after it — so scenario code hears
+            # a monitor freeze on its last reading and resume
+            # live readings exactly once per event, even across
+            # a run that ticks past the end. The check runs
+            # before the active gate below, so an end is caught
+            # on the tick the window closes. A stale window is
+            # per-bed, so the payload names the beds the event
+            # covers, not the whole ward.
+            if ev.type == "stale":
+                if ev.active(now):
+                    if id(ev) not in self._stale_started:
+                        self._stale_started.add(id(ev))
+                        ward._stale_started(ev, now)
+                elif (
+                    id(ev) in self._stale_started
+                    and id(ev) not in self._stale_ended
+                ):
+                    self._stale_ended.add(id(ev))
+                    ward._stale_ended(ev, now)
             if not ev.active(now):
                 continue
             if ev.type == "sensor_drift":

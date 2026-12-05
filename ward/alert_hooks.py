@@ -59,14 +59,17 @@ and the roster coming whole again — fires the ward's
 the ward cut off from the server and reconnected — fires
 the ward's ``partition_hooks``; a monitor dropping out or
 coming back — a bed's monitor going offline and returning —
-fires the ward's ``dropout_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+fires the ward's ``dropout_hooks``; a monitor going stale
+or fresh again — a bed's monitor freezing on its last
+reading and resuming live readings — fires the ward's
+``stale_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All twenty-three share
+All twenty-four share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -432,6 +435,20 @@ def validate_dropout_hooks(value):
     )
 
 
+def validate_stale_hooks(value):
+    """Normalize a stale-reading hook config (see
+    :func:`_validate_hooks`).
+
+    Fires when a monitor goes stale or fresh again — when a
+    bed's monitor freezes on its last reading and when it
+    resumes live readings — rather than when a NEWS2 event
+    fires.
+    """
+    return _validate_hooks(
+        value, "stale", "stale_hooks"
+    )
+
+
 def validate_alarm_storm_hooks(value):
     """Normalize an alarm-storm hook config (see
     :func:`_validate_hooks`).
@@ -458,7 +475,7 @@ class AlertHooks:
     ``"pump-failure"``, ``"lab-delay"``, ``"lab-overdue"``,
     ``"ventilator-failure"``, ``"dialysis-failure"``,
     ``"cardiac-arrest"``, ``"staff-shortage"``, ``"partition"``,
-    ``"dropout"``, or ``"alarm-storm"``); it changes
+    ``"dropout"``, ``"stale"``, or ``"alarm-storm"``); it changes
     nothing about delivery.
     """
 

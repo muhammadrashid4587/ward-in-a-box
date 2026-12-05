@@ -190,6 +190,11 @@ def make_handler(ward):
                     self._send_json(503, {"error": "partitioned"})
                     return
                 self._send_json(200, ward.dropout_summary())
+            elif path == "/stale":
+                if ward.partitioned:
+                    self._send_json(503, {"error": "partitioned"})
+                    return
+                self._send_json(200, ward.stale_summary())
             elif path == "/alarm-storm":
                 if ward.partitioned:
                     self._send_json(503, {"error": "partitioned"})
@@ -354,6 +359,7 @@ def make_handler(ward):
                         ),
                         "partition": ward.partition_summary(),
                         "dropout": ward.dropout_summary(),
+                        "stale": ward.stale_summary(),
                         "alarm_storm": ward.alarm_storm_summary(),
                     }
                     send(OP_TEXT, json.dumps(msg))

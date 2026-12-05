@@ -844,6 +844,29 @@ class Monitor:
             "drifting": bool(self.cardiac_arrest_drift),
         }
 
+    def stale_detail(self, now):
+        """Per-bed stale-reading state as plain JSON data.
+
+        ``stale_active`` is True while a stale event holds
+        this bed's monitor frozen on its last reading, with
+        when it resumes live readings; a stale reading
+        repeats the previous alarms, so nothing about the
+        patient's vitals changes — only the freshness of
+        what the monitor reports.
+        """
+        active = (
+            self.stale_until is not None
+            and now < self.stale_until
+        )
+        return {
+            "bed": self.bed_id,
+            "admitted": self.admitted,
+            "stale_active": active,
+            "stale_until": (
+                self.stale_until if active else None
+            ),
+        }
+
     def apply_lab_delay(self, event):
         """Push out the lab results a lab-delay event covers.
 

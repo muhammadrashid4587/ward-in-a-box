@@ -38,6 +38,7 @@ from ward.alert_hooks import (
     validate_pump_failure_hooks,
     validate_sensor_drift_hooks,
     validate_staff_shortage_hooks,
+    validate_stale_hooks,
     validate_trend_alert_hooks,
     validate_ventilator_failure_hooks,
     validate_dialysis_failure_hooks,
@@ -15024,6 +15025,345 @@ class TestCardiacArrestHooks(unittest.TestCase):
             )
             self.assertEqual(
                 run["cardiac_arrest"]["cardiac_arrest_hooks"][
+                    "invoked"
+                ],
+                2,
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
+class TestStaleHooks(unittest.TestCase):
+    # Stale-reading hooks: a monitor going stale or fresh
+    # again fires the ward's stale_hooks — the same
+    # webhook/callback machinery as the NEWS2 hooks — so
+    # something outside the ward hears a monitor freeze on
+    # its last reading and resume live readings. A callback
+    # can use the start to flag the bed's readings as
+    # untrustworthy: the patient is fine, but nothing new
+    # has been seen from them since the window opened.
+
+    def _stale_hook_ward(self, hooks=None):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "stale",
+                    at=5,
+                    duration=30,
+                    bed=0,
+                )
+            ],
+            seed=42,
+            stale_hooks=hooks,
+        )
+
+    def test_validate_stale_hooks(self):
+        hooks = validate_stale_hooks(None)
+        self.assertIsInstance(hooks, TrendAlertHooks)
+        self.assertFalse(hooks.configured)
+        self.assertEqual(hooks.kind, "stale")
+        custom = validate_stale_hooks(
+            {"webhook_url": "https://example.invalid/hooks", "timeout_s": 2}
+        )
+        self.assertTrue(custom.configured)
+        self.assertEqual(custom.kind, "stale")
+        self.assertEqual(custom.timeout_s, 2.0)
+        seen = []
+        append = seen.append
+        cb = validate_stale_hooks({"callback": append})
+        self.assertTrue(cb.configured)
+        self.assertIs(cb.callback, append)
+        with self.assertRaises(ValueError):
+            validate_stale_hooks(
+                {"webhook_url": "ftp://x/hooks"}
+            )
+        with self.assertRaises(ValueError):
+            validate_stale_hooks({"callback": "not callable"})
+        with self.assertRaises(ValueError):
+            validate_stale_hooks({"timeout_s": 0})
+        with self.assertRaises(ValueError):
+            validate_stale_hooks({"url": "http://x/hooks"})
+        with self.assertRaises(ValueError):
+            validate_stale_hooks("http://x/hooks")
+
+    def test_hooks_off_by_default(self):
+        # No hooks configured: the monitor still goes stale
+        # and fresh again, and each event is recorded with no
+        # hook invoked.
+        ward = self._stale_hook_ward()
+        self.assertFalse(ward.stale_hooks.configured)
+        for _ in range(40):
+            ward.tick()
+        summary = ward.stale_summary()
+        self.assertEqual(summary["event_count"], 2)
+        self.assertEqual(
+            [
+                (e["event"], e["t"])
+                for e in summary["events"]
+            ],
+            [
+                ("stale_started", 5.0),
+                ("stale_ended", 35.0),
+            ],
+        )
+        for event in summary["events"]:
+            self.assertFalse(event["hook_invoked"])
+            self.assertEqual(event["hook_errors"], [])
+            self.assertEqual(event["hook_retries"], 0)
+            self.assertEqual(
+                event["hook_final_status"], "not_invoked"
+            )
+        self.assertEqual(
+            summary["stale_hooks"],
+            {"configured": False, "invoked": 0, "failed": 0, "retries": 0, "delivered": 0},
+        )
+        self.assertEqual(
+            ward.snapshot()["stale"]["event_count"], 2
+        )
+
+    def test_callback_hook_fires_for_start_and_end(self):
+        seen = []
+        ward = self._stale_hook_ward({"callback": seen.append})
+        self.assertTrue(ward.stale_hooks.configured)
+        snap = None
+        for _ in range(40):
+            snap = ward.tick()
+        # Two events over the run: the monitor goes stale at
+        # 5 s and fresh again at 35 s. The reading repeats
+        # every tick in between, but the stale window itself
+        # fires once on start and once on end, not once a
+        # tick.
+        self.assertEqual(
+            [(p["event"], p["t"]) for p in seen],
+            [
+                ("stale_started", 5.0),
+                ("stale_ended", 35.0),
+            ],
+        )
+        start, end = seen
+        self.assertEqual(
+            {k: v for k, v in start.items() if k != "hook_retries"
+             and k != "hook_final_status"},
+            {
+                "event": "stale_started",
+                "t": 5.0,
+                "at": 5.0,
+                "ends": 35.0,
+                "duration": 30,
+                "beds": [0],
+            },
+        )
+        self.assertEqual(end["event"], "stale_ended")
+        self.assertEqual(end["t"], 35.0)
+        self.assertEqual(end["beds"], [0])
+        # Every event records the invocation.
+        summary = ward.stale_summary()
+        self.assertEqual(summary["event_count"], 2)
+        for event in summary["events"]:
+            self.assertTrue(event["hook_invoked"])
+            self.assertEqual(event["hook_errors"], [])
+            self.assertEqual(event["hook_final_status"], "delivered")
+        self.assertEqual(
+            summary["stale_hooks"],
+            {"configured": True, "invoked": 2, "failed": 0, "retries": 0, "delivered": 2},
+        )
+        # The window really froze the monitor: at the end of
+        # the run the bed is fresh again, and the stale beds
+        # list is empty.
+        self.assertEqual(summary["stale_beds"], [])
+        self.assertFalse(snap["stale"]["beds"][0]["stale_active"])
+
+    def test_stale_window_freezes_the_reading(self):
+        # While the window is open the bed's reading is
+        # flagged stale and repeats the last live values;
+        # bed 1 keeps ticking live.
+        ward = self._stale_hook_ward()
+        live = None
+        for _ in range(4):
+            live = ward.tick()
+        self.assertFalse(live["beds"][0]["stale"])
+        frozen = None
+        for _ in range(6):
+            frozen = ward.tick()
+        self.assertTrue(frozen["beds"][0]["stale"])
+        self.assertFalse(frozen["beds"][1]["stale"])
+        self.assertEqual(
+            frozen["beds"][0]["heart_rate"],
+            live["beds"][0]["heart_rate"],
+        )
+        summary = ward.stale_summary()
+        self.assertEqual(summary["stale_beds"], [0])
+        self.assertTrue(summary["beds"][0]["stale_active"])
+        self.assertEqual(summary["beds"][0]["stale_until"], 35.0)
+
+    def test_start_and_end_fire_again_for_a_second_window(self):
+        # Two stale windows on the same bed: the start and
+        # the end fire once per window — the engine tracks
+        # each event separately, so the second window fires
+        # again.
+        seen = []
+        ward = Ward(
+            beds=1,
+            profiles=["stable"],
+            chaos=[
+                ChaosEvent(
+                    "stale",
+                    at=5,
+                    duration=10,
+                    bed=0,
+                ),
+                ChaosEvent(
+                    "stale",
+                    at=30,
+                    duration=10,
+                    bed=0,
+                ),
+            ],
+            seed=42,
+            stale_hooks={"callback": seen.append},
+        )
+        for _ in range(45):
+            ward.tick()
+        self.assertEqual(
+            [(p["event"], p["t"]) for p in seen],
+            [
+                ("stale_started", 5.0),
+                ("stale_ended", 15.0),
+                ("stale_started", 30.0),
+                ("stale_ended", 40.0),
+            ],
+        )
+        self.assertEqual(
+            ward.stale_summary()[
+                "stale_hooks"
+            ],
+            {"configured": True, "invoked": 4, "failed": 0, "retries": 0, "delivered": 4},
+        )
+
+    def test_callback_failure_is_not_fatal(self):
+        def boom(payload):
+            raise ValueError("pager is down")
+
+        ward = self._stale_hook_ward({"callback": boom})
+        for _ in range(5):
+            ward.tick()  # t=5: the window opens, hook raises
+        snap = ward.tick()  # t=6: the tick still completes
+        self.assertTrue(snap["beds"][0]["stale"])
+        event = ward.stale_summary()["events"][0]
+        self.assertEqual(event["event"], "stale_started")
+        self.assertTrue(event["hook_invoked"])
+        self.assertEqual(event["hook_errors"], ["pager is down"])
+        self.assertEqual(event["hook_final_status"], "failed")
+        summary = ward.stale_summary()[
+            "stale_hooks"
+        ]
+        self.assertEqual(summary["invoked"], 1)
+        self.assertEqual(summary["failed"], 1)
+
+    def test_webhook_posts_to_stub_server(self):
+        server, port, received = capture_server()
+        try:
+            ward = self._stale_hook_ward(
+                {"webhook_url": "http://127.0.0.1:%d/hooks" % port}
+            )
+            for _ in range(40):
+                ward.tick()
+            self.assertTrue(ward.stale_hooks.wait(timeout=5))
+            self.assertEqual(len(received), 2)
+            payloads = sorted(
+                (json.loads(r[2]) for r in received),
+                key=lambda p: p["t"],
+            )
+            self.assertEqual(
+                [(p["event"], p["t"]) for p in payloads],
+                [
+                    ("stale_started", 5.0),
+                    ("stale_ended", 35.0),
+                ],
+            )
+            path, content_type, body = received[0]
+            self.assertEqual(path, "/hooks")
+            self.assertEqual(content_type, "application/json")
+            start = [p for p in payloads if p["event"] == "stale_started"][0]
+            self.assertEqual(start["beds"], [0])
+            summary = ward.stale_summary()
+            self.assertEqual(
+                summary["stale_hooks"],
+                {"configured": True, "invoked": 2, "failed": 0, "retries": 0, "delivered": 2},
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_scenario_stale_hooks(self):
+        cfg = load_scenario(
+            os.path.join(
+                HERE, "..", "scenarios", "stale-hooks.json"
+            )
+        )
+        self.assertTrue(cfg["stale_hooks"].configured)
+        server, port, received = capture_server()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        try:
+            # The scenario's URL is a placeholder; point it at
+            # the stub server for this run.
+            cfg["stale_hooks"] = (
+                validate_stale_hooks(
+                    {"webhook_url": "http://127.0.0.1:%d/hooks" % port}
+                )
+            )
+            ward = build_ward(cfg, seed=42)
+            with Recorder(path, ward.beds, ward.rate_hz, seed=42) as rec:
+                ward.recorder = rec
+                for _ in range(40):
+                    snap = ward.tick()
+            self.assertTrue(ward.stale_hooks.wait(timeout=5))
+            # Two events over the run: the monitor goes stale
+            # at 5 s and fresh again at 35 s. The deliveries
+            # run in separate daemon threads, so their arrival
+            # order at the stub is not guaranteed — sort by
+            # event time before asserting.
+            self.assertEqual(len(received), 2)
+            payloads = sorted(
+                (json.loads(r[2]) for r in received),
+                key=lambda p: p["t"],
+            )
+            self.assertEqual(
+                [
+                    (p["event"], p["t"], p.get("bed"))
+                    for p in payloads
+                ],
+                [
+                    ("stale_started", 5.0, None),
+                    ("stale_ended", 35.0, None),
+                ],
+            )
+            # Every event records that its hook was invoked.
+            for event in snap["stale"]["events"]:
+                self.assertTrue(event["hook_invoked"])
+            summary = ward.stale_summary()
+            self.assertEqual(summary["event_count"], 2)
+            self.assertEqual(
+                summary["stale_hooks"],
+                {"configured": True, "invoked": 2, "failed": 0, "retries": 0, "delivered": 2},
+            )
+            # The run summary carries the event count and the
+            # hook totals from the last tick — but only as of
+            # that tick: the snapshot in the file was recorded
+            # before the last delivery settled, so delivered is
+            # read from the live summary above, not from here.
+            run = summarize(path)
+            self.assertEqual(run["stale"]["event_count"], 2)
+            self.assertTrue(
+                run["stale"]["stale_hooks"][
+                    "configured"
+                ]
+            )
+            self.assertEqual(
+                run["stale"]["stale_hooks"][
                     "invoked"
                 ],
                 2,

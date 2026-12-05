@@ -164,6 +164,7 @@ def summarize(path):
     last_cardiac_arrest = None
     last_partition = None
     last_dropout = None
+    last_stale = None
     last_alarm_storm = None
     with open(path) as f:
         for line in f:
@@ -250,6 +251,8 @@ def summarize(path):
                 last_partition = obj["partition"]
             if isinstance(obj.get("dropout"), dict):
                 last_dropout = obj["dropout"]
+            if isinstance(obj.get("stale"), dict):
+                last_stale = obj["stale"]
             if isinstance(obj.get("alarm_storm"), dict):
                 last_alarm_storm = obj["alarm_storm"]
             for bed in obj["beds"]:
@@ -746,6 +749,34 @@ def summarize(path):
                 ),
             }
             if last_dropout is not None
+            else None
+        ),
+        # Stale totals from the last tick: which beds'
+        # monitors are frozen on their last reading right
+        # now — plus how many stale hook events fired this
+        # run, and whether the stale hooks are configured
+        # and how many hook deliveries were invoked, failed,
+        # retried, and delivered.
+        "stale": (
+            {
+                "stale_beds": last_stale.get(
+                    "stale_beds", []
+                ),
+                "event_count": last_stale.get(
+                    "event_count", 0
+                ),
+                "stale_hooks": last_stale.get(
+                    "stale_hooks",
+                    {
+                        "configured": False,
+                        "invoked": 0,
+                        "failed": 0,
+                        "retries": 0,
+                        "delivered": 0,
+                    },
+                ),
+            }
+            if last_stale is not None
             else None
         ),
         # Alarm-storm totals from the last tick: whether a storm

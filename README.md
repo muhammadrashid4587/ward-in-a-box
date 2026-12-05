@@ -376,6 +376,15 @@ python3 -m ward.cli scenarios/cardiac-arrest.json --seed 42
 # fatal)
 python3 -m ward.cli scenarios/cardiac-arrest-hooks.json --seed 42
 
+# Stale-reading hooks: bed 0's monitor freezes on its last
+# reading from 5 s to 35 s — every tick in the window repeats
+# the t=4 s reading, flagged stale, while bed 1 keeps ticking
+# live — with the freeze starting at 5 s and live readings
+# resuming at 35 s also POSTed to a webhook (here a
+# placeholder URL — point it at your own endpoint; a dead
+# endpoint is logged, never fatal)
+python3 -m ward.cli scenarios/stale-hooks.json --seed 42
+
 # Alarm-storm hooks: an alarm storm on beds 0-2 from 10 s,
 # with the storm starting at 12 s — when the 10th alarm in
 # 60 s lands — and ending at 73 s, once the burst has aged
@@ -609,6 +618,11 @@ python3 -m ward.cli scenarios/example.json --seed 42
   now, the dropout event history, and the dropout-hook
   totals, as JSON
   (503 while partitioned)
+- `GET /stale` — per-bed stale-reading state: whether each
+  bed's monitor is frozen on its last reading right now and
+  when it resumes live readings, which beds are frozen, plus
+  the stale event history and the stale-hook totals, as JSON
+  (503 while partitioned)
 - `GET /alarm-storm` — whether the ward is inside an alarm
   storm right now, how many alarms are inside the trailing
   window, the acknowledgement totals (how many storms there
@@ -785,6 +799,7 @@ and the ventilator-failure summary from `/ventilator-failure`,
 and the dialysis-failure summary from `/dialysis-failure`,
 and the cardiac-arrest summary from `/cardiac-arrest`,
 and the partition summary from `/partition`,
+and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
 so a client gets bed occupancy, vitals, alarms, staffing,
 medication, and the intake queue in one message. Ping frames are answered with pong, close frames
@@ -861,7 +876,7 @@ Chaos types:
 
 - `dropout` — a monitor goes offline for `duration` seconds; its bed
   stops appearing in the stream.
-- `stale` — a monitor freezes on its last reading (flagged `"stale": true`).
+- `stale` — a monitor freezes on its last reading (flagged `"stale": true`); see Stale hooks below for the webhook hooks that fire when one freezes and thaws.
 - `alarm_storm` — vitals on the target beds are dragged out of their
   normal bands, so every bed raises alarms.
 - `partition` — the ward is cut off from the server; endpoints return 503.
@@ -1406,6 +1421,58 @@ none configured behaves exactly as before. See
 a seeded 70-tick run bed 0's monitor goes dark at 10 s and
 comes back at 40 s — POSTed to the configured webhook, with
 2 hook deliveries invoked and 0 failed against a stub server.
+
+## Stale hooks
+
+A monitor freezing is the moment a bed stops telling the
+truth — and the moment the outside world most needs to
+hear about it, because the bed keeps reporting readings
+that look live while nothing new has been seen from the
+patient since the window opened. A ward that wants the
+outside world to hear about that moment — a dashboard, a
+pager, an on-call manager — configures stale hooks, the
+same channels as the NEWS2 hooks (webhook and/or
+in-process callback), on the same best-effort, never-fatal
+terms:
+
+```json
+{"stale_hooks": {"webhook_url": "http://127.0.0.1:18099/hooks"}}
+```
+
+Two events fire. `stale_started` fires once, in the tick
+a monitor freezes on its last reading, with the stale
+window (`"at"`, `"ends"`, `"duration"`) and the beds it
+covers — a stale window is per-bed, so only the beds the
+event targets. `stale_ended` fires once, in the tick the
+monitor resumes live readings, with the same window. A
+monitor that stays frozen for thirty ticks fires once,
+not thirty times, and a second stale window fires again —
+the start and end are per event, not per run. An
+in-process callback gets the same payloads in the tick the
+event fires (Python API only — a scenario file cannot hold
+a callable), so scenario code can flag the bed's readings
+as untrustworthy directly. Each event records whether the
+hook was invoked (`"hook_invoked"`, False with no hooks)
+and any synchronous error (`"hook_errors"`), and the
+stale summary carries the current state (`"stale_beds"`,
+per-bed `"stale_active"` and `"stale_until"`), the event
+totals (`"event_count"`, the full `"events"` history) and
+the ward stale-hook totals (`"stale_hooks"`: whether any
+hook is configured, how many deliveries were invoked, how
+many failed, how many retries were spent, and how many
+deliveries eventually landed) — in `GET /stale`, every
+snapshot and WebSocket frame, and the run summary
+(`--summary`). The same retry rules as the NEWS2 hooks
+apply — a failed webhook POST is retried with backoff up to
+`"max_retries"` times, and the event records
+`"hook_retries"` and `"hook_final_status"` alongside
+`"hook_invoked"`. Hooks are off by default, so a ward with
+none configured behaves exactly as before. See
+`scenarios/stale-hooks.json` for a runnable example: over
+a seeded 40-tick run bed 0's monitor freezes at 5 s and
+resumes live readings at 35 s — POSTed to the configured
+webhook, with 2 hook deliveries invoked and 0 failed
+against a stub server.
 
 ## Alarm-storm hooks
 
@@ -5341,3 +5408,12 @@ the hook totals.
   and hook totals in `GET /cardiac-arrest`, every snapshot,
   WebSocket frame, and the run summary)
   — done in v0.96.0
+- Stale-reading hooks (when a monitor freezes on its last
+  reading or resumes live readings, the ward POSTs a
+  `stale_started` / `stale_ended` event to a configured
+  webhook and/or in-process callback, on the same
+  best-effort, never-fatal terms as the other chaos hooks —
+  with the stale window and the beds it covers; the event
+  history and hook totals in `GET /stale`, every snapshot,
+  WebSocket frame, and the run summary)
+  — done in v0.97.0
