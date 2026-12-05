@@ -17,6 +17,9 @@ ventilated patient losing saturation and breathing faster,
 dialysis failures that leave a patient off renal replacement
 with a climbing heart rate and blood pressure, cardiac
 arrests that stop a patient's heart beating effectively,
+sepsis deterioration that sends a patient's temperature,
+heart rate, and respiratory rate climbing while their blood
+pressure falls,
 and
 lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
@@ -375,6 +378,23 @@ python3 -m ward.cli scenarios/cardiac-arrest.json --seed 42
 # point it at your own endpoint; a dead endpoint is logged, never
 # fatal)
 python3 -m ward.cli scenarios/cardiac-arrest-hooks.json --seed 42
+
+# Sepsis deterioration: bed 0's infection takes hold from
+# 5 s to 60 s — a sepsis alarm raises at 5 s and clears at
+# 60 s, the patient's temperature climbs 0.03 degrees a tick
+# to +1.65 by 59 s — reading 38.52, with the NEWS2
+# temperature component at 1 — the heart rate climbs 0.8 bpm
+# a tick to +44.0 — reading 119.36 with the NEWS2 heart-rate
+# component at 2 — the respiratory rate climbs 0.25 a tick to
+# +13.75 — reading 27.09 with the NEWS2 respiratory-rate
+# component at 3 — and the systolic pressure falls 0.4 mmHg a
+# tick to -22.0 — reading 88.3 with the NEWS2 systolic
+# component at 3, score 9 (high) — then all four recover 0.5 a
+# tick once the deterioration ends, the temperature drift gone
+# at 63 s, the respiratory-rate drift at 88 s, the systolic
+# drift at 104 s, and the heart rate back to zero at 148 s,
+# while bed 1, not targeted, is untouched
+python3 -m ward.cli scenarios/sepsis.json --seed 42
 
 # Stale-reading hooks: bed 0's monitor freezes on its last
 # reading from 5 s to 35 s — every tick in the window repeats
@@ -2559,6 +2579,69 @@ spontaneous circulation at 60 s — POSTed to the
 configured webhook, with 2 hook deliveries invoked and 0
 failed against a stub server.
 
+## Sepsis deterioration
+
+A `sepsis` chaos event sends a patient's infection taking
+hold for a window — so the patient deteriorates off a
+stable baseline:
+
+```json
+{"type": "sepsis", "at": 5, "duration": 55,
+ "sepsis": {"drift": {"heart_rate": 0.8, "resp_rate": 0.25,
+                      "systolic": -0.4, "temperature": 0.03},
+            "recovery_rate": 0.5}}
+```
+
+Any patient can go septic: there is no device to be on, so no
+patient flag gates the event — which patient is affected is
+the event's target beds, and a bed the event does not target
+is untouched. While the deterioration runs, the patient's true
+vitals move by the configured `drift` rates per second — the
+temperature climbs toward fever, the heart rate climbs, the
+respiratory rate climbs, and the systolic pressure falls as
+the patient goes septic — so the fever, tachycardia,
+tachypnea, and hypotension alarms, the NEWS2 score, trend
+alerts, and escalations all respond exactly as they would to
+a patient genuinely going septic, and a `sepsis` alarm raises
+the tick the deterioration starts and clears the tick it ends.
+It is a real change, not a sensor error: the drift is added to
+the patient's walked vitals, like the cardiac-arrest drift,
+and the reported reading is still clamped inside the plausible
+envelope. Once the deterioration is over the drift shrinks
+back toward zero at `recovery_rate` per second, the patient
+stabilising on treatment. The drift is cleared on a new
+admission, like the oxygen deficit — and a deterioration still
+running starts drifting the new patient again from zero.
+Every reading carries its drift (`"sepsis_drift"`), every
+snapshot carries a `"sepsis"` object with the per-bed sepsis
+state — whether the patient is deteriorating, when the
+deterioration ends, and how far each vital has drifted — and
+ward totals (how many beds have a patient deteriorating, how
+many beds are drifting, and the largest drift per vital),
+served on its own by `GET /sepsis` and carried in every
+WebSocket frame, and the run summary (`--summary`) reports
+the same totals from the last tick. One honest limitation,
+shared with the cardiac arrest: the drift has no cap of its
+own — a very long deterioration keeps drifting the patient
+until it ends, and only the plausible-envelope clamp on the
+reported reading bounds it, so a scenario with a long window
+should use a modest rate. See `scenarios/sepsis.json` for a
+runnable example: over a seeded 200-tick run bed 0
+deteriorates from 5 s to 60 s, the `sepsis` alarm raises at
+5 s and clears at 60 s, the patient's temperature climbs
+0.03 degrees a tick to +1.65 at 59 s — reading 38.52, with
+the NEWS2 temperature component at 1 — the heart rate climbs
+0.8 bpm a tick to +44.0 — reading 119.36 with the NEWS2
+heart-rate component at 2 — the respiratory rate climbs
+0.25 a tick to +13.75 — reading 27.09 with the NEWS2
+respiratory-rate component at 3 — and the systolic pressure
+falls 0.4 mmHg a tick to -22.0 — reading 88.3 with the NEWS2
+systolic component at 3, score 9 (high) — then all four
+recover 0.5 a tick once the deterioration ends, the
+temperature drift gone at 63 s, the respiratory-rate drift
+at 88 s, the systolic drift at 104 s, and the heart rate back
+to zero at 148 s, while bed 1, not targeted, never drifts.
+
 ## Lab-result delay
 
 A `lab_delay` chaos event makes the lab run slow for a window —
@@ -4114,7 +4197,7 @@ endpoints returned 503 while it lasted, the ticks did not stop.
 make test
 ```
 
-496 tests: vitals stay inside plausible ranges, dropout actually stops a
+677 tests: vitals stay inside plausible ranges, dropout actually stops a
 monitor's stream, an alarm storm produces alarms, stale readings freeze,
 a partition blocks the snapshot endpoint, the HTTP endpoints serve valid
 JSON, the stream serves JSON lines, scenario files validate, alarm
@@ -5417,3 +5500,16 @@ the hook totals.
   history and hook totals in `GET /stale`, every snapshot,
   WebSocket frame, and the run summary)
   — done in v0.97.0
+- Sepsis deterioration (a chaos event that sends a
+  patient's infection taking hold for a window — the
+  temperature, heart rate, and respiratory rate climb by
+  configured rates per second while the systolic pressure
+  falls, so the fever, tachycardia, tachypnea, and
+  hypotension alarms, the NEWS2 score, trend alerts, and
+  escalations all respond, and a `sepsis` alarm raises until
+  the deterioration ends, with the drift recovering at a
+  configured rate once it is over; any patient can go
+  septic, so the event targets beds directly with no device
+  flag to gate on; in every snapshot, WebSocket frame, a
+  `GET /sepsis` endpoint, and the run summary)
+  — done in v0.98.0

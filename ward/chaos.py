@@ -2,12 +2,12 @@
 discharges, pharmacy stockouts, slow sensor drift, staff shortages, bed
 blockers, oxygen outages, power outages, network outages, medication
 stockouts, infusion pump failures, lab-result delays, ventilator failures,
-dialysis failures, cardiac arrests."""
+dialysis failures, cardiac arrests, sepsis deterioration."""
 
 from .staffing import ROLES
 from .vitals import NORMAL, PLAUSIBLE
 
-VALID_TYPES = ("dropout", "alarm_storm", "stale", "partition", "discharge", "stockout", "sensor_drift", "staff_shortage", "bed_blocker", "oxygen_outage", "power_outage", "network_outage", "medication_stockout", "pump_failure", "lab_delay", "ventilator_failure", "dialysis_failure", "cardiac_arrest")
+VALID_TYPES = ("dropout", "alarm_storm", "stale", "partition", "discharge", "stockout", "sensor_drift", "staff_shortage", "bed_blocker", "oxygen_outage", "power_outage", "network_outage", "medication_stockout", "pump_failure", "lab_delay", "ventilator_failure", "dialysis_failure", "cardiac_arrest", "sepsis")
 
 # Default readings a monitor buffers locally while the network is
 # down, per bed, before the oldest drops off — ten minutes at
@@ -148,6 +148,51 @@ def validate_cardiac_arrest(cardiac_arrest):
     ):
         raise ValueError(
             "cardiac_arrest: recovery_rate must be a positive "
+            "finite number, got %r" % (recovery_rate,)
+        )
+    return {
+        "drift": drift,
+        "recovery_rate": float(recovery_rate),
+    }
+
+
+def validate_sepsis(sepsis):
+    """A sepsis-deterioration config: ``{"drift": ..., "recovery_rate": ...}``.
+
+    ``drift`` is required: a map of vital to drift rate per
+    second (see :func:`validate_drift`) — how fast the
+    patient's true vitals move once sepsis has taken hold:
+    an infection taking hold lets the temperature climb
+    toward fever, the heart rate climb, the respiratory
+    rate climb, and the blood pressure fall as the patient
+    goes septic. ``recovery_rate`` is how fast each vital's
+    drift shrinks back toward zero per second once the
+    deterioration is over — the patient stabilising on
+    treatment — (default the largest absolute drift rate)
+    — a positive finite number. A config with no drift does
+    nothing at all, so it is rejected. Which patient is
+    affected is not part of the config: any patient can go
+    septic, so the event targets beds directly, with no
+    device flag to gate on — unlike a ventilator or dialysis
+    failure, there is no machine to be on.
+    """
+    if not isinstance(sepsis, dict):
+        raise ValueError(
+            "sepsis needs a sepsis config, got %r" % (sepsis,)
+        )
+    drift = validate_drift(sepsis.get("drift"))
+    recovery_rate = sepsis.get(
+        "recovery_rate", max(abs(r) for r in drift.values())
+    )
+    if (
+        not isinstance(recovery_rate, (int, float))
+        or isinstance(recovery_rate, bool)
+        or recovery_rate != recovery_rate
+        or recovery_rate in (float("inf"), float("-inf"))
+        or recovery_rate <= 0
+    ):
+        raise ValueError(
+            "sepsis: recovery_rate must be a positive "
             "finite number, got %r" % (recovery_rate,)
         )
     return {
@@ -678,9 +723,23 @@ class ChaosEvent:
     patient flag. Once the arrest is over the drift shrinks
     back toward zero at ``recovery_rate`` per second, the
     return of spontaneous circulation.
+    ``sepsis`` needs ``sepsis`` (see
+    :func:`validate_sepsis`): a patient's infection takes
+    hold for the window — so the patient deteriorates:
+    their true vitals move by the configured ``drift`` rates
+    per second while the deterioration runs, so the alarms,
+    the NEWS2 score, trend alerts, and escalations all
+    respond exactly as they would to a patient genuinely
+    going septic, and a ``sepsis`` alarm raises while the
+    deterioration is running. Any patient can go septic —
+    there is no device to be on, so no bed is exempt — and
+    which patient is affected is the event's target beds,
+    not a patient flag. Once the deterioration is over the
+    drift shrinks back toward zero at ``recovery_rate`` per
+    second, the patient stabilising on treatment.
     """
 
-    def __init__(self, type, at, duration=None, bed=None, beds=None, med=None, drift=None, shortage=None, reason=None, oxygen=None, power=None, network=None, medication=None, pump=None, lab=None, ventilator=None, dialysis=None, cardiac_arrest=None):
+    def __init__(self, type, at, duration=None, bed=None, beds=None, med=None, drift=None, shortage=None, reason=None, oxygen=None, power=None, network=None, medication=None, pump=None, lab=None, ventilator=None, dialysis=None, cardiac_arrest=None, sepsis=None):
         if type not in VALID_TYPES:
             raise ValueError("unknown chaos type: %r" % type)
         if type == "stockout":
@@ -699,6 +758,8 @@ class ChaosEvent:
             dialysis = validate_dialysis(dialysis)
         if type == "cardiac_arrest":
             cardiac_arrest = validate_cardiac_arrest(cardiac_arrest)
+        if type == "sepsis":
+            sepsis = validate_sepsis(sepsis)
         if type == "sensor_drift":
             drift = validate_drift(drift)
         if type == "staff_shortage":
@@ -737,6 +798,7 @@ class ChaosEvent:
         self.ventilator = ventilator
         self.dialysis = dialysis
         self.cardiac_arrest = cardiac_arrest
+        self.sepsis = sepsis
 
     @property
     def end(self):
@@ -1356,6 +1418,20 @@ class ChaosEngine:
                     m = ward.monitors[b]
                     m.cardiac_arrest_until = ev.end
                     m.cardiac_arrest_cfg = ev.cardiac_arrest
+            elif ev.type == "sepsis":
+                # The patient on the bed is deteriorating with
+                # sepsis for the window. The monitor holds the
+                # deterioration end and the config; the drift
+                # itself grows and recovers in the monitor tick
+                # (see Monitor._step_sepsis), with no device to
+                # gate on — any patient can go septic, so every
+                # targeted bed drifts. An overlapping event only
+                # extends the window and refreshes the config,
+                # like the cardiac arrest above.
+                for b in ev.targets(ward):
+                    m = ward.monitors[b]
+                    m.sepsis_until = ev.end
+                    m.sepsis_cfg = ev.sepsis
             elif ev.type == "dropout":
                 for b in ev.targets(ward):
                     ward.monitors[b].offline_until = ev.end

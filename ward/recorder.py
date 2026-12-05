@@ -162,6 +162,7 @@ def summarize(path):
     last_ventilator_failure = None
     last_dialysis_failure = None
     last_cardiac_arrest = None
+    last_sepsis = None
     last_partition = None
     last_dropout = None
     last_stale = None
@@ -247,6 +248,8 @@ def summarize(path):
                 last_dialysis_failure = obj["dialysis_failure"]
             if isinstance(obj.get("cardiac_arrest"), dict):
                 last_cardiac_arrest = obj["cardiac_arrest"]
+            if isinstance(obj.get("sepsis"), dict):
+                last_sepsis = obj["sepsis"]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
             if isinstance(obj.get("dropout"), dict):
@@ -1283,6 +1286,30 @@ def summarize(path):
                 ),
             }
             if last_cardiac_arrest is not None
+            else None
+        ),
+        # Sepsis-deterioration totals from the last tick: how
+        # many beds have a patient deteriorating, how many are
+        # drifting septic, the largest drift per vital, and
+        # each drifting bed's drift — so a run's sepsis cases
+        # and their clinical cost are visible without
+        # replaying every tick.
+        "sepsis": (
+            {
+                "beds_affected": (
+                    last_sepsis["beds_affected"]
+                ),
+                "beds_drifting": (
+                    last_sepsis["beds_drifting"]
+                ),
+                "max_drift": last_sepsis["max_drift"],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_sepsis["beds"]
+                    if b["drifting"]
+                },
+            }
+            if last_sepsis is not None
             else None
         ),
     }
