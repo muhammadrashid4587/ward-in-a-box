@@ -223,6 +223,13 @@ def make_handler(ward):
                 self._send_json(
                     200, ward.opioid_overdose_summary()
                 )
+            elif path == "/pulmonary-embolism":
+                if ward.partitioned:
+                    self._send_json(503, {"error": "partitioned"})
+                    return
+                self._send_json(
+                    200, ward.pulmonary_embolism_summary()
+                )
             elif path == "/partition":
                 if ward.partitioned:
                     self._send_json(503, {"error": "partitioned"})
@@ -414,6 +421,9 @@ def make_handler(ward):
                         ),
                         "opioid_overdose": (
                             ward.opioid_overdose_summary()
+                        ),
+                        "pulmonary_embolism": (
+                            ward.pulmonary_embolism_summary()
                         ),
                         "partition": ward.partition_summary(),
                         "dropout": ward.dropout_summary(),

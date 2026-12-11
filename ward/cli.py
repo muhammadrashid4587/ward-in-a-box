@@ -189,6 +189,9 @@ def load_scenario(path):
                     heat_exposure=ev.get("heat_exposure"),
                     smoke_inhalation=ev.get("smoke_inhalation"),
                     opioid_overdose=ev.get("opioid_overdose"),
+                    pulmonary_embolism=ev.get(
+                        "pulmonary_embolism"
+                    ),
                 )
             )
         except KeyError as e:

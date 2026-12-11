@@ -53,7 +53,11 @@ from ward.alert_hooks import (
     validate_cardiac_arrest_hooks,
     validate_wait_time_hooks,
 )
-from ward.chaos import ChaosEvent, validate_opioid_overdose
+from ward.chaos import (
+    ChaosEvent,
+    validate_opioid_overdose,
+    validate_pulmonary_embolism,
+)
 from ward.cli import build_ward, load_scenario, main
 from ward.discharge import DischargePlanner
 from ward.labs import LabSchedule, validate_lab
@@ -29068,6 +29072,469 @@ class TestOpioidOverdoseHooks(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+
+class TestPulmonaryEmbolism(unittest.TestCase):
+    # Pulmonary embolism: bed 0's patient embolises at
+    # t=5 for 55 s, so a clot obstructs the pulmonary
+    # arteries — their heart rate climbs 0.5 bpm a tick,
+    # their respiratory rate climbs 0.2 a tick, their
+    # saturation falls 0.15 a tick, and their systolic
+    # pressure falls 0.4 a tick while the embolism
+    # lasts, then all four recover 0.25 a tick once the
+    # embolism is treated — and a pulmonary_embolism
+    # alarm raises until it is. Bed 1, not targeted, is
+    # untouched.
+    EMBOLISM = {
+        "drift": {"heart_rate": 0.5, "resp_rate": 0.2,
+                  "spo2": -0.15, "systolic": -0.4},
+        "recovery_rate": 0.25,
+    }
+
+    def _embolism_ward(self):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "pulmonary_embolism",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    pulmonary_embolism=self.EMBOLISM,
+                )
+            ],
+            seed=42,
+        )
+
+    def test_pulmonary_embolism_config_validation(self):
+        # A pulmonary-embolism event needs a
+        # pulmonary_embolism config.
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "pulmonary_embolism", at=0, duration=10, bed=0
+            )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "pulmonary_embolism",
+                at=0,
+                duration=10,
+                bed=0,
+                pulmonary_embolism="big clot",
+            )
+        with self.assertRaises(ValueError):
+            validate_pulmonary_embolism(None)
+        # The drift map is required: unknown vitals and
+        # all-zero rates are rejected, like a sensor drift.
+        for bad_drift in (None, {}, {"spo2": 0}, {"wbc": 0.5}):
+            with self.assertRaises(ValueError):
+                ChaosEvent(
+                    "pulmonary_embolism",
+                    at=0,
+                    duration=10,
+                    bed=0,
+                    pulmonary_embolism={"drift": bad_drift},
+                )
+        # The recovery rate must be positive too.
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "pulmonary_embolism",
+                at=0,
+                duration=10,
+                bed=0,
+                pulmonary_embolism={
+                    "drift": {"spo2": -0.15},
+                    "recovery_rate": 0,
+                },
+            )
+        # Defaults: the recovery rate is the largest
+        # absolute drift rate unless told otherwise.
+        ev = ChaosEvent(
+            "pulmonary_embolism",
+            at=0,
+            duration=10,
+            bed=0,
+            pulmonary_embolism={
+                "drift": {"heart_rate": 0.5, "spo2": -0.15}
+            },
+        )
+        self.assertEqual(
+            ev.pulmonary_embolism,
+            {
+                "drift": {"heart_rate": 0.5, "spo2": -0.15},
+                "recovery_rate": 0.5,
+            },
+        )
+        ev = ChaosEvent(
+            "pulmonary_embolism",
+            at=0,
+            duration=10,
+            bed=0,
+            pulmonary_embolism=self.EMBOLISM,
+        )
+        self.assertEqual(ev.pulmonary_embolism, self.EMBOLISM)
+
+    def test_vitals_drift_while_embolising(self):
+        ward = self._embolism_ward()
+        snaps = [ward.tick() for _ in range(60)]
+        # Nothing drifts before the embolism starts at t=5.
+        self.assertEqual(
+            snaps[3]["beds"][0]["pulmonary_embolism_drift"], {}
+        )
+        # The drift ramps exactly: heart rate 0.5 bpm a
+        # tick up, respiratory rate 0.2 a tick up,
+        # saturation 0.15 a tick down, and systolic 0.4 a
+        # tick down from t=5, so 27.5, 11.0, -8.25, and
+        # -22.0 by t=59 — and the reported vitals carry
+        # it, while the control bed never drifts.
+        self.assertEqual(
+            snaps[4]["beds"][0]["pulmonary_embolism_drift"],
+            {"heart_rate": 0.5, "resp_rate": 0.2,
+             "spo2": -0.15, "systolic": -0.4},
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0]["pulmonary_embolism_drift"],
+            {"heart_rate": 27.5, "resp_rate": 11.0,
+             "spo2": -8.25, "systolic": -22.0},
+        )
+        # The compensating heart and breathing, falling
+        # saturation, and falling pressure all show in the
+        # reading.
+        self.assertEqual(snaps[58]["beds"][0]["spo2"], 87.92)
+        self.assertEqual(snaps[58]["beds"][0]["resp_rate"], 24.34)
+        self.assertEqual(
+            snaps[58]["beds"][0]["heart_rate"], 102.86
+        )
+        self.assertEqual(snaps[58]["beds"][0]["systolic"], 88.3)
+        self.assertTrue(
+            all(
+                s["beds"][1]["pulmonary_embolism_drift"] == {}
+                for s in snaps
+            )
+        )
+        # The drift is a real obstruction: the NEWS2
+        # components the drift touches climb with it, to a
+        # score of 10 (high, red) at t=59.
+        self.assertEqual(
+            snaps[58]["beds"][0]["news2"]["components"]["resp_rate"],
+            3,
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0]["news2"]["components"]["spo2"],
+            3,
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0]["news2"]["components"]["systolic"],
+            3,
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0]["news2"]["components"]["heart_rate"],
+            1,
+        )
+        self.assertEqual(snaps[58]["beds"][0]["news2"]["score"], 10)
+        self.assertEqual(snaps[58]["beds"][0]["news2"]["risk"], "high")
+        self.assertTrue(snaps[58]["beds"][0]["news2"]["red_score"])
+        # The per-bed detail: the embolism window and drift.
+        detail = snaps[29]["pulmonary_embolism"]["beds"][0]
+        self.assertTrue(detail["pulmonary_embolism_active"])
+        self.assertEqual(detail["pulmonary_embolism_until"], 60.0)
+        self.assertEqual(
+            detail["drift"],
+            {"heart_rate": 13.0, "resp_rate": 5.2,
+             "spo2": -3.9, "systolic": -10.4},
+        )
+        self.assertTrue(detail["drifting"])
+        summary = snaps[29]["pulmonary_embolism"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"heart_rate": 13.0, "resp_rate": 5.2,
+             "spo2": -3.9, "systolic": -10.4},
+        )
+
+    def test_pulmonary_embolism_alarm(self):
+        ward = self._embolism_ward()
+        snaps = [ward.tick() for _ in range(200)]
+        # The alarm raises the tick the embolism starts
+        # and clears the tick it is treated — the control
+        # bed never alarms.
+        self.assertNotIn(
+            "pulmonary_embolism", snaps[3]["beds"][0]["alarms"]
+        )
+        self.assertIn(
+            "pulmonary_embolism", snaps[4]["beds"][0]["alarms"]
+        )
+        self.assertIn(
+            "pulmonary_embolism", snaps[58]["beds"][0]["alarms"]
+        )
+        self.assertNotIn(
+            "pulmonary_embolism", snaps[59]["beds"][0]["alarms"]
+        )
+        self.assertTrue(
+            all(
+                "pulmonary_embolism" not in s["beds"][1]["alarms"]
+                for s in snaps
+            )
+        )
+        history = list(ward.monitors[0].alarm_history)
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "pulmonary_embolism"],
+            [{"alarm": "pulmonary_embolism", "raised_t": 5.0,
+              "cleared_t": 60.0}],
+        )
+        # The drift itself trips the clinical alarms: the
+        # saturation falls below 90 at t=47 and stays
+        # there until t=64, past the treatment, and the
+        # climbing respiratory rate and falling pressure
+        # trip tachypnea and hypotension around the peak.
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "low_spo2"],
+            [{"alarm": "low_spo2", "raised_t": 47.0,
+              "cleared_t": 64.0}],
+        )
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "tachypnea"],
+            [{"alarm": "tachypnea", "raised_t": 46.0,
+              "cleared_t": 56.0},
+             {"alarm": "tachypnea", "raised_t": 57.0,
+              "cleared_t": 60.0},
+             {"alarm": "tachypnea", "raised_t": 66.0,
+              "cleared_t": 67.0}],
+        )
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "hypotension"],
+            [{"alarm": "hypotension", "raised_t": 58.0,
+              "cleared_t": 60.0},
+             {"alarm": "hypotension", "raised_t": 61.0,
+              "cleared_t": 63.0},
+             {"alarm": "hypotension", "raised_t": 67.0,
+              "cleared_t": 68.0}],
+        )
+
+    def test_drift_recovers_after_treatment(self):
+        ward = self._embolism_ward()
+        snaps = [ward.tick() for _ in range(200)]
+        # The embolism is treated at t=60: all four drifts
+        # shrink 0.25 a tick from 27.5, 11.0, -8.25, and
+        # -22.0, so 27.25, 10.75, -8.0, and -21.75 at
+        # t=60, the saturation drift is gone at t=92, the
+        # respiratory-rate drift at t=103, the systolic
+        # drift at t=147, and the heart-rate drift — the
+        # largest one — at t=169.
+        self.assertEqual(
+            snaps[59]["beds"][0]["pulmonary_embolism_drift"],
+            {"heart_rate": 27.25, "resp_rate": 10.75,
+             "spo2": -8.0, "systolic": -21.75},
+        )
+        self.assertEqual(
+            snaps[91]["beds"][0]["pulmonary_embolism_drift"],
+            {"heart_rate": 19.25, "resp_rate": 2.75,
+             "systolic": -13.75},
+        )
+        self.assertEqual(
+            snaps[102]["beds"][0]["pulmonary_embolism_drift"],
+            {"heart_rate": 16.5, "systolic": -11.0},
+        )
+        self.assertEqual(
+            snaps[146]["beds"][0]["pulmonary_embolism_drift"],
+            {"heart_rate": 5.5},
+        )
+        self.assertEqual(
+            snaps[168]["beds"][0]["pulmonary_embolism_drift"], {}
+        )
+        self.assertFalse(
+            snaps[168]["pulmonary_embolism"]["beds"][0]["drifting"]
+        )
+        self.assertEqual(
+            snaps[168]["pulmonary_embolism"]["beds_drifting"], 0
+        )
+        self.assertEqual(
+            snaps[168]["pulmonary_embolism"]["max_drift"], {}
+        )
+
+    def test_drift_clears_on_new_admission(self):
+        ward = Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "pulmonary_embolism",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    pulmonary_embolism=self.EMBOLISM,
+                )
+            ],
+            seed=42,
+            cleaning_s=1.0,
+        )
+        for _ in range(30):
+            ward.tick()
+        m = ward.monitors[0]
+        self.assertEqual(
+            m.pulmonary_embolism_drift,
+            {"heart_rate": 13.0, "resp_rate": 5.2,
+             "spo2": -3.9, "systolic": -10.4},
+        )
+        # Discharged, cleaned, and re-admitted — the new
+        # patient starts with no drift, even though the
+        # embolism window is still running.
+        ward.discharge(0)
+        ward.tick()
+        ward.admit(0, profile="stable")
+        self.assertEqual(m.pulmonary_embolism_drift, {})
+
+    def test_pulmonary_embolism_summary_and_endpoint(self):
+        ward = self._embolism_ward()
+        snaps = [ward.tick() for _ in range(40)]
+        summary = snaps[39]["pulmonary_embolism"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"heart_rate": 18.0, "resp_rate": 7.2,
+             "spo2": -5.4, "systolic": -14.4},
+        )
+        server, port = serve_in_thread(ward)
+        try:
+            status, body = get(port, "/pulmonary-embolism")
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                json.loads(body)["beds"][0]["drift"],
+                {"heart_rate": 18.0, "resp_rate": 7.2,
+                 "spo2": -5.4, "systolic": -14.4},
+            )
+            self.assertEqual(
+                json.loads(body)["beds_affected"], 1
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        # 503 while partitioned, like the other live
+        # endpoints.
+        partitioned = Ward(
+            beds=2,
+            chaos=[ChaosEvent("partition", at=1, duration=5)],
+            seed=4,
+        )
+        partitioned.tick()  # t=1: partitioned
+        server, port = serve_in_thread(partitioned)
+        try:
+            status, body = get(port, "/pulmonary-embolism")
+            self.assertEqual(status, 503)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_websocket_carries_pulmonary_embolism(self):
+        ward = self._embolism_ward()
+        for _ in range(10):
+            ward.tick()  # t=10: drift 3.0 HR, 1.2 resp, -0.9 spo2, -2.4 sys
+        server, port = serve_in_thread(ward)
+        try:
+            ws = WsClient(port)
+            try:
+                msg = json.loads(ws.read_until_opcode(1))
+                # The frame is the next tick, t=11, so the
+                # drift has grown one more step past t=10.
+                self.assertEqual(
+                    msg["pulmonary_embolism"]["beds_affected"], 1
+                )
+                self.assertEqual(
+                    msg["pulmonary_embolism"]["beds"][0]["drift"],
+                    {"heart_rate": 3.5, "resp_rate": 1.4,
+                     "spo2": -1.05, "systolic": -2.8},
+                )
+                self.assertEqual(
+                    msg["beds"][0]["pulmonary_embolism_drift"],
+                    {"heart_rate": 3.5, "resp_rate": 1.4,
+                     "spo2": -1.05, "systolic": -2.8},
+                )
+            finally:
+                ws.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_summary_reports_pulmonary_embolism(self):
+        ward = self._embolism_ward()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        with Recorder(path, ward.beds, ward.rate_hz, seed=42) as rec:
+            ward.recorder = rec
+            for _ in range(40):
+                ward.tick()
+        summary = summarize(path)
+        self.assertEqual(
+            summary["pulmonary_embolism"],
+            {
+                "beds_affected": 1,
+                "beds_drifting": 1,
+                "max_drift": {
+                    "heart_rate": 18.0,
+                    "resp_rate": 7.2,
+                    "spo2": -5.4,
+                    "systolic": -14.4,
+                },
+                "beds": {
+                    "0": {
+                        "heart_rate": 18.0,
+                        "resp_rate": 7.2,
+                        "spo2": -5.4,
+                        "systolic": -14.4,
+                    }
+                },
+            },
+        )
+
+    def test_scenario_file_loads_and_runs(self):
+        cfg = load_scenario("scenarios/pulmonary-embolism.json")
+        self.assertEqual(len(cfg["chaos"]), 1)
+        self.assertEqual(cfg["chaos"][0].type, "pulmonary_embolism")
+        self.assertEqual(
+            cfg["chaos"][0].pulmonary_embolism, self.EMBOLISM
+        )
+        ward = build_ward(cfg, seed=42)
+        snaps = [ward.tick() for _ in range(200)]
+        # Bed 0 embolises from t=5 to t=60 — the heart
+        # rate climbs 0.5 bpm a tick, the respiratory rate
+        # 0.2 a tick, the saturation falls 0.15 a tick,
+        # and the systolic falls 0.4 a tick, to 27.5,
+        # 11.0, -8.25, and -22.0 at t=59, then all four
+        # recover 0.25 a tick after treatment and are
+        # back to zero by t=169, while bed 1, not
+        # targeted, never drifts.
+        self.assertEqual(
+            snaps[58]["pulmonary_embolism"]["beds_affected"], 1
+        )
+        self.assertEqual(
+            snaps[58]["pulmonary_embolism"]["beds_drifting"], 1
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0]["pulmonary_embolism_drift"],
+            {"heart_rate": 27.5, "resp_rate": 11.0,
+             "spo2": -8.25, "systolic": -22.0},
+        )
+        self.assertEqual(
+            snaps[58]["beds"][1]["pulmonary_embolism_drift"], {}
+        )
+        self.assertEqual(
+            snaps[168]["beds"][0]["pulmonary_embolism_drift"], {}
+        )
+        # The pulmonary_embolism alarm raises at 5 s and
+        # clears at 60 s, when the embolism is treated.
+        self.assertEqual(
+            [a for a in ward.monitors[0].alarm_history
+             if a["alarm"] == "pulmonary_embolism"],
+            [{"alarm": "pulmonary_embolism", "raised_t": 5.0,
+              "cleared_t": 60.0}],
+        )
+        # Seeded, so a second run reproduces every tick.
+        ward2 = build_ward(cfg, seed=42)
+        snaps2 = [ward2.tick() for _ in range(200)]
+        self.assertEqual(snaps, snaps2)
 
 
 class TestNoDuplicateDefinitions(unittest.TestCase):

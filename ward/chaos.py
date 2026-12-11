@@ -4,12 +4,12 @@ blockers, oxygen outages, power outages, network outages, medication
 stockouts, infusion pump failures, lab-result delays, ventilator failures,
 dialysis failures, cardiac arrests, sepsis deterioration, anaphylaxis,
 hemorrhage, cold exposure, heat exposure, smoke inhalation,
-opioid overdose."""
+opioid overdose, pulmonary embolism."""
 
 from .staffing import ROLES
 from .vitals import NORMAL, PLAUSIBLE
 
-VALID_TYPES = ("dropout", "alarm_storm", "stale", "partition", "discharge", "stockout", "sensor_drift", "staff_shortage", "bed_blocker", "oxygen_outage", "power_outage", "network_outage", "medication_stockout", "pump_failure", "lab_delay", "ventilator_failure", "dialysis_failure", "cardiac_arrest", "sepsis", "anaphylaxis", "hemorrhage", "cold_exposure", "heat_exposure", "smoke_inhalation", "opioid_overdose")
+VALID_TYPES = ("dropout", "alarm_storm", "stale", "partition", "discharge", "stockout", "sensor_drift", "staff_shortage", "bed_blocker", "oxygen_outage", "power_outage", "network_outage", "medication_stockout", "pump_failure", "lab_delay", "ventilator_failure", "dialysis_failure", "cardiac_arrest", "sepsis", "anaphylaxis", "hemorrhage", "cold_exposure", "heat_exposure", "smoke_inhalation", "opioid_overdose", "pulmonary_embolism")
 
 # Default readings a monitor buffers locally while the network is
 # down, per bed, before the oldest drops off — ten minutes at
@@ -480,6 +480,55 @@ def validate_opioid_overdose(opioid_overdose):
         raise ValueError(
             "opioid_overdose: recovery_rate must be a positive "
             "finite number, got %r" % (recovery_rate,)
+        )
+    return {
+        "drift": drift,
+        "recovery_rate": float(recovery_rate),
+    }
+
+
+def validate_pulmonary_embolism(pulmonary_embolism):
+    """A pulmonary-embolism config: ``{"drift": ..., "recovery_rate": ...}``.
+
+    ``drift`` is required: a map of vital to drift rate per
+    second (see :func:`validate_drift`) — how fast the
+    patient's true vitals move once a clot lodges in the
+    pulmonary arteries (a deep-vein thrombosis embolising
+    after surgery or immobility): the saturation falls as
+    ventilated lung goes unperfused, the respiratory rate
+    and heart rate climb to compensate, and the systolic
+    pressure falls as the right heart strains against the
+    obstruction. ``recovery_rate`` is how fast each
+    vital's drift shrinks back toward zero per second
+    once the embolism is treated — anticoagulation
+    started, the patient stabilising on treatment —
+    (default the largest absolute drift rate) — a
+    positive finite number. A config with no drift does
+    nothing at all, so it is rejected. Which patient is
+    affected is not part of the config: any patient can
+    throw a clot, so the event targets beds directly,
+    with no device flag to gate on — unlike a ventilator
+    or dialysis failure, there is no machine to be on.
+    """
+    if not isinstance(pulmonary_embolism, dict):
+        raise ValueError(
+            "pulmonary_embolism needs a pulmonary_embolism "
+            "config, got %r" % (pulmonary_embolism,)
+        )
+    drift = validate_drift(pulmonary_embolism.get("drift"))
+    recovery_rate = pulmonary_embolism.get(
+        "recovery_rate", max(abs(r) for r in drift.values())
+    )
+    if (
+        not isinstance(recovery_rate, (int, float))
+        or isinstance(recovery_rate, bool)
+        or recovery_rate != recovery_rate
+        or recovery_rate in (float("inf"), float("-inf"))
+        or recovery_rate <= 0
+    ):
+        raise ValueError(
+            "pulmonary_embolism: recovery_rate must be a "
+            "positive finite number, got %r" % (recovery_rate,)
         )
     return {
         "drift": drift,
@@ -1114,9 +1163,25 @@ class ChaosEvent:
     not a patient flag. Once the overdose is reversed the
     drift shrinks back toward zero at ``recovery_rate``
     per second, the patient stabilising on treatment.
+    ``pulmonary_embolism`` needs ``pulmonary_embolism``
+    (see :func:`validate_pulmonary_embolism`): a clot
+    lodges in the pulmonary arteries for the window — so
+    the patient desaturates and compensates: their true
+    vitals move by the configured ``drift`` rates per
+    second while the embolism lasts, so the alarms, the
+    NEWS2 score, trend alerts, and escalations all
+    respond exactly as they would to a patient genuinely
+    embolising, and a ``pulmonary_embolism`` alarm raises
+    while the embolism is present. Any patient can throw
+    a clot — there is no device to be on, so no bed is
+    exempt — and which patient is affected is the
+    event's target beds, not a patient flag. Once the
+    embolism is treated the drift shrinks back toward
+    zero at ``recovery_rate`` per second, the patient
+    stabilising on treatment.
     """
 
-    def __init__(self, type, at, duration=None, bed=None, beds=None, med=None, drift=None, shortage=None, reason=None, oxygen=None, power=None, network=None, medication=None, pump=None, lab=None, ventilator=None, dialysis=None, cardiac_arrest=None, sepsis=None, anaphylaxis=None, hemorrhage=None, cold_exposure=None, heat_exposure=None, smoke_inhalation=None, opioid_overdose=None):
+    def __init__(self, type, at, duration=None, bed=None, beds=None, med=None, drift=None, shortage=None, reason=None, oxygen=None, power=None, network=None, medication=None, pump=None, lab=None, ventilator=None, dialysis=None, cardiac_arrest=None, sepsis=None, anaphylaxis=None, hemorrhage=None, cold_exposure=None, heat_exposure=None, smoke_inhalation=None, opioid_overdose=None, pulmonary_embolism=None):
         if type not in VALID_TYPES:
             raise ValueError("unknown chaos type: %r" % type)
         if type == "stockout":
@@ -1149,6 +1214,10 @@ class ChaosEvent:
             smoke_inhalation = validate_smoke_inhalation(smoke_inhalation)
         if type == "opioid_overdose":
             opioid_overdose = validate_opioid_overdose(opioid_overdose)
+        if type == "pulmonary_embolism":
+            pulmonary_embolism = validate_pulmonary_embolism(
+                pulmonary_embolism
+            )
         if type == "sensor_drift":
             drift = validate_drift(drift)
         if type == "staff_shortage":
@@ -1194,6 +1263,7 @@ class ChaosEvent:
         self.heat_exposure = heat_exposure
         self.smoke_inhalation = smoke_inhalation
         self.opioid_overdose = opioid_overdose
+        self.pulmonary_embolism = pulmonary_embolism
 
     @property
     def end(self):
@@ -2117,6 +2187,24 @@ class ChaosEngine:
                     m = ward.monitors[b]
                     m.opioid_overdose_until = ev.end
                     m.opioid_overdose_cfg = ev.opioid_overdose
+            elif ev.type == "pulmonary_embolism":
+                # A clot lodges in the pulmonary arteries
+                # of the patient on the bed for the window.
+                # The monitor holds the embolism end and
+                # the config; the drift itself grows and
+                # recovers in the monitor tick (see
+                # Monitor._step_pulmonary_embolism), with
+                # no device to gate on — any patient can
+                # throw a clot, so every targeted bed
+                # drifts. An overlapping event only extends
+                # the window and refreshes the config, like
+                # the opioid overdose above.
+                for b in ev.targets(ward):
+                    m = ward.monitors[b]
+                    m.pulmonary_embolism_until = ev.end
+                    m.pulmonary_embolism_cfg = (
+                        ev.pulmonary_embolism
+                    )
             elif ev.type == "dropout":
                 for b in ev.targets(ward):
                     ward.monitors[b].offline_until = ev.end

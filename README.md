@@ -31,7 +31,10 @@ pressure falls, smoke inhalation that desaturates a
 patient until their saturation falls and their breathing
 and heart rate climb, an opioid overdose that depresses
 a patient's breathing until their respiratory rate,
-saturation, heart rate, and blood pressure all fall, and
+saturation, heart rate, and blood pressure all fall, a
+pulmonary embolism that obstructs a patient's pulmonary
+arteries until their saturation and blood pressure fall
+while their breathing and heart rate climb, and
 lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
 CLI runs a scenario file.
@@ -534,6 +537,23 @@ python3 -m ward.cli scenarios/opioid-overdose.json --seed 42
 # own endpoint; a dead endpoint is logged, never fatal)
 python3 -m ward.cli scenarios/opioid-overdose-hooks.json --seed 42
 
+# Pulmonary embolism: bed 0's patient embolises from 5 s
+# to 60 s — a pulmonary_embolism alarm raises at 5 s and
+# clears at 60 s, the heart rate climbs 0.5 bpm a tick to
+# 27.5 by 59 s — reading 102.86 — the respiratory rate
+# climbs 0.2 a tick to 11.0 — reading 24.34, tachypnea
+# around the peak — the saturation falls 0.15 a tick to
+# -8.25 — reading 87.92, NEWS2 saturation component 3,
+# low_spo2 raised at 47 s, clearing at 64 s — and the
+# systolic falls 0.4 a tick to -22.0 — reading 88.3,
+# hypotension around the peak, score 10 (high, red) —
+# then all four recover 0.25 a tick once the embolism is
+# treated, the saturation drift gone at 92 s, the
+# respiratory-rate drift at 103 s, the systolic at 147 s,
+# and the heart rate back to zero at 169 s, while bed 1,
+# not targeted, is untouched
+python3 -m ward.cli scenarios/pulmonary-embolism.json --seed 42
+
 # Stale-reading hooks: bed 0's monitor freezes on its last
 # reading from 5 s to 35 s — every tick in the window repeats
 # the t=4 s reading, flagged stale, while bed 1 keeps ticking
@@ -816,6 +836,14 @@ python3 -m ward.cli scenarios/example.json --seed 42
   overdose event history and the opioid-overdose hook
   totals, as JSON
   (503 while partitioned)
+- `GET /pulmonary-embolism` — per-bed
+  pulmonary-embolism state: whether the patient is
+  embolising, when the embolism is treated, and how far
+  each vital has drifted from the embolism, plus ward
+  totals — how many beds have a patient embolising, how
+  many beds are drifting, and the largest drift per
+  vital — as JSON
+  (503 while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -1010,6 +1038,8 @@ and the cold-exposure summary from `/cold-exposure`,
 and the heat-exposure summary from `/heat-exposure`,
 and the smoke-inhalation summary from `/smoke-inhalation`,
 and the opioid-overdose summary from `/opioid-overdose`,
+and the pulmonary-embolism summary from
+`/pulmonary-embolism`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -1361,6 +1391,26 @@ Chaos types:
   drift recovers at `recovery_rate` per second, the
   patient stabilising on treatment. See Opioid overdose
   below.
+
+- `pulmonary_embolism` — a clot lodges in a patient's
+  pulmonary arteries for `duration` seconds; needs
+  `"pulmonary_embolism"`, a map with `"drift"` (a map of
+  vital to drift rate per second, required — for example
+  `{"heart_rate": 0.5, "resp_rate": 0.2, "spo2": -0.15,
+  "systolic": -0.4}`), and `"recovery_rate"` (how fast
+  each vital's drift shrinks back per second once the
+  embolism is treated, default the largest absolute
+  drift rate). While the embolism lasts the patient
+  drifts: their true vitals move by the configured
+  rates per second, the alarms, the NEWS2 score, trend
+  alerts, and escalations all respond, and a
+  `pulmonary_embolism` alarm raises until the embolism
+  is treated. Any patient can throw a clot — there is
+  no device to be on, so no bed is exempt — and which
+  patient is affected is the event's target beds. Once
+  the embolism is treated the drift recovers at
+  `recovery_rate` per second, the patient stabilising
+  on treatment. See Pulmonary embolism below.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -3700,6 +3750,84 @@ starts at 5 s and is reversed at 60 s — POSTed to the
 configured webhook, with 2 hook deliveries invoked
 and 0 failed against a stub server.
 
+## Pulmonary embolism
+
+A `pulmonary_embolism` chaos event sends a clot into a
+patient's pulmonary arteries for a window — a deep-vein
+thrombosis embolising after surgery or immobility — so
+the patient obstructs off a stable baseline:
+
+```json
+{"type": "pulmonary_embolism", "at": 5, "duration": 55,
+ "pulmonary_embolism": {"drift": {"heart_rate": 0.5,
+                                  "resp_rate": 0.2,
+                                  "spo2": -0.15,
+                                  "systolic": -0.4},
+                        "recovery_rate": 0.25}}
+```
+
+Any patient can throw a clot: there is no device to be
+on, so no patient flag gates the event — which patient
+is affected is the event's target beds, and a bed the
+event does not target is untouched. While the embolism
+lasts, the patient's true vitals move by the configured
+`drift` rates per second — the saturation falls as
+ventilated lung goes unperfused, the respiratory rate
+and heart rate climb to compensate, and the systolic
+pressure falls as the right heart strains against the
+obstruction — so the low-saturation, tachypnea, and
+hypotension alarms, the NEWS2 score, trend alerts, and
+escalations all respond exactly as they would to a
+patient genuinely embolising, and a
+`pulmonary_embolism` alarm raises the tick the embolism
+starts and clears the tick it is treated. It is a real
+change, not a sensor error: the drift is added to the
+patient's walked vitals, like the opioid-overdose
+drift, and the reported reading is still clamped inside
+the plausible envelope. Once the embolism is treated
+the drift shrinks back toward zero at `recovery_rate`
+per second, the patient stabilising on treatment. The
+drift is cleared on a new admission, like the oxygen
+deficit — and an embolism still running starts drifting
+the new patient again from zero. Every reading carries
+its drift (`"pulmonary_embolism_drift"`), every
+snapshot carries a `"pulmonary_embolism"` object with
+the per-bed pulmonary-embolism state — whether the
+patient is embolising, when the embolism is treated,
+and how far each vital has drifted — and ward totals
+(how many beds have a patient embolising, how many beds
+are drifting, and the largest drift per vital), served
+on its own by `GET /pulmonary-embolism` and carried in
+every WebSocket frame, and the run summary
+(`--summary`) reports the same totals from the last
+tick. One honest limitation, shared with opioid
+overdose: the drift has no cap of its own — a very long
+embolism keeps obstructing the patient until it ends,
+and only the plausible-envelope clamp on the reported
+reading bounds it, so a scenario with a long window
+should use a modest rate. There are no
+pulmonary-embolism webhook hooks yet, unlike opioid
+overdose. See `scenarios/pulmonary-embolism.json` for a
+runnable example: over a seeded 200-tick run bed 0
+embolises from 5 s to 60 s, the `pulmonary_embolism`
+alarm raises at 5 s and clears at 60 s, the patient's
+heart rate climbs 0.5 bpm a tick to 27.5 at 59 s —
+reading 102.86 with the NEWS2 heart-rate component at
+1 — the respiratory rate climbs 0.2 a tick to 11.0 —
+reading 24.34 with the NEWS2 respiratory-rate component
+at 3 and tachypnea around the peak — the saturation
+falls 0.15 a tick to -8.25 — reading 87.92 with the
+NEWS2 saturation component at 3 and the low_spo2 alarm
+raised at 47 s, clearing at 64 s — and the systolic
+falls 0.4 a tick to -22.0 — reading 88.3 with the NEWS2
+systolic component at 3 and hypotension around the
+peak, score 10 (high, red) — then all four recover
+0.25 a tick once the embolism is treated, the
+saturation drift gone at 92 s, the respiratory-rate
+drift at 103 s, the systolic drift at 147 s, and the
+heart rate back to zero at 169 s, while bed 1, not
+targeted, never drifts.
+
 ## Sepsis hooks
 
 A patient going septic is the moment a ward most needs the
@@ -5309,7 +5437,7 @@ endpoints returned 503 while it lasted, the ticks did not stop.
 make test
 ```
 
-677 tests: vitals stay inside plausible ranges, dropout actually stops a
+798 tests: vitals stay inside plausible ranges, dropout actually stops a
 monitor's stream, an alarm storm produces alarms, stale readings freeze,
 a partition blocks the snapshot endpoint, the HTTP endpoints serve valid
 JSON, the stream serves JSON lines, scenario files validate, alarm
@@ -6789,3 +6917,18 @@ the hook totals.
   now fails if any module in the package defines the same
   top-level function or class name twice)
   — done in v0.111.1
+- Pulmonary embolism (a chaos event that lodges a clot
+  in a patient's pulmonary arteries for a window — the
+  heart rate and respiratory rate climb and the
+  saturation and systolic pressure fall by configured
+  rates per second, so the low-saturation, tachypnea,
+  and hypotension alarms, the NEWS2 score, trend alerts,
+  and escalations all respond, and a
+  `pulmonary_embolism` alarm raises until the embolism
+  is treated, with the drift recovering at a configured
+  rate once it is over; any patient can throw a clot,
+  so the event targets beds directly with no device
+  flag to gate on; in every snapshot, WebSocket frame,
+  a `GET /pulmonary-embolism` endpoint, and the run
+  summary; no webhook hooks yet)
+  — done in v0.112.0
