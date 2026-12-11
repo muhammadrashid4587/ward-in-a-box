@@ -6781,3 +6781,11 @@ the hook totals.
   in `GET /opioid-overdose`, every snapshot,
   WebSocket frame, and the run summary)
   — done in v0.111.0
+- Duplicate-definition cleanup (``ward/chaos.py`` defined
+  ``validate_opioid_overdose`` twice, byte-identical, the
+  second copy silently shadowing the first — so an edit to
+  only the first copy would have done nothing; the duplicate
+  is removed, behaviour is unchanged, and a regression test
+  now fails if any module in the package defines the same
+  top-level function or class name twice)
+  — done in v0.111.1

@@ -1,5 +1,6 @@
 """Tests for ward-in-a-box."""
 
+import ast
 import base64
 import hashlib
 import http.client
@@ -52,7 +53,7 @@ from ward.alert_hooks import (
     validate_cardiac_arrest_hooks,
     validate_wait_time_hooks,
 )
-from ward.chaos import ChaosEvent
+from ward.chaos import ChaosEvent, validate_opioid_overdose
 from ward.cli import build_ward, load_scenario, main
 from ward.discharge import DischargePlanner
 from ward.labs import LabSchedule, validate_lab
@@ -29067,6 +29068,60 @@ class TestOpioidOverdoseHooks(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+class TestNoDuplicateDefinitions(unittest.TestCase):
+    """Regression guard for the duplicated
+    ``validate_opioid_overdose`` in ward/chaos.py (v0.111.1):
+    two byte-identical top-level definitions, the second
+    silently shadowing the first. A later edit to only the
+    first copy would have had no effect at all. No module in
+    the package may define the same top-level function or
+    class name twice."""
+
+    def test_no_duplicate_top_level_definitions(self):
+        ward_dir = os.path.join(
+            os.path.dirname(__file__), "..", "ward"
+        )
+        duplicates = {}
+        for name in sorted(os.listdir(ward_dir)):
+            if not name.endswith(".py"):
+                continue
+            with open(os.path.join(ward_dir, name)) as fh:
+                tree = ast.parse(fh.read(), filename=name)
+            seen = {}
+            for node in tree.body:
+                if isinstance(
+                    node,
+                    (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef),
+                ):
+                    seen[node.name] = seen.get(node.name, 0) + 1
+            dup = sorted(n for n, c in seen.items() if c > 1)
+            if dup:
+                duplicates[name] = dup
+        self.assertEqual(duplicates, {})
+
+    def test_validate_opioid_overdose_unchanged(self):
+        # The surviving single definition keeps the exact
+        # behaviour both copies had: drift normalized, the
+        # recovery rate defaulting to the largest absolute
+        # drift rate, and bad configs rejected.
+        cfg = validate_opioid_overdose(
+            {"drift": {"resp_rate": -0.15, "spo2": -0.15}}
+        )
+        self.assertEqual(
+            cfg,
+            {
+                "drift": {"resp_rate": -0.15, "spo2": -0.15},
+                "recovery_rate": 0.15,
+            },
+        )
+        with self.assertRaises(ValueError):
+            validate_opioid_overdose(None)
+        with self.assertRaises(ValueError):
+            validate_opioid_overdose(
+                {"drift": {"resp_rate": -0.15}, "recovery_rate": 0}
+            )
 
 
 if __name__ == "__main__":

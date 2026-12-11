@@ -487,55 +487,6 @@ def validate_opioid_overdose(opioid_overdose):
     }
 
 
-def validate_opioid_overdose(opioid_overdose):
-    """An opioid-overdose config: ``{"drift": ..., "recovery_rate": ...}``.
-
-    ``drift`` is required: a map of vital to drift rate per
-    second (see :func:`validate_drift`) — how fast the
-    patient's true vitals move once an opioid overdose
-    takes hold (a dose too large for the patient, a
-    patient-controlled pump pressed too often): the
-    respiratory rate falls as breathing is depressed, the
-    saturation falls with it, and the heart rate and
-    systolic pressure fall as the patient sinks.
-    ``recovery_rate`` is how fast each vital's drift
-    shrinks back toward zero per second once the overdose
-    is reversed — naloxone given, the patient stabilising
-    on treatment — (default the largest absolute drift
-    rate) — a positive finite number. A config with no
-    drift does nothing at all, so it is rejected. Which
-    patient is affected is not part of the config: any
-    patient given opioids can overdose, so the event
-    targets beds directly, with no device flag to gate
-    on — unlike a ventilator or dialysis failure, there
-    is no machine to be on.
-    """
-    if not isinstance(opioid_overdose, dict):
-        raise ValueError(
-            "opioid_overdose needs an opioid_overdose config, got %r"
-            % (opioid_overdose,)
-        )
-    drift = validate_drift(opioid_overdose.get("drift"))
-    recovery_rate = opioid_overdose.get(
-        "recovery_rate", max(abs(r) for r in drift.values())
-    )
-    if (
-        not isinstance(recovery_rate, (int, float))
-        or isinstance(recovery_rate, bool)
-        or recovery_rate != recovery_rate
-        or recovery_rate in (float("inf"), float("-inf"))
-        or recovery_rate <= 0
-    ):
-        raise ValueError(
-            "opioid_overdose: recovery_rate must be a positive "
-            "finite number, got %r" % (recovery_rate,)
-        )
-    return {
-        "drift": drift,
-        "recovery_rate": float(recovery_rate),
-    }
-
-
 def validate_lab_delay(lab):
     """A lab-delay config: ``{"name": ..., "delay_s": ...}``.
 
