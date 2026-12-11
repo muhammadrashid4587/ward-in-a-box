@@ -3,12 +3,12 @@ discharges, pharmacy stockouts, slow sensor drift, staff shortages, bed
 blockers, oxygen outages, power outages, network outages, medication
 stockouts, infusion pump failures, lab-result delays, ventilator failures,
 dialysis failures, cardiac arrests, sepsis deterioration, anaphylaxis,
-hemorrhage, cold exposure, heat exposure."""
+hemorrhage, cold exposure, heat exposure, smoke inhalation."""
 
 from .staffing import ROLES
 from .vitals import NORMAL, PLAUSIBLE
 
-VALID_TYPES = ("dropout", "alarm_storm", "stale", "partition", "discharge", "stockout", "sensor_drift", "staff_shortage", "bed_blocker", "oxygen_outage", "power_outage", "network_outage", "medication_stockout", "pump_failure", "lab_delay", "ventilator_failure", "dialysis_failure", "cardiac_arrest", "sepsis", "anaphylaxis", "hemorrhage", "cold_exposure", "heat_exposure")
+VALID_TYPES = ("dropout", "alarm_storm", "stale", "partition", "discharge", "stockout", "sensor_drift", "staff_shortage", "bed_blocker", "oxygen_outage", "power_outage", "network_outage", "medication_stockout", "pump_failure", "lab_delay", "ventilator_failure", "dialysis_failure", "cardiac_arrest", "sepsis", "anaphylaxis", "hemorrhage", "cold_exposure", "heat_exposure", "smoke_inhalation")
 
 # Default readings a monitor buffers locally while the network is
 # down, per bed, before the oldest drops off — ten minutes at
@@ -382,6 +382,53 @@ def validate_heat_exposure(heat_exposure):
     ):
         raise ValueError(
             "heat_exposure: recovery_rate must be a positive "
+            "finite number, got %r" % (recovery_rate,)
+        )
+    return {
+        "drift": drift,
+        "recovery_rate": float(recovery_rate),
+    }
+
+
+def validate_smoke_inhalation(smoke_inhalation):
+    """A smoke-inhalation config: ``{"drift": ..., "recovery_rate": ...}``.
+
+    ``drift`` is required: a map of vital to drift rate per
+    second (see :func:`validate_drift`) — how fast the
+    patient's true vitals move once the patient is caught
+    in smoke (a fire on the ward, smoke drifting from a
+    neighbouring bay): the saturation falls as the airways
+    are injured, and the respiratory rate and heart rate
+    climb as the patient works harder to breathe.
+    ``recovery_rate`` is how fast each vital's drift
+    shrinks back toward zero per second once the patient
+    is moved to clean air — the patient stabilising on
+    treatment — (default the largest absolute drift rate)
+    — a positive finite number. A config with no drift
+    does nothing at all, so it is rejected. Which patient
+    is affected is not part of the config: any patient can
+    breathe smoke, so the event targets beds directly,
+    with no device flag to gate on — unlike a ventilator
+    or dialysis failure, there is no machine to be on.
+    """
+    if not isinstance(smoke_inhalation, dict):
+        raise ValueError(
+            "smoke_inhalation needs a smoke_inhalation config, got %r"
+            % (smoke_inhalation,)
+        )
+    drift = validate_drift(smoke_inhalation.get("drift"))
+    recovery_rate = smoke_inhalation.get(
+        "recovery_rate", max(abs(r) for r in drift.values())
+    )
+    if (
+        not isinstance(recovery_rate, (int, float))
+        or isinstance(recovery_rate, bool)
+        or recovery_rate != recovery_rate
+        or recovery_rate in (float("inf"), float("-inf"))
+        or recovery_rate <= 0
+    ):
+        raise ValueError(
+            "smoke_inhalation: recovery_rate must be a positive "
             "finite number, got %r" % (recovery_rate,)
         )
     return {
@@ -986,9 +1033,25 @@ class ChaosEvent:
     cooled the drift shrinks back toward zero at
     ``recovery_rate`` per second, the patient stabilising
     on treatment.
+    ``smoke_inhalation`` needs ``smoke_inhalation`` (see
+    :func:`validate_smoke_inhalation`): a patient breathes
+    smoke for the window — so the patient desaturates:
+    their true vitals move by the configured ``drift``
+    rates per second while the smoke lasts, so the alarms,
+    the NEWS2 score, trend alerts, and escalations all
+    respond exactly as they would to a patient genuinely
+    suffering smoke inhalation, and a
+    ``smoke_inhalation`` alarm raises while the smoke is
+    present. Any patient can breathe smoke — there is no
+    device to be on, so no bed is exempt — and which
+    patient is affected is the event's target beds, not a
+    patient flag. Once the patient is moved to clean air
+    the drift shrinks back toward zero at
+    ``recovery_rate`` per second, the patient stabilising
+    on treatment.
     """
 
-    def __init__(self, type, at, duration=None, bed=None, beds=None, med=None, drift=None, shortage=None, reason=None, oxygen=None, power=None, network=None, medication=None, pump=None, lab=None, ventilator=None, dialysis=None, cardiac_arrest=None, sepsis=None, anaphylaxis=None, hemorrhage=None, cold_exposure=None, heat_exposure=None):
+    def __init__(self, type, at, duration=None, bed=None, beds=None, med=None, drift=None, shortage=None, reason=None, oxygen=None, power=None, network=None, medication=None, pump=None, lab=None, ventilator=None, dialysis=None, cardiac_arrest=None, sepsis=None, anaphylaxis=None, hemorrhage=None, cold_exposure=None, heat_exposure=None, smoke_inhalation=None):
         if type not in VALID_TYPES:
             raise ValueError("unknown chaos type: %r" % type)
         if type == "stockout":
@@ -1017,6 +1080,8 @@ class ChaosEvent:
             cold_exposure = validate_cold_exposure(cold_exposure)
         if type == "heat_exposure":
             heat_exposure = validate_heat_exposure(heat_exposure)
+        if type == "smoke_inhalation":
+            smoke_inhalation = validate_smoke_inhalation(smoke_inhalation)
         if type == "sensor_drift":
             drift = validate_drift(drift)
         if type == "staff_shortage":
@@ -1060,6 +1125,7 @@ class ChaosEvent:
         self.hemorrhage = hemorrhage
         self.cold_exposure = cold_exposure
         self.heat_exposure = heat_exposure
+        self.smoke_inhalation = smoke_inhalation
 
     @property
     def end(self):
@@ -1895,6 +1961,21 @@ class ChaosEngine:
                     m = ward.monitors[b]
                     m.heat_exposure_until = ev.end
                     m.heat_exposure_cfg = ev.heat_exposure
+            elif ev.type == "smoke_inhalation":
+                # The patient on the bed breathes smoke for
+                # the window. The monitor holds the smoke
+                # end and the config; the drift itself grows
+                # and recovers in the monitor tick (see
+                # Monitor._step_smoke_inhalation), with no
+                # device to gate on — any patient can breathe
+                # smoke, so every targeted bed drifts. An
+                # overlapping event only extends the window
+                # and refreshes the config, like the heat
+                # exposure above.
+                for b in ev.targets(ward):
+                    m = ward.monitors[b]
+                    m.smoke_inhalation_until = ev.end
+                    m.smoke_inhalation_cfg = ev.smoke_inhalation
             elif ev.type == "dropout":
                 for b in ev.targets(ward):
                     ward.monitors[b].offline_until = ev.end

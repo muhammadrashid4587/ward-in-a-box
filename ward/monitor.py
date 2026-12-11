@@ -423,6 +423,28 @@ class Monitor:
         self.heat_exposure_until = None
         self.heat_exposure_cfg = None
         self.heat_exposure_drift = {}
+        # Smoke inhalation: the patient breathes smoke until
+        # ``smoke_inhalation_until`` (elapsed seconds), with
+        # ``smoke_inhalation_cfg`` carrying the drift rates
+        # and the recovery rate. While the smoke lasts the
+        # patient's true vitals drift by the configured
+        # rates — a real desaturation as the airways are
+        # injured, not a sensor error — held in
+        # ``smoke_inhalation_drift`` per vital, in that
+        # vital's own units. Once the patient is moved to
+        # clean air the drift shrinks back toward zero at
+        # the recovery rate, the patient stabilising on
+        # treatment. Only vitals with a non-zero drift are
+        # listed. The drift is a property of the patient,
+        # not the sensor: it feeds the alarms and the NEWS2
+        # score exactly like the heat-exposure drift does,
+        # and it is cleared on a new admission, like the
+        # deficit. There is no device to gate on — any
+        # patient can breathe smoke — so the smoke drifts
+        # whoever the event targets.
+        self.smoke_inhalation_until = None
+        self.smoke_inhalation_cfg = None
+        self.smoke_inhalation_drift = {}
         self.seq = 0
         # False until the ward admits this bed (scenario timeline); an
         # unadmitted bed emits no readings at all.
@@ -1079,6 +1101,32 @@ class Monitor:
             "drifting": bool(self.heat_exposure_drift),
         }
 
+    def smoke_inhalation_detail(self, now):
+        """Per-bed smoke-inhalation state as plain JSON data.
+
+        ``smoke_inhalation_active`` is True while a patient
+        is breathing smoke, with when the patient reaches
+        clean air; ``drift`` is how far each vital has
+        moved from the patient's walked vitals from the
+        smoke, and ``drifting`` is True while any vital is
+        off — including after the smoke clears, while the
+        patient is still stabilising.
+        """
+        active = (
+            self.smoke_inhalation_until is not None
+            and now < self.smoke_inhalation_until
+        )
+        return {
+            "bed": self.bed_id,
+            "admitted": self.admitted,
+            "smoke_inhalation_active": active,
+            "smoke_inhalation_until": (
+                self.smoke_inhalation_until if active else None
+            ),
+            "drift": dict(self.smoke_inhalation_drift),
+            "drifting": bool(self.smoke_inhalation_drift),
+        }
+
     def stale_detail(self, now):
         """Per-bed stale-reading state as plain JSON data.
 
@@ -1373,6 +1421,7 @@ class Monitor:
         self.hemorrhage_drift = {}
         self.cold_exposure_drift = {}
         self.heat_exposure_drift = {}
+        self.smoke_inhalation_drift = {}
         self.power_went_dark = False
         self.power_dark_ticks = 0
         # A new admission starts with an empty network backlog:
@@ -1929,6 +1978,51 @@ class Monitor:
                         drift + step, 3
                     )
 
+    def _step_smoke_inhalation(self, now, dt=1.0):
+        """Grow or recover the smoke-inhalation drift for
+        this tick.
+
+        Any patient can breathe smoke, so there is no
+        device to gate on: while the smoke lasts, each
+        configured vital drifts by its rate per second — a
+        real desaturation, not a sensor error, so the
+        alarms and the NEWS2 score see it exactly like a
+        patient genuinely suffering smoke inhalation
+        would. Once the patient is moved to clean air the
+        drift shrinks by the event's ``recovery_rate`` per
+        second until the patient is back to their walked
+        vitals. The drift is pure arithmetic on dt — no
+        RNG — so a seeded run reproduces it exactly.
+        """
+        if self.smoke_inhalation_cfg is None:
+            return
+        cfg = self.smoke_inhalation_cfg
+        active = (
+            self.smoke_inhalation_until is not None
+            and now < self.smoke_inhalation_until
+        )
+        if active:
+            for vital, rate in cfg["drift"].items():
+                self.smoke_inhalation_drift[vital] = round(
+                    self.smoke_inhalation_drift.get(vital, 0.0)
+                    + rate * dt,
+                    3,
+                )
+        elif self.smoke_inhalation_drift:
+            step = cfg["recovery_rate"] * dt
+            for vital in list(self.smoke_inhalation_drift):
+                drift = self.smoke_inhalation_drift[vital]
+                if abs(drift) <= step:
+                    self.smoke_inhalation_drift.pop(vital, None)
+                elif drift > 0:
+                    self.smoke_inhalation_drift[vital] = round(
+                        drift - step, 3
+                    )
+                else:
+                    self.smoke_inhalation_drift[vital] = round(
+                        drift + step, 3
+                    )
+
     def reported_signs(self):
         """The vitals as the sensor reports them: true vitals
         plus the accumulated drift bias, clamped inside the
@@ -1960,7 +2054,9 @@ class Monitor:
         way. A patient left cold reports the walked vitals
         plus the cold-exposure drift the same way. A patient
         left in the heat reports the walked vitals plus the
-        heat-exposure drift the same way."""
+        heat-exposure drift the same way. A patient
+        breathing smoke reports the walked vitals plus the
+        smoke-inhalation drift the same way."""
         out = {}
         for key, value in self.signs.items():
             lo, hi = PLAUSIBLE[key]
@@ -1975,6 +2071,7 @@ class Monitor:
             v += self.hemorrhage_drift.get(key, 0.0)
             v += self.cold_exposure_drift.get(key, 0.0)
             v += self.heat_exposure_drift.get(key, 0.0)
+            v += self.smoke_inhalation_drift.get(key, 0.0)
             if key == "spo2" and self.oxygen_deficit > 0:
                 floor = (
                     self.oxygen_outage_cfg["floor"]
@@ -2191,6 +2288,14 @@ class Monitor:
         # in the heat.
         self._step_heat_exposure(now, dt)
 
+        # Smoke inhalation drifts a patient breathing smoke
+        # before the reading is built, so this tick's
+        # reading, alarms, and NEWS2 score already carry
+        # the drift — and a patient moved to clean air
+        # climbs back just as fast. Any patient can breathe
+        # smoke.
+        self._step_smoke_inhalation(now, dt)
+
         # Consciousness moves before the reading is built, so this
         # tick's reading, score, and snapshot already carry the new
         # level — a change is visible in the same tick it happens.
@@ -2242,6 +2347,9 @@ class Monitor:
             ),
             "heat_exposure_drift": dict(
                 self.heat_exposure_drift
+            ),
+            "smoke_inhalation_drift": dict(
+                self.smoke_inhalation_drift
             ),
             "labs_pending": self.labs.pending,
             **reported,
@@ -2348,6 +2456,18 @@ class Monitor:
             # separate fever alarm on its own).
             reading["alarms"] = reading["alarms"] + [
                 "heat_exposure"
+            ]
+        if (
+            self.smoke_inhalation_until is not None
+            and now < self.smoke_inhalation_until
+        ):
+            # Smoke inhalation raises an alarm until the
+            # patient reaches clean air — the smoke itself,
+            # not the drift it causes (the falling
+            # saturation trips the separate low_spo2 alarm
+            # on its own).
+            reading["alarms"] = reading["alarms"] + [
+                "smoke_inhalation"
             ]
         # NEWS2 early-warning score for this tick's vitals. The
         # score is a parallel track to the alarm list: it never

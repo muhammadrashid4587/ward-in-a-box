@@ -167,6 +167,7 @@ def summarize(path):
     last_hemorrhage = None
     last_cold_exposure = None
     last_heat_exposure = None
+    last_smoke_inhalation = None
     last_partition = None
     last_dropout = None
     last_stale = None
@@ -262,6 +263,8 @@ def summarize(path):
                 last_cold_exposure = obj["cold_exposure"]
             if isinstance(obj.get("heat_exposure"), dict):
                 last_heat_exposure = obj["heat_exposure"]
+            if isinstance(obj.get("smoke_inhalation"), dict):
+                last_smoke_inhalation = obj["smoke_inhalation"]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
             if isinstance(obj.get("dropout"), dict):
@@ -1510,6 +1513,30 @@ def summarize(path):
                 ),
             }
             if last_heat_exposure is not None
+            else None
+        ),
+        # Smoke-inhalation totals from the last tick: how
+        # many beds have a patient breathing smoke, how
+        # many are drifting, the largest drift per vital,
+        # and each drifting bed's drift — so a run's smoke
+        # inhalations and their clinical cost are visible
+        # without replaying every tick.
+        "smoke_inhalation": (
+            {
+                "beds_affected": (
+                    last_smoke_inhalation["beds_affected"]
+                ),
+                "beds_drifting": (
+                    last_smoke_inhalation["beds_drifting"]
+                ),
+                "max_drift": last_smoke_inhalation["max_drift"],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_smoke_inhalation["beds"]
+                    if b["drifting"]
+                },
+            }
+            if last_smoke_inhalation is not None
             else None
         ),
     }

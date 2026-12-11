@@ -27,7 +27,9 @@ compensate, cold exposure that cools a patient until their
 temperature, heart rate, and breathing all fall, heat
 exposure that overheats a patient until their temperature,
 heart rate, and breathing all climb while their blood
-pressure falls, and
+pressure falls, smoke inhalation that desaturates a
+patient until their saturation falls and their breathing
+and heart rate climb, and
 lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
 CLI runs a scenario file.
@@ -484,6 +486,23 @@ python3 -m ward.cli scenarios/heat-exposure.json --seed 42
 # your own endpoint; a dead endpoint is logged, never fatal)
 python3 -m ward.cli scenarios/heat-exposure-hooks.json --seed 42
 
+# Smoke inhalation: bed 0's patient breathes smoke from
+# 5 s to 60 s — a smoke_inhalation alarm raises at 5 s and
+# clears at 60 s, the patient's saturation falls 0.15 a
+# tick to -8.25 by 59 s — reading 87.92, with the NEWS2
+# saturation component at 3 and the low_spo2 alarm raised
+# at 47 s, clearing at 64 s — the respiratory rate climbs
+# 0.2 a tick to 11.0 — reading 24.34 with the NEWS2
+# respiratory-rate component at 3 — and the heart rate
+# climbs 0.5 bpm a tick to 27.5 — reading 102.86 with the
+# NEWS2 heart-rate component at 1, score 7 (high) — then
+# all three recover 0.25 a tick once the patient reaches
+# clean air, the saturation drift gone at 92 s, the
+# respiratory-rate drift at 103 s, and the heart rate
+# back to zero at 169 s, while bed 1, not targeted, is
+# untouched
+python3 -m ward.cli scenarios/smoke-inhalation.json --seed 42
+
 # Stale-reading hooks: bed 0's monitor freezes on its last
 # reading from 5 s to 35 s — every tick in the window repeats
 # the t=4 s reading, flagged stale, while bed 1 keeps ticking
@@ -748,6 +767,13 @@ python3 -m ward.cli scenarios/example.json --seed 42
   largest drift per vital — plus the exposure event
   history and the heat-exposure hook totals, as JSON
   (503 while partitioned)
+- `GET /smoke-inhalation` — per-bed smoke-inhalation
+  state: whether the patient is breathing smoke, when the
+  patient reaches clean air, and how far each vital has
+  drifted from the smoke, plus ward totals — how many
+  beds have a patient breathing smoke, how many beds are
+  drifting, and the largest drift per vital — as JSON
+  (503 while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -940,6 +966,7 @@ and the anaphylaxis summary from `/anaphylaxis`,
 and the hemorrhage summary from `/hemorrhage`,
 and the cold-exposure summary from `/cold-exposure`,
 and the heat-exposure summary from `/heat-exposure`,
+and the smoke-inhalation summary from `/smoke-inhalation`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -1249,6 +1276,25 @@ Chaos types:
   Heat exposure below; see Heat-exposure hooks below for the
   webhook hooks that fire when an exposure starts and when
   the patient is cooled.
+
+- `smoke_inhalation` — a patient breathes smoke for
+  `duration` seconds; needs `"smoke_inhalation"`, a map
+  with `"drift"` (a map of vital to drift rate per second,
+  required — for example `{"spo2": -0.15,
+  "resp_rate": 0.2, "heart_rate": 0.5}`), and
+  `"recovery_rate"` (how fast each vital's drift shrinks
+  back per second once the patient reaches clean air,
+  default the largest absolute drift rate). While the
+  smoke lasts the patient drifts: their true vitals move
+  by the configured rates per second, the alarms, the
+  NEWS2 score, trend alerts, and escalations all respond,
+  and a `smoke_inhalation` alarm raises until the patient
+  reaches clean air. Any patient can breathe smoke —
+  there is no device to be on, so no bed is exempt — and
+  which patient is affected is the event's target beds.
+  Once the patient reaches clean air the drift recovers
+  at `recovery_rate` per second, the patient stabilising
+  on treatment. See Smoke inhalation below.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -3319,6 +3365,76 @@ example: over a seeded 65-tick run bed 0's exposure
 starts at 5 s and the patient is cooled at 60 s —
 POSTed to the configured webhook, with 2 hook deliveries
 invoked and 0 failed against a stub server.
+
+## Smoke inhalation
+
+A `smoke_inhalation` chaos event leaves a patient
+breathing smoke for a window — a fire on the ward, smoke
+drifting from a neighbouring bay — so the patient
+desaturates off a stable baseline as the airways are
+injured:
+
+```json
+{"type": "smoke_inhalation", "at": 5, "duration": 55,
+ "smoke_inhalation": {"drift": {"heart_rate": 0.5,
+                                "resp_rate": 0.2,
+                                "spo2": -0.15},
+                      "recovery_rate": 0.25}}
+```
+
+Any patient can breathe smoke: there is no device to be
+on, so no patient flag gates the event — which patient
+is affected is the event's target beds, and a bed the
+event does not target is untouched. While the smoke
+lasts, the patient's true vitals move by the configured
+`drift` rates per second — the saturation falls, and the
+respiratory rate and heart rate climb as the patient
+works harder to breathe — so the low-saturation and
+tachypnea alarms, the NEWS2 score, trend alerts, and
+escalations all respond exactly as they would to a
+patient genuinely suffering smoke inhalation, and a
+`smoke_inhalation` alarm raises the tick the smoke
+starts and clears the tick the patient reaches clean
+air. It is a real change, not a sensor error: the drift
+is added to the patient's walked vitals, like the
+heat-exposure drift, and the reported reading is still
+clamped inside the plausible envelope. Once the patient
+reaches clean air the drift shrinks back toward zero at
+`recovery_rate` per second, the patient stabilising on
+treatment. The drift is cleared on a new admission, like
+the oxygen deficit — and smoke still present starts
+drifting the new patient again from zero. Every reading
+carries its drift (`"smoke_inhalation_drift"`), every
+snapshot carries a `"smoke_inhalation"` object with the
+per-bed smoke-inhalation state — whether the patient is
+breathing smoke, when the patient reaches clean air,
+and how far each vital has drifted — and ward totals
+(how many beds have a patient breathing smoke, how many
+beds are drifting, and the largest drift per vital),
+served on its own by `GET /smoke-inhalation` and carried
+in every WebSocket frame, and the run summary
+(`--summary`) reports the same totals from the last
+tick. One honest limitation, shared with heat exposure:
+the drift has no cap of its own — a very long smoke
+keeps desaturating the patient until it ends, and only
+the plausible-envelope clamp on the reported reading
+bounds it, so a scenario with a long window should use a
+modest rate. See `scenarios/smoke-inhalation.json` for a
+runnable example: over a seeded 200-tick run bed 0
+breathes smoke from 5 s to 60 s, the `smoke_inhalation`
+alarm raises at 5 s and clears at 60 s, the patient's
+saturation falls 0.15 a tick to -8.25 at 59 s — reading
+87.92, with the NEWS2 saturation component at 3 and the
+low_spo2 alarm raised at 47 s, clearing at 64 s — the
+respiratory rate climbs 0.2 a tick to 11.0 — reading
+24.34 with the NEWS2 respiratory-rate component at 3 —
+and the heart rate climbs 0.5 bpm a tick to 27.5 —
+reading 102.86 with the NEWS2 heart-rate component at 1,
+score 7 (high) — then all three recover 0.25 a tick once
+the patient reaches clean air, the saturation drift
+gone at 92 s, the respiratory-rate drift at 103 s, and
+the heart rate back to zero at 169 s, while bed 1, not
+targeted, never drifts.
 
 ## Sepsis hooks
 
@@ -6350,3 +6466,16 @@ the hook totals.
   `GET /heat-exposure`, every snapshot, WebSocket frame,
   and the run summary)
   — done in v0.107.0
+- Smoke inhalation (a chaos event that leaves a patient
+  breathing smoke for a window — the saturation falls
+  and the respiratory rate and heart rate climb by
+  configured rates per second, so the low-saturation and
+  tachypnea alarms, the NEWS2 score, trend alerts, and
+  escalations all respond, and a `smoke_inhalation`
+  alarm raises until the patient reaches clean air, with
+  the drift recovering at a configured rate once it is
+  over; any patient can breathe smoke, so the event
+  targets beds directly with no device flag to gate on;
+  in every snapshot, WebSocket frame, a
+  `GET /smoke-inhalation` endpoint, and the run summary)
+  — done in v0.108.0
