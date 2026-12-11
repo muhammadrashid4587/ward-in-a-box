@@ -3,12 +3,12 @@ discharges, pharmacy stockouts, slow sensor drift, staff shortages, bed
 blockers, oxygen outages, power outages, network outages, medication
 stockouts, infusion pump failures, lab-result delays, ventilator failures,
 dialysis failures, cardiac arrests, sepsis deterioration, anaphylaxis,
-hemorrhage."""
+hemorrhage, cold exposure."""
 
 from .staffing import ROLES
 from .vitals import NORMAL, PLAUSIBLE
 
-VALID_TYPES = ("dropout", "alarm_storm", "stale", "partition", "discharge", "stockout", "sensor_drift", "staff_shortage", "bed_blocker", "oxygen_outage", "power_outage", "network_outage", "medication_stockout", "pump_failure", "lab_delay", "ventilator_failure", "dialysis_failure", "cardiac_arrest", "sepsis", "anaphylaxis", "hemorrhage")
+VALID_TYPES = ("dropout", "alarm_storm", "stale", "partition", "discharge", "stockout", "sensor_drift", "staff_shortage", "bed_blocker", "oxygen_outage", "power_outage", "network_outage", "medication_stockout", "pump_failure", "lab_delay", "ventilator_failure", "dialysis_failure", "cardiac_arrest", "sepsis", "anaphylaxis", "hemorrhage", "cold_exposure")
 
 # Default readings a monitor buffers locally while the network is
 # down, per bed, before the oldest drops off — ten minutes at
@@ -286,6 +286,54 @@ def validate_hemorrhage(hemorrhage):
     ):
         raise ValueError(
             "hemorrhage: recovery_rate must be a positive "
+            "finite number, got %r" % (recovery_rate,)
+        )
+    return {
+        "drift": drift,
+        "recovery_rate": float(recovery_rate),
+    }
+
+
+
+def validate_cold_exposure(cold_exposure):
+    """A cold-exposure config: ``{"drift": ..., "recovery_rate": ...}``.
+
+    ``drift`` is required: a map of vital to drift rate per
+    second (see :func:`validate_drift`) — how fast the
+    patient's true vitals move once the patient is left
+    exposed to the cold (a failed warming blanket, a cold
+    transfer corridor): the temperature falls, and the
+    heart rate, respiratory rate, and systolic pressure
+    fall with it as the patient cools. ``recovery_rate`` is
+    how fast each vital's drift shrinks back toward zero
+    per second once the patient is rewarmed — the patient
+    stabilising on treatment — (default the largest
+    absolute drift rate) — a positive finite number. A
+    config with no drift does nothing at all, so it is
+    rejected. Which patient is affected is not part of the
+    config: any patient can be left cold, so the event
+    targets beds directly, with no device flag to gate on
+    — unlike a ventilator or dialysis failure, there is no
+    machine to be on.
+    """
+    if not isinstance(cold_exposure, dict):
+        raise ValueError(
+            "cold_exposure needs a cold_exposure config, got %r"
+            % (cold_exposure,)
+        )
+    drift = validate_drift(cold_exposure.get("drift"))
+    recovery_rate = cold_exposure.get(
+        "recovery_rate", max(abs(r) for r in drift.values())
+    )
+    if (
+        not isinstance(recovery_rate, (int, float))
+        or isinstance(recovery_rate, bool)
+        or recovery_rate != recovery_rate
+        or recovery_rate in (float("inf"), float("-inf"))
+        or recovery_rate <= 0
+    ):
+        raise ValueError(
+            "cold_exposure: recovery_rate must be a positive "
             "finite number, got %r" % (recovery_rate,)
         )
     return {
@@ -859,9 +907,24 @@ class ChaosEvent:
     Once the bleeding is controlled the drift shrinks back
     toward zero at ``recovery_rate`` per second, the patient
     stabilising on treatment.
+    ``cold_exposure`` needs ``cold_exposure`` (see
+    :func:`validate_cold_exposure`): a patient is left
+    exposed to the cold for the window — so the patient
+    cools: their true vitals move by the configured
+    ``drift`` rates per second while the exposure runs, so
+    the alarms, the NEWS2 score, trend alerts, and
+    escalations all respond exactly as they would to a
+    patient genuinely cooling, and a ``cold_exposure``
+    alarm raises while the exposure is running. Any
+    patient can be left cold — there is no device to be
+    on, so no bed is exempt — and which patient is
+    affected is the event's target beds, not a patient
+    flag. Once the patient is rewarmed the drift shrinks
+    back toward zero at ``recovery_rate`` per second, the
+    patient stabilising on treatment.
     """
 
-    def __init__(self, type, at, duration=None, bed=None, beds=None, med=None, drift=None, shortage=None, reason=None, oxygen=None, power=None, network=None, medication=None, pump=None, lab=None, ventilator=None, dialysis=None, cardiac_arrest=None, sepsis=None, anaphylaxis=None, hemorrhage=None):
+    def __init__(self, type, at, duration=None, bed=None, beds=None, med=None, drift=None, shortage=None, reason=None, oxygen=None, power=None, network=None, medication=None, pump=None, lab=None, ventilator=None, dialysis=None, cardiac_arrest=None, sepsis=None, anaphylaxis=None, hemorrhage=None, cold_exposure=None):
         if type not in VALID_TYPES:
             raise ValueError("unknown chaos type: %r" % type)
         if type == "stockout":
@@ -886,6 +949,8 @@ class ChaosEvent:
             anaphylaxis = validate_anaphylaxis(anaphylaxis)
         if type == "hemorrhage":
             hemorrhage = validate_hemorrhage(hemorrhage)
+        if type == "cold_exposure":
+            cold_exposure = validate_cold_exposure(cold_exposure)
         if type == "sensor_drift":
             drift = validate_drift(drift)
         if type == "staff_shortage":
@@ -927,6 +992,7 @@ class ChaosEvent:
         self.sepsis = sepsis
         self.anaphylaxis = anaphylaxis
         self.hemorrhage = hemorrhage
+        self.cold_exposure = cold_exposure
 
     @property
     def end(self):
@@ -1674,6 +1740,21 @@ class ChaosEngine:
                     m = ward.monitors[b]
                     m.hemorrhage_until = ev.end
                     m.hemorrhage_cfg = ev.hemorrhage
+            elif ev.type == "cold_exposure":
+                # The patient on the bed is exposed to the
+                # cold for the window. The monitor holds the
+                # exposure end and the config; the drift
+                # itself grows and recovers in the monitor
+                # tick (see Monitor._step_cold_exposure),
+                # with no device to gate on — any patient can
+                # be left cold, so every targeted bed drifts.
+                # An overlapping event only extends the window
+                # and refreshes the config, like the hemorrhage
+                # above.
+                for b in ev.targets(ward):
+                    m = ward.monitors[b]
+                    m.cold_exposure_until = ev.end
+                    m.cold_exposure_cfg = ev.cold_exposure
             elif ev.type == "dropout":
                 for b in ev.targets(ward):
                     ward.monitors[b].offline_until = ev.end

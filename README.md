@@ -23,7 +23,8 @@ pressure falls, anaphylaxis that sends a patient's saturation
 falling and their breathing rate climbing while their blood
 pressure collapses, hemorrhage that bleeds a patient until
 their blood pressure falls and their heart races to
-compensate,
+compensate, cold exposure that cools a patient until their
+temperature, heart rate, and breathing all fall,
 and
 lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
@@ -434,6 +435,24 @@ python3 -m ward.cli scenarios/anaphylaxis.json --seed 42
 # untouched
 python3 -m ward.cli scenarios/hemorrhage.json --seed 42
 
+# Cold exposure: bed 0's patient is left exposed to the cold
+# from 5 s to 60 s — a cold_exposure alarm raises at 5 s and
+# clears at 60 s, the patient's temperature falls 0.03 C a
+# tick to -1.65 by 59 s — reading 35.22, with the NEWS2
+# temperature component at 1 and the hypothermia alarm
+# raised at 51 s — the heart rate falls 0.5 bpm a tick to
+# -27.5 — reading 47.86 with the NEWS2 heart-rate component
+# at 1 — the respiratory rate falls 0.1 a tick to -5.5 —
+# reading 7.84 with the NEWS2 respiratory-rate component at
+# 3 — and the systolic pressure falls 0.3 mmHg a tick to
+# -16.5 — reading 93.8 with the NEWS2 systolic component at
+# 2, score 7 (high) — then all four recover 0.25 a tick
+# once the patient is rewarmed, the temperature drift gone
+# at 66 s, the respiratory-rate drift at 81 s, the systolic
+# drift at 125 s, and the heart rate back to zero at 169 s,
+# while bed 1, not targeted, is untouched
+python3 -m ward.cli scenarios/cold-exposure.json --seed 42
+
 # Stale-reading hooks: bed 0's monitor freezes on its last
 # reading from 5 s to 35 s — every tick in the window repeats
 # the t=4 s reading, flagged stale, while bed 1 keeps ticking
@@ -682,6 +701,13 @@ python3 -m ward.cli scenarios/example.json --seed 42
   patient bleeding, how many beds are drifting, and the
   largest drift per vital — as JSON
   (503 while partitioned)
+- `GET /cold-exposure` — per-bed cold-exposure state:
+  whether the patient is exposed to the cold, when the
+  patient is rewarmed, and how far each vital has drifted
+  for want of warmth, plus ward totals — how many beds
+  have a patient exposed, how many beds are drifting, and
+  the largest drift per vital — as JSON
+  (503 while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -872,6 +898,7 @@ and the dialysis-failure summary from `/dialysis-failure`,
 and the cardiac-arrest summary from `/cardiac-arrest`,
 and the anaphylaxis summary from `/anaphylaxis`,
 and the hemorrhage summary from `/hemorrhage`,
+and the cold-exposure summary from `/cold-exposure`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -1141,6 +1168,24 @@ Chaos types:
   bleeding is controlled the drift recovers at
   `recovery_rate` per second, the patient stabilising on
   treatment. See Hemorrhage below.
+- `cold_exposure` — a patient is left exposed to the cold
+  for `duration` seconds; needs `"cold_exposure"`, a map
+  with `"drift"` (a map of vital to drift rate per second,
+  required — for example `{"temperature": -0.03,
+  "heart_rate": -0.5, "resp_rate": -0.1, "systolic": -0.3}`),
+  and `"recovery_rate"` (how fast each vital's drift
+  shrinks back per second once the patient is rewarmed,
+  default the largest absolute drift rate). While the
+  exposure runs the patient drifts: their true vitals move
+  by the configured rates per second, the alarms, the
+  NEWS2 score, trend alerts, and escalations all respond,
+  and a `cold_exposure` alarm raises until the patient is
+  rewarmed. Any patient can be left cold — there is no
+  device to be on, so no bed is exempt — and which patient
+  is affected is the event's target beds. Once the patient
+  is rewarmed the drift recovers at `recovery_rate` per
+  second, the patient stabilising on treatment. See Cold
+  exposure below.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -2962,6 +3007,72 @@ over a seeded 65-tick run bed 0's bleeding starts at 5 s
 and is controlled at 60 s — POSTed to the configured
 webhook, with 2 hook deliveries invoked and 0 failed
 against a stub server.
+
+## Cold exposure
+
+A `cold_exposure` chaos event leaves a patient exposed to
+the cold for a window — a failed warming blanket, a long
+wait in a cold transfer corridor — so the patient cools off
+a stable baseline:
+
+```json
+{"type": "cold_exposure", "at": 5, "duration": 55,
+ "cold_exposure": {"drift": {"heart_rate": -0.5, "resp_rate": -0.1,
+                             "systolic": -0.3, "temperature": -0.03},
+                   "recovery_rate": 0.25}}
+```
+
+Any patient can be left cold: there is no device to be on,
+so no patient flag gates the event — which patient is
+affected is the event's target beds, and a bed the event
+does not target is untouched. While the exposure runs, the
+patient's true vitals move by the configured `drift` rates
+per second — the temperature falls, and the heart rate,
+respiratory rate, and systolic pressure fall with it as the
+patient cools — so the hypothermia, bradycardia, and
+hypotension alarms, the NEWS2 score, trend alerts, and
+escalations all respond exactly as they would to a patient
+genuinely cooling, and a `cold_exposure` alarm raises the
+tick the exposure starts and clears the tick the patient is
+rewarmed. It is a real change, not a sensor error: the
+drift is added to the patient's walked vitals, like the
+hemorrhage drift, and the reported reading is still clamped
+inside the plausible envelope. Once the patient is rewarmed
+the drift shrinks back toward zero at `recovery_rate` per
+second, the patient stabilising on treatment. The drift is
+cleared on a new admission, like the oxygen deficit — and
+an exposure still running starts drifting the new patient
+again from zero. Every reading carries its drift
+(`"cold_exposure_drift"`), every snapshot carries a
+`"cold_exposure"` object with the per-bed cold-exposure
+state — whether the patient is exposed, when the patient is
+rewarmed, and how far each vital has drifted — and ward
+totals (how many beds have a patient exposed, how many beds
+are drifting, and the largest drift per vital), served on
+its own by `GET /cold-exposure` and carried in every
+WebSocket frame, and the run summary (`--summary`) reports
+the same totals from the last tick. One honest limitation,
+shared with hemorrhage: the drift has no cap of its own — a
+very long exposure keeps cooling the patient until it ends,
+and only the plausible-envelope clamp on the reported
+reading bounds it, so a scenario with a long window should
+use a modest rate. See `scenarios/cold-exposure.json` for a
+runnable example: over a seeded 200-tick run bed 0 is
+exposed from 5 s to 60 s, the `cold_exposure` alarm raises
+at 5 s and clears at 60 s, the patient's temperature falls
+0.03 C a tick to -1.65 at 59 s — reading 35.22, with the
+NEWS2 temperature component at 1 and the hypothermia alarm
+raised at 51 s — the heart rate falls 0.5 bpm a tick to
+-27.5 — reading 47.86 with the NEWS2 heart-rate component
+at 1 — the respiratory rate falls 0.1 a tick to -5.5 —
+reading 7.84 with the NEWS2 respiratory-rate component at
+3 — and the systolic pressure falls 0.3 mmHg a tick to
+-16.5 — reading 93.8 with the NEWS2 systolic component at
+2, score 7 (high) — then all four recover 0.25 a tick once
+the patient is rewarmed, the temperature drift gone at
+66 s, the respiratory-rate drift at 81 s, the systolic
+drift at 125 s, and the heart rate back to zero at 169 s,
+while bed 1, not targeted, never drifts.
 
 ## Sepsis hooks
 
@@ -5945,3 +6056,16 @@ the hook totals.
   and hook totals in `GET /hemorrhage`, every snapshot,
   WebSocket frame, and the run summary)
   — done in v0.103.0
+- Cold exposure (a chaos event that leaves a patient
+  exposed to the cold for a window — the temperature, heart
+  rate, respiratory rate, and systolic pressure fall by
+  configured rates per second, so the hypothermia,
+  bradycardia, and hypotension alarms, the NEWS2 score,
+  trend alerts, and escalations all respond, and a
+  `cold_exposure` alarm raises until the patient is
+  rewarmed, with the drift recovering at a configured rate
+  once it is over; any patient can be left cold, so the
+  event targets beds directly with no device flag to gate
+  on; in every snapshot, WebSocket frame, a
+  `GET /cold-exposure` endpoint, and the run summary)
+  — done in v0.104.0

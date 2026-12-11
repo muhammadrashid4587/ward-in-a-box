@@ -165,6 +165,7 @@ def summarize(path):
     last_sepsis = None
     last_anaphylaxis = None
     last_hemorrhage = None
+    last_cold_exposure = None
     last_partition = None
     last_dropout = None
     last_stale = None
@@ -256,6 +257,8 @@ def summarize(path):
                 last_anaphylaxis = obj["anaphylaxis"]
             if isinstance(obj.get("hemorrhage"), dict):
                 last_hemorrhage = obj["hemorrhage"]
+            if isinstance(obj.get("cold_exposure"), dict):
+                last_cold_exposure = obj["cold_exposure"]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
             if isinstance(obj.get("dropout"), dict):
@@ -1418,6 +1421,30 @@ def summarize(path):
                 ),
             }
             if last_hemorrhage is not None
+            else None
+        ),
+        # Cold-exposure totals from the last tick: how many
+        # beds have a patient exposed to the cold, how many
+        # are drifting, the largest drift per vital, and each
+        # drifting bed's drift — so a run's cold exposures
+        # and their clinical cost are visible without
+        # replaying every tick.
+        "cold_exposure": (
+            {
+                "beds_affected": (
+                    last_cold_exposure["beds_affected"]
+                ),
+                "beds_drifting": (
+                    last_cold_exposure["beds_drifting"]
+                ),
+                "max_drift": last_cold_exposure["max_drift"],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_cold_exposure["beds"]
+                    if b["drifting"]
+                },
+            }
+            if last_cold_exposure is not None
             else None
         ),
     }

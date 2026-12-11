@@ -381,6 +381,27 @@ class Monitor:
         self.hemorrhage_until = None
         self.hemorrhage_cfg = None
         self.hemorrhage_drift = {}
+        # Cold exposure: the patient is left exposed to the
+        # cold until ``cold_exposure_until`` (elapsed
+        # seconds), with ``cold_exposure_cfg`` carrying the
+        # drift rates and the recovery rate. While the
+        # exposure runs the patient's true vitals drift by
+        # the configured rates — a real cooling, not a
+        # sensor error — held in ``cold_exposure_drift`` per
+        # vital, in that vital's own units. Once the patient
+        # is rewarmed the drift shrinks back toward zero at
+        # the recovery rate, the patient stabilising on
+        # treatment. Only vitals with a non-zero drift are
+        # listed. The drift is a property of the patient, not
+        # the sensor: it feeds the alarms and the NEWS2 score
+        # exactly like the hemorrhage drift does, and it is
+        # cleared on a new admission, like the deficit. There
+        # is no device to gate on — any patient can be left
+        # cold — so the exposure drifts whoever the event
+        # targets.
+        self.cold_exposure_until = None
+        self.cold_exposure_cfg = None
+        self.cold_exposure_drift = {}
         self.seq = 0
         # False until the ward admits this bed (scenario timeline); an
         # unadmitted bed emits no readings at all.
@@ -983,6 +1004,33 @@ class Monitor:
             "drifting": bool(self.hemorrhage_drift),
         }
 
+
+    def cold_exposure_detail(self, now):
+        """Per-bed cold-exposure state as plain JSON data.
+
+        ``cold_exposure_active`` is True while a patient is
+        exposed to the cold, with when the patient is
+        rewarmed; ``drift`` is how far each vital has moved
+        from the patient's walked vitals for want of warmth,
+        and ``drifting`` is True while any vital is off —
+        including after the exposure ends, while the patient
+        is still stabilising.
+        """
+        active = (
+            self.cold_exposure_until is not None
+            and now < self.cold_exposure_until
+        )
+        return {
+            "bed": self.bed_id,
+            "admitted": self.admitted,
+            "cold_exposure_active": active,
+            "cold_exposure_until": (
+                self.cold_exposure_until if active else None
+            ),
+            "drift": dict(self.cold_exposure_drift),
+            "drifting": bool(self.cold_exposure_drift),
+        }
+
     def stale_detail(self, now):
         """Per-bed stale-reading state as plain JSON data.
 
@@ -1275,6 +1323,7 @@ class Monitor:
         self.sepsis_drift = {}
         self.anaphylaxis_drift = {}
         self.hemorrhage_drift = {}
+        self.cold_exposure_drift = {}
         self.power_went_dark = False
         self.power_dark_ticks = 0
         # A new admission starts with an empty network backlog:
@@ -1740,6 +1789,51 @@ class Monitor:
                         drift + step, 3
                     )
 
+
+    def _step_cold_exposure(self, now, dt=1.0):
+        """Grow or recover the cold-exposure drift for this
+        tick.
+
+        Any patient can be left cold, so there is no device
+        to gate on: while the exposure runs, each configured
+        vital drifts by its rate per second — a real
+        cooling, not a sensor error, so the alarms and the
+        NEWS2 score see it exactly like a patient genuinely
+        cooling would. Once the patient is rewarmed the
+        drift shrinks by the event's ``recovery_rate`` per
+        second until the patient is back to their walked
+        vitals. The drift is pure arithmetic on dt — no RNG
+        — so a seeded run reproduces it exactly.
+        """
+        if self.cold_exposure_cfg is None:
+            return
+        cfg = self.cold_exposure_cfg
+        active = (
+            self.cold_exposure_until is not None
+            and now < self.cold_exposure_until
+        )
+        if active:
+            for vital, rate in cfg["drift"].items():
+                self.cold_exposure_drift[vital] = round(
+                    self.cold_exposure_drift.get(vital, 0.0)
+                    + rate * dt,
+                    3,
+                )
+        elif self.cold_exposure_drift:
+            step = cfg["recovery_rate"] * dt
+            for vital in list(self.cold_exposure_drift):
+                drift = self.cold_exposure_drift[vital]
+                if abs(drift) <= step:
+                    self.cold_exposure_drift.pop(vital, None)
+                elif drift > 0:
+                    self.cold_exposure_drift[vital] = round(
+                        drift - step, 3
+                    )
+                else:
+                    self.cold_exposure_drift[vital] = round(
+                        drift + step, 3
+                    )
+
     def reported_signs(self):
         """The vitals as the sensor reports them: true vitals
         plus the accumulated drift bias, clamped inside the
@@ -1768,7 +1862,8 @@ class Monitor:
         reports the walked vitals plus the anaphylaxis
         drift the same way. A patient bleeding reports the
         walked vitals plus the hemorrhage drift the same
-        way."""
+        way. A patient left cold reports the walked vitals
+        plus the cold-exposure drift the same way."""
         out = {}
         for key, value in self.signs.items():
             lo, hi = PLAUSIBLE[key]
@@ -1781,6 +1876,7 @@ class Monitor:
             v += self.sepsis_drift.get(key, 0.0)
             v += self.anaphylaxis_drift.get(key, 0.0)
             v += self.hemorrhage_drift.get(key, 0.0)
+            v += self.cold_exposure_drift.get(key, 0.0)
             if key == "spo2" and self.oxygen_deficit > 0:
                 floor = (
                     self.oxygen_outage_cfg["floor"]
@@ -1981,6 +2077,14 @@ class Monitor:
         # can bleed.
         self._step_hemorrhage(now, dt)
 
+        # Cold exposure drifts a patient left exposed to the
+        # cold before the reading is built, so this tick's
+        # reading, alarms, and NEWS2 score already carry the
+        # drift — and a patient rewarmed after the exposure
+        # climbs back just as fast. Any patient can be left
+        # cold.
+        self._step_cold_exposure(now, dt)
+
         # Consciousness moves before the reading is built, so this
         # tick's reading, score, and snapshot already carry the new
         # level — a change is visible in the same tick it happens.
@@ -2027,6 +2131,9 @@ class Monitor:
             "sepsis_drift": dict(self.sepsis_drift),
             "anaphylaxis_drift": dict(self.anaphylaxis_drift),
             "hemorrhage_drift": dict(self.hemorrhage_drift),
+            "cold_exposure_drift": dict(
+                self.cold_exposure_drift
+            ),
             "labs_pending": self.labs.pending,
             **reported,
         }
@@ -2110,6 +2217,17 @@ class Monitor:
             # it causes.
             reading["alarms"] = reading["alarms"] + [
                 "hemorrhage"
+            ]
+        if (
+            self.cold_exposure_until is not None
+            and now < self.cold_exposure_until
+        ):
+            # Cold exposure raises an alarm until the patient
+            # is rewarmed — the exposure itself, not the
+            # drift it causes (the falling temperature trips
+            # the separate hypothermia alarm on its own).
+            reading["alarms"] = reading["alarms"] + [
+                "cold_exposure"
             ]
         # NEWS2 early-warning score for this tick's vitals. The
         # score is a parallel track to the alarm list: it never
