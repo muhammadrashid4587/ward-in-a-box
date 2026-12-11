@@ -1277,6 +1277,13 @@ class ChaosEngine:
         # event, so it fires again.
         self._heat_exposure_started = set()
         self._heat_exposure_ended = set()
+        # Smoke-inhalation events fire their start hook
+        # once, on the first tick inside the window, and
+        # their end hook once, on the first tick after it
+        # — a second smoke-inhalation window on the same
+        # beds is a new event, so it fires again.
+        self._smoke_inhalation_started = set()
+        self._smoke_inhalation_ended = set()
 
     def stockouts(self, ward, now):
         """Active pharmacy stockouts: ``{bed_id: {med, ...}}``.
@@ -1647,6 +1654,28 @@ class ChaosEngine:
                 ):
                     self._heat_exposure_ended.add(id(ev))
                     ward._heat_exposure_ended(ev, now)
+            # Smoke inhalation: the start hook fires once,
+            # on the first tick inside the window, and the
+            # end hook once, on the first tick after it —
+            # so scenario code hears the smoke start and
+            # the patient reaching clean air exactly once
+            # per event, even across a run that ticks past
+            # the end. The check runs before the active
+            # gate below, so an end is caught on the tick
+            # the window closes. A smoke-inhalation window
+            # is per-bed, so the payload names the beds
+            # the event covers, not the whole ward.
+            if ev.type == "smoke_inhalation":
+                if ev.active(now):
+                    if id(ev) not in self._smoke_inhalation_started:
+                        self._smoke_inhalation_started.add(id(ev))
+                        ward._smoke_inhalation_started(ev, now)
+                elif (
+                    id(ev) in self._smoke_inhalation_started
+                    and id(ev) not in self._smoke_inhalation_ended
+                ):
+                    self._smoke_inhalation_ended.add(id(ev))
+                    ward._smoke_inhalation_ended(ev, now)
             # Staff shortage: the start hook fires once, on the
             # first tick inside the window, and the end hook
             # once, on the first tick after it — so scenario

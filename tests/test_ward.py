@@ -42,6 +42,7 @@ from ward.alert_hooks import (
     validate_hemorrhage_hooks,
     validate_cold_exposure_hooks,
     validate_heat_exposure_hooks,
+    validate_smoke_inhalation_hooks,
     validate_staff_shortage_hooks,
     validate_stale_hooks,
     validate_trend_alert_hooks,
@@ -27840,6 +27841,14 @@ class TestSmokeInhalation(unittest.TestCase):
                         "spo2": -5.4,
                     }
                 },
+                "event_count": 1,
+                "smoke_inhalation_hooks": {
+                    "configured": False,
+                    "invoked": 0,
+                    "failed": 0,
+                    "retries": 0,
+                    "delivered": 0,
+                },
             },
         )
 
@@ -27887,6 +27896,363 @@ class TestSmokeInhalation(unittest.TestCase):
         ward2 = build_ward(cfg, seed=42)
         snaps2 = [ward2.tick() for _ in range(200)]
         self.assertEqual(snaps, snaps2)
+
+
+class TestSmokeInhalationHooks(unittest.TestCase):
+    # Smoke-inhalation hooks: a patient breathing smoke
+    # or reaching clean air fires the ward's
+    # smoke_inhalation_hooks —
+    # the same webhook/callback machinery as the NEWS2 hooks
+    # — so something outside the ward hears a patient
+    # desaturate and stabilise in clean air. A callback
+    # can use the start to page the team with oxygen:
+    # the patient is breathing smoke now, and will keep
+    # drifting until they reach clean air.
+    SMOKE = {
+        "drift": {"heart_rate": 0.5, "resp_rate": 0.2,
+                  "spo2": -0.15},
+        "recovery_rate": 0.25,
+    }
+
+    def _smoke_inhalation_hook_ward(self, hooks=None):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "smoke_inhalation",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    smoke_inhalation=self.SMOKE,
+                )
+            ],
+            seed=42,
+            smoke_inhalation_hooks=hooks,
+        )
+
+    def test_validate_smoke_inhalation_hooks(self):
+        hooks = validate_smoke_inhalation_hooks(None)
+        self.assertIsInstance(hooks, TrendAlertHooks)
+        self.assertFalse(hooks.configured)
+        self.assertEqual(hooks.kind, "smoke-inhalation")
+        custom = validate_smoke_inhalation_hooks(
+            {"webhook_url": "https://example.invalid/hooks", "timeout_s": 2}
+        )
+        self.assertTrue(custom.configured)
+        self.assertEqual(custom.kind, "smoke-inhalation")
+        self.assertEqual(custom.timeout_s, 2.0)
+        seen = []
+        append = seen.append
+        cb = validate_smoke_inhalation_hooks({"callback": append})
+        self.assertTrue(cb.configured)
+        self.assertIs(cb.callback, append)
+        with self.assertRaises(ValueError):
+            validate_smoke_inhalation_hooks(
+                {"webhook_url": "ftp://x/hooks"}
+            )
+        with self.assertRaises(ValueError):
+            validate_smoke_inhalation_hooks({"callback": "not callable"})
+        with self.assertRaises(ValueError):
+            validate_smoke_inhalation_hooks({"timeout_s": 0})
+        with self.assertRaises(ValueError):
+            validate_smoke_inhalation_hooks({"url": "http://x/hooks"})
+        with self.assertRaises(ValueError):
+            validate_smoke_inhalation_hooks("http://x/hooks")
+
+    def test_hooks_off_by_default(self):
+        # No hooks configured: the patient still breathes
+        # smoke and still reaches clean air, and each event is
+        # recorded with no hook invoked.
+        ward = self._smoke_inhalation_hook_ward()
+        self.assertFalse(ward.smoke_inhalation_hooks.configured)
+        for _ in range(65):
+            ward.tick()
+        summary = ward.smoke_inhalation_summary()
+        self.assertEqual(summary["event_count"], 2)
+        self.assertEqual(
+            [
+                (e["event"], e["t"])
+                for e in summary["events"]
+            ],
+            [
+                ("smoke_inhalation_started", 5.0),
+                ("smoke_inhalation_ended", 60.0),
+            ],
+        )
+        for event in summary["events"]:
+            self.assertFalse(event["hook_invoked"])
+            self.assertEqual(event["hook_errors"], [])
+            self.assertEqual(event["hook_retries"], 0)
+            self.assertEqual(
+                event["hook_final_status"], "not_invoked"
+            )
+        self.assertEqual(
+            summary["smoke_inhalation_hooks"],
+            {"configured": False, "invoked": 0, "failed": 0, "retries": 0, "delivered": 0},
+        )
+        self.assertEqual(
+            ward.snapshot()["smoke_inhalation"]["event_count"], 2
+        )
+
+    def test_callback_hook_fires_for_start_and_end(self):
+        seen = []
+        ward = self._smoke_inhalation_hook_ward({"callback": seen.append})
+        self.assertTrue(ward.smoke_inhalation_hooks.configured)
+        snap = None
+        for _ in range(65):
+            snap = ward.tick()
+        # Two events over the run: the smoke starts at
+        # 5 s and the patient reaches clean air at 60 s. The
+        # vitals drift every tick in between, but the smoke fires
+        # once on start and once on end, not once a tick.
+        self.assertEqual(
+            [(p["event"], p["t"]) for p in seen],
+            [
+                ("smoke_inhalation_started", 5.0),
+                ("smoke_inhalation_ended", 60.0),
+            ],
+        )
+        start, end = seen
+        self.assertEqual(
+            {k: v for k, v in start.items() if k != "hook_retries"
+             and k != "hook_final_status"},
+            {
+                "event": "smoke_inhalation_started",
+                "t": 5.0,
+                "at": 5.0,
+                "ends": 60.0,
+                "duration": 55,
+                "beds": [0],
+                "smoke_inhalation": self.SMOKE,
+            },
+        )
+        self.assertEqual(end["event"], "smoke_inhalation_ended")
+        self.assertEqual(end["t"], 60.0)
+        self.assertEqual(end["beds"], [0])
+        self.assertEqual(end["smoke_inhalation"], self.SMOKE)
+        # Every event records the invocation.
+        summary = ward.smoke_inhalation_summary()
+        self.assertEqual(summary["event_count"], 2)
+        for event in summary["events"]:
+            self.assertTrue(event["hook_invoked"])
+            self.assertEqual(event["hook_errors"], [])
+            self.assertEqual(event["hook_final_status"], "delivered")
+        self.assertEqual(
+            summary["smoke_inhalation_hooks"],
+            {"configured": True, "invoked": 2, "failed": 0, "retries": 0, "delivered": 2},
+        )
+        # The exposure really ran: at the end of the run the
+        # patient is stabilising, the drift is shrinking back
+        # toward zero, and no bed is still in smoke.
+        self.assertEqual(summary["beds_affected"], 0)
+        self.assertFalse(snap["smoke_inhalation"]["beds"][0]["smoke_inhalation_active"])
+
+    def test_smoke_inhalation_window_drifts_the_patient(self):
+        # While the window is open the bed's patient is
+        # breathing smoke and the smoke_inhalation alarm is raised; bed 1
+        # keeps ticking untouched.
+        ward = self._smoke_inhalation_hook_ward()
+        live = None
+        for _ in range(4):
+            live = ward.tick()
+        self.assertEqual(live["beds"][0]["smoke_inhalation_drift"], {})
+        self.assertNotIn("smoke_inhalation", live["beds"][0]["alarms"])
+        in_smoke = None
+        for _ in range(6):
+            in_smoke = ward.tick()
+        self.assertIn(
+            "smoke_inhalation", in_smoke["beds"][0]["alarms"]
+        )
+        self.assertNotIn(
+            "smoke_inhalation", in_smoke["beds"][1]["alarms"]
+        )
+        self.assertEqual(
+            in_smoke["beds"][0]["smoke_inhalation_drift"],
+            {"heart_rate": 3.0, "resp_rate": 1.2,
+             "spo2": -0.9},
+        )
+        summary = ward.smoke_inhalation_summary()
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertTrue(summary["beds"][0]["smoke_inhalation_active"])
+        self.assertEqual(summary["beds"][0]["smoke_inhalation_until"], 60.0)
+
+    def test_start_and_end_fire_again_for_a_second_window(self):
+        # Two smoke-inhalation windows on the same bed: the start
+        # and the end fire once per window — the engine tracks
+        # each event separately, so the second window fires
+        # again.
+        seen = []
+        ward = Ward(
+            beds=1,
+            profiles=["stable"],
+            chaos=[
+                ChaosEvent(
+                    "smoke_inhalation",
+                    at=5,
+                    duration=10,
+                    bed=0,
+                    smoke_inhalation=self.SMOKE,
+                ),
+                ChaosEvent(
+                    "smoke_inhalation",
+                    at=30,
+                    duration=10,
+                    bed=0,
+                    smoke_inhalation=self.SMOKE,
+                ),
+            ],
+            seed=42,
+            smoke_inhalation_hooks={"callback": seen.append},
+        )
+        for _ in range(45):
+            ward.tick()
+        self.assertEqual(
+            [(p["event"], p["t"]) for p in seen],
+            [
+                ("smoke_inhalation_started", 5.0),
+                ("smoke_inhalation_ended", 15.0),
+                ("smoke_inhalation_started", 30.0),
+                ("smoke_inhalation_ended", 40.0),
+            ],
+        )
+        self.assertEqual(
+            ward.smoke_inhalation_summary()[
+                "smoke_inhalation_hooks"
+            ],
+            {"configured": True, "invoked": 4, "failed": 0, "retries": 0, "delivered": 4},
+        )
+
+    def test_callback_failure_is_not_fatal(self):
+        def boom(payload):
+            raise ValueError("oxygen team is down")
+
+        ward = self._smoke_inhalation_hook_ward({"callback": boom})
+        for _ in range(5):
+            ward.tick()  # t=5: the window opens, hook raises
+        snap = ward.tick()  # t=6: the tick still completes
+        self.assertIn("smoke_inhalation", snap["beds"][0]["alarms"])
+        event = ward.smoke_inhalation_summary()["events"][0]
+        self.assertEqual(event["event"], "smoke_inhalation_started")
+        self.assertTrue(event["hook_invoked"])
+        self.assertEqual(event["hook_errors"], ["oxygen team is down"])
+        self.assertEqual(event["hook_final_status"], "failed")
+        summary = ward.smoke_inhalation_summary()[
+            "smoke_inhalation_hooks"
+        ]
+        self.assertEqual(summary["invoked"], 1)
+        self.assertEqual(summary["failed"], 1)
+
+    def test_webhook_posts_to_stub_server(self):
+        server, port, received = capture_server()
+        try:
+            ward = self._smoke_inhalation_hook_ward(
+                {"webhook_url": "http://127.0.0.1:%d/hooks" % port}
+            )
+            for _ in range(65):
+                ward.tick()
+            self.assertTrue(ward.smoke_inhalation_hooks.wait(timeout=5))
+            self.assertEqual(len(received), 2)
+            payloads = sorted(
+                (json.loads(r[2]) for r in received),
+                key=lambda p: p["t"],
+            )
+            self.assertEqual(
+                [(p["event"], p["t"]) for p in payloads],
+                [
+                    ("smoke_inhalation_started", 5.0),
+                    ("smoke_inhalation_ended", 60.0),
+                ],
+            )
+            path, content_type, body = received[0]
+            self.assertEqual(path, "/hooks")
+            self.assertEqual(content_type, "application/json")
+            start = [p for p in payloads if p["event"] == "smoke_inhalation_started"][0]
+            self.assertEqual(start["beds"], [0])
+            self.assertEqual(start["smoke_inhalation"], self.SMOKE)
+            summary = ward.smoke_inhalation_summary()
+            self.assertEqual(
+                summary["smoke_inhalation_hooks"],
+                {"configured": True, "invoked": 2, "failed": 0, "retries": 0, "delivered": 2},
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_scenario_smoke_inhalation_hooks(self):
+        cfg = load_scenario(
+            os.path.join(
+                HERE, "..", "scenarios", "smoke-inhalation-hooks.json"
+            )
+        )
+        self.assertTrue(cfg["smoke_inhalation_hooks"].configured)
+        server, port, received = capture_server()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        try:
+            # The scenario's URL is a placeholder; point it at
+            # the stub server for this run.
+            cfg["smoke_inhalation_hooks"] = (
+                validate_smoke_inhalation_hooks(
+                    {"webhook_url": "http://127.0.0.1:%d/hooks" % port}
+                )
+            )
+            ward = build_ward(cfg, seed=42)
+            with Recorder(path, ward.beds, ward.rate_hz, seed=42) as rec:
+                ward.recorder = rec
+                for _ in range(65):
+                    snap = ward.tick()
+            self.assertTrue(ward.smoke_inhalation_hooks.wait(timeout=5))
+            # Two events over the run: the smoke starts at
+            # 5 s and the patient reaches clean air at 60 s. The
+            # deliveries
+            # run in separate daemon threads, so their arrival
+            # order at the stub is not guaranteed — sort by
+            # event time before asserting.
+            self.assertEqual(len(received), 2)
+            payloads = sorted(
+                (json.loads(r[2]) for r in received),
+                key=lambda p: p["t"],
+            )
+            self.assertEqual(
+                [
+                    (p["event"], p["t"], p.get("bed"))
+                    for p in payloads
+                ],
+                [
+                    ("smoke_inhalation_started", 5.0, None),
+                    ("smoke_inhalation_ended", 60.0, None),
+                ],
+            )
+            # Every event records that its hook was invoked.
+            for event in snap["smoke_inhalation"]["events"]:
+                self.assertTrue(event["hook_invoked"])
+            summary = ward.smoke_inhalation_summary()
+            self.assertEqual(summary["event_count"], 2)
+            self.assertEqual(
+                summary["smoke_inhalation_hooks"],
+                {"configured": True, "invoked": 2, "failed": 0, "retries": 0, "delivered": 2},
+            )
+            # The run summary carries the event count and the
+            # hook totals from the last tick — but only as of
+            # that tick: the snapshot in the file was recorded
+            # before the last delivery settled, so delivered is
+            # read from the live summary above, not from here.
+            run = summarize(path)
+            self.assertEqual(run["smoke_inhalation"]["event_count"], 2)
+            self.assertTrue(
+                run["smoke_inhalation"]["smoke_inhalation_hooks"][
+                    "configured"
+                ]
+            )
+            self.assertEqual(
+                run["smoke_inhalation"]["smoke_inhalation_hooks"][
+                    "invoked"
+                ],
+                2,
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 if __name__ == "__main__":

@@ -1518,9 +1518,13 @@ def summarize(path):
         # Smoke-inhalation totals from the last tick: how
         # many beds have a patient breathing smoke, how
         # many are drifting, the largest drift per vital,
-        # and each drifting bed's drift — so a run's smoke
-        # inhalations and their clinical cost are visible
-        # without replaying every tick.
+        # and each drifting bed's drift — plus how many
+        # smoke-inhalation hook events fired this run, and
+        # whether the smoke-inhalation hooks are
+        # configured and how many hook deliveries were
+        # invoked, failed, retried, and delivered — so a
+        # run's smoke inhalations and their clinical cost
+        # are visible without replaying every tick.
         "smoke_inhalation": (
             {
                 "beds_affected": (
@@ -1535,6 +1539,21 @@ def summarize(path):
                     for b in last_smoke_inhalation["beds"]
                     if b["drifting"]
                 },
+                "event_count": last_smoke_inhalation.get(
+                    "event_count", 0
+                ),
+                "smoke_inhalation_hooks": (
+                    last_smoke_inhalation.get(
+                        "smoke_inhalation_hooks",
+                        {
+                            "configured": False,
+                            "invoked": 0,
+                            "failed": 0,
+                            "retries": 0,
+                            "delivered": 0,
+                        },
+                    )
+                ),
             }
             if last_smoke_inhalation is not None
             else None

@@ -75,14 +75,17 @@ exposure starting or ending — fires the ward's
 ``cold_exposure_hooks``; a patient
 being left exposed to the heat or being cooled — a heat
 exposure starting or ending — fires the ward's
-``heat_exposure_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+``heat_exposure_hooks``; a patient
+breathing smoke or reaching clean air — a smoke
+inhalation starting or ending — fires the ward's
+``smoke_inhalation_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All twenty-nine share
+All thirty share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -530,6 +533,19 @@ def validate_heat_exposure_hooks(value):
     )
 
 
+def validate_smoke_inhalation_hooks(value):
+    """Normalize a smoke-inhalation hook config (see
+    :func:`_validate_hooks`).
+
+    Fires when a smoke inhalation starts or ends — when
+    a patient breathes smoke and when the patient reaches
+    clean air — rather than when a NEWS2 event fires.
+    """
+    return _validate_hooks(
+        value, "smoke-inhalation", "smoke_inhalation_hooks"
+    )
+
+
 def validate_alarm_storm_hooks(value):
     """Normalize an alarm-storm hook config (see
     :func:`_validate_hooks`).
@@ -558,7 +574,8 @@ class AlertHooks:
     ``"cardiac-arrest"``, ``"staff-shortage"``, ``"partition"``,
     ``"dropout"``, ``"stale"``, ``"sepsis"``,
     ``"anaphylaxis"``, ``"hemorrhage"``, ``"cold-exposure"``,
-    ``"heat-exposure"``, or ``"alarm-storm"``); it changes
+    ``"heat-exposure"``, ``"smoke-inhalation"``, or
+    ``"alarm-storm"``); it changes
     nothing about delivery.
     """
 
