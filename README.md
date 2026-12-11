@@ -554,6 +554,13 @@ python3 -m ward.cli scenarios/opioid-overdose-hooks.json --seed 42
 # not targeted, is untouched
 python3 -m ward.cli scenarios/pulmonary-embolism.json --seed 42
 
+# Pulmonary-embolism hooks: the same ward, with the
+# embolism starting at 5 s and being treated at 60 s
+# also POSTed to a webhook (here a placeholder URL —
+# point it at your own endpoint; a dead endpoint is
+# logged, never fatal)
+python3 -m ward.cli scenarios/pulmonary-embolism-hooks.json --seed 42
+
 # Stale-reading hooks: bed 0's monitor freezes on its last
 # reading from 5 s to 35 s — every tick in the window repeats
 # the t=4 s reading, flagged stale, while bed 1 keeps ticking
@@ -842,7 +849,8 @@ python3 -m ward.cli scenarios/example.json --seed 42
   each vital has drifted from the embolism, plus ward
   totals — how many beds have a patient embolising, how
   many beds are drifting, and the largest drift per
-  vital — as JSON
+  vital — plus the embolism event history and the
+  pulmonary-embolism hook totals, as JSON
   (503 while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
@@ -3805,9 +3813,8 @@ overdose: the drift has no cap of its own — a very long
 embolism keeps obstructing the patient until it ends,
 and only the plausible-envelope clamp on the reported
 reading bounds it, so a scenario with a long window
-should use a modest rate. There are no
-pulmonary-embolism webhook hooks yet, unlike opioid
-overdose. See `scenarios/pulmonary-embolism.json` for a
+should use a modest rate. See
+`scenarios/pulmonary-embolism.json` for a
 runnable example: over a seeded 200-tick run bed 0
 embolises from 5 s to 60 s, the `pulmonary_embolism`
 alarm raises at 5 s and clears at 60 s, the patient's
@@ -3827,6 +3834,68 @@ saturation drift gone at 92 s, the respiratory-rate
 drift at 103 s, the systolic drift at 147 s, and the
 heart rate back to zero at 169 s, while bed 1, not
 targeted, never drifts.
+
+
+## Pulmonary-embolism hooks
+
+A patient embolising is the moment a ward most needs
+the outside world to hear about it — and the moment
+someone needs to treat the embolism, because the
+patient's saturation is falling now and will keep
+drifting until they do. A ward that wants the outside
+world to hear about that moment — a dashboard, a
+pager, the team treating the embolism — configures
+pulmonary-embolism hooks, the same channels as the
+NEWS2 hooks (webhook and/or in-process callback), on
+the same best-effort, never-fatal terms:
+
+```json
+{"pulmonary_embolism_hooks": {"webhook_url": "http://127.0.0.1:18099/hooks"}}
+```
+
+Two events fire. `pulmonary_embolism_started` fires
+once, in the tick a patient starts embolising, with
+the pulmonary-embolism window (`"at"`, `"ends"`,
+`"duration"`), the beds it covers — a
+pulmonary-embolism window is per-bed, so only the
+beds the event targets — and the pulmonary-embolism
+config, its drift rates and its recovery rate, so a
+hook knows how fast the patient will drift and
+recover. `pulmonary_embolism_ended` fires once, in
+the tick the embolism is treated, with the same
+window and config. A patient embolising for
+fifty-five ticks fires once, not fifty-five times,
+and a second pulmonary-embolism window fires again —
+the start and end are per event, not per run. An
+in-process callback gets the same payloads in the
+tick the event fires (Python API only — a scenario
+file cannot hold a callable), so scenario code can
+page the team directly. Each event records whether
+the hook was invoked (`"hook_invoked"`, False with no
+hooks) and any synchronous error (`"hook_errors"`),
+and the pulmonary-embolism summary carries the
+current state (`"beds_affected"`, `"beds_drifting"`,
+`"max_drift"`, per-bed `"pulmonary_embolism_active"`,
+`"pulmonary_embolism_until"`, and `"drift"`), the
+event totals (`"event_count"`, the full `"events"`
+history) and the ward pulmonary-embolism-hook totals
+(`"pulmonary_embolism_hooks"`: whether any hook is
+configured, how many deliveries were invoked, how
+many failed, how many retries were spent, and how
+many deliveries eventually landed) — in
+`GET /pulmonary-embolism`, every snapshot and
+WebSocket frame, and the run summary (`--summary`).
+The same retry rules as the NEWS2 hooks apply — a
+failed webhook POST is retried with backoff up to
+`"max_retries"` times, and the event records
+`"hook_retries"` and `"hook_final_status"` alongside
+`"hook_invoked"`. Hooks are off by default, so a ward
+with none configured behaves exactly as before. See
+`scenarios/pulmonary-embolism-hooks.json` for a
+runnable example: over a seeded 65-tick run bed 0's
+embolism starts at 5 s and is treated at 60 s —
+POSTed to the configured webhook, with 2 hook
+deliveries invoked and 0 failed against a stub server.
 
 ## Sepsis hooks
 
@@ -6930,5 +6999,17 @@ the hook totals.
   so the event targets beds directly with no device
   flag to gate on; in every snapshot, WebSocket frame,
   a `GET /pulmonary-embolism` endpoint, and the run
-  summary; no webhook hooks yet)
+  summary)
   — done in v0.112.0
+- Pulmonary-embolism hooks (when a patient starts
+  embolising or the embolism is treated, the ward
+  POSTs a `pulmonary_embolism_started` /
+  `pulmonary_embolism_ended` event to a configured
+  webhook and/or in-process callback, on the same
+  best-effort, never-fatal terms as the other chaos
+  hooks — with the pulmonary-embolism window, the
+  beds it covers, and the pulmonary-embolism drift
+  and recovery config; the event history and hook
+  totals in `GET /pulmonary-embolism`, every snapshot,
+  WebSocket frame, and the run summary)
+  — done in v0.113.0

@@ -30,6 +30,7 @@ from .alert_hooks import (
     validate_heat_exposure_hooks,
     validate_smoke_inhalation_hooks,
     validate_opioid_overdose_hooks,
+    validate_pulmonary_embolism_hooks,
     validate_staff_shortage_hooks,
     validate_stale_hooks,
     validate_trend_alert_hooks,
@@ -418,7 +419,7 @@ class Ward:
     snapshot to a JSONL file.
     """
 
-    def __init__(self, beds=12, rate_hz=1.0, profiles=None, chaos=None, seed=None, timeline=None, recorder=None, acuities=None, staffing=None, cleaning_s=30.0, meds=None, triage=None, discharge_planning=None, cleaning_capacity=None, discharge_readiness=None, oxygen=None, infusions=None, ventilators=None, dialysis=None, consciousness=None, consciousness_dynamics=None, news2_trend=None, trend_alert_hooks=None, escalation_hooks=None, boarding_full_hooks=None, wait_time_hooks=None, missed_dose_hooks=None, discharge_readiness_hooks=None, discharge_priority_hooks=None, oxygen_outage_hooks=None, power_outage_hooks=None, sensor_drift_hooks=None, bed_blocker_hooks=None, network_outage_hooks=None, medication_stockout_hooks=None, pump_failure_hooks=None, lab_delay_hooks=None, lab_overdue_hooks=None, ventilator_failure_hooks=None, dialysis_failure_hooks=None, cardiac_arrest_hooks=None, staff_shortage_hooks=None, partition_hooks=None, dropout_hooks=None, stale_hooks=None, sepsis_hooks=None, anaphylaxis_hooks=None, hemorrhage_hooks=None, cold_exposure_hooks=None, heat_exposure_hooks=None, smoke_inhalation_hooks=None, opioid_overdose_hooks=None, alarm_storm=None, alarm_storm_hooks=None, news2_staffing_escalation=None, labs=None):
+    def __init__(self, beds=12, rate_hz=1.0, profiles=None, chaos=None, seed=None, timeline=None, recorder=None, acuities=None, staffing=None, cleaning_s=30.0, meds=None, triage=None, discharge_planning=None, cleaning_capacity=None, discharge_readiness=None, oxygen=None, infusions=None, ventilators=None, dialysis=None, consciousness=None, consciousness_dynamics=None, news2_trend=None, trend_alert_hooks=None, escalation_hooks=None, boarding_full_hooks=None, wait_time_hooks=None, missed_dose_hooks=None, discharge_readiness_hooks=None, discharge_priority_hooks=None, oxygen_outage_hooks=None, power_outage_hooks=None, sensor_drift_hooks=None, bed_blocker_hooks=None, network_outage_hooks=None, medication_stockout_hooks=None, pump_failure_hooks=None, lab_delay_hooks=None, lab_overdue_hooks=None, ventilator_failure_hooks=None, dialysis_failure_hooks=None, cardiac_arrest_hooks=None, staff_shortage_hooks=None, partition_hooks=None, dropout_hooks=None, stale_hooks=None, sepsis_hooks=None, anaphylaxis_hooks=None, hemorrhage_hooks=None, cold_exposure_hooks=None, heat_exposure_hooks=None, smoke_inhalation_hooks=None, opioid_overdose_hooks=None, pulmonary_embolism_hooks=None, alarm_storm=None, alarm_storm_hooks=None, news2_staffing_escalation=None, labs=None):
         if not 1 <= beds <= 64:
             raise ValueError("beds must be 1..64")
         if rate_hz <= 0:
@@ -832,6 +833,23 @@ class Ward:
         # Every opioid-overdose hook event this run —
         # the audit trail for the opioid-overdose hooks.
         self.opioid_overdose_events = []
+        # Pulmonary-embolism hooks: one shared object for
+        # the whole ward (a webhook URL and/or an
+        # in-process callback), invoked when a pulmonary
+        # embolism starts or ends. Off by default. The
+        # ward owns the object: a pulmonary-embolism
+        # window is a per-bed event, but one hook config
+        # covers every bed — like the other per-bed chaos
+        # hooks — and the payload names the beds the event
+        # covers.
+        self.pulmonary_embolism_hooks = (
+            validate_pulmonary_embolism_hooks(
+                pulmonary_embolism_hooks
+            )
+        )
+        # Every pulmonary-embolism hook event this run —
+        # the audit trail for the pulmonary-embolism hooks.
+        self.pulmonary_embolism_events = []
         # Alarm-storm detection: how many alarms in how long
         # counts as a storm (defaults: 10 alarms in 60 s).
         # The detector watches the alarms the monitors raise
@@ -2416,6 +2434,59 @@ class Ward:
         }
         self.opioid_overdose_events.append(payload)
         result = self.opioid_overdose_hooks.fire(
+            dict(payload),
+            record=payload,
+        )
+        payload["hook_invoked"] = result["invoked"]
+        payload["hook_errors"] = result["errors"]
+
+    def _pulmonary_embolism_started(self, event, now):
+        """Fire the start hook for one pulmonary-embolism event.
+
+        Called by the chaos engine on the first tick inside the
+        event's window (see :meth:`chaos.ChaosEngine.apply`).
+        """
+        self._fire_pulmonary_embolism_event(
+            "pulmonary_embolism_started", event, now
+        )
+
+    def _pulmonary_embolism_ended(self, event, now):
+        """Fire the end hook for one pulmonary-embolism event.
+
+        Called by the chaos engine on the first tick after the
+        event's window closes — the embolism being treated.
+        """
+        self._fire_pulmonary_embolism_event(
+            "pulmonary_embolism_ended", event, now
+        )
+
+    def _fire_pulmonary_embolism_event(self, kind, event, now):
+        """Fire one per-bed pulmonary-embolism hook event.
+
+        The payload carries the event kind, the tick, the
+        pulmonary-embolism window (``at``, ``ends``,
+        ``duration``), the beds it covers, and the
+        pulmonary-embolism config — its drift rates and
+        its recovery rate — so a hook can tell the outside
+        world a patient is embolising and, on the end
+        event, that the embolism has been treated, and
+        know how fast the patient will drift and recover.
+        The event is recorded on the audit trail with
+        whether the hook was invoked for it, any
+        synchronous error, and the retries and final
+        delivery outcome.
+        """
+        payload = {
+            "event": kind,
+            "t": now,
+            "at": event.at,
+            "ends": event.end,
+            "duration": event.duration,
+            "beds": event.targets(self),
+            "pulmonary_embolism": dict(event.pulmonary_embolism),
+        }
+        self.pulmonary_embolism_events.append(payload)
+        result = self.pulmonary_embolism_hooks.fire(
             dict(payload),
             record=payload,
         )
@@ -5319,6 +5390,20 @@ class Ward:
         can see at a glance how far the ward's
         embolising patients have drifted and how far
         they still have to recover.
+        ``event_count`` counts every pulmonary-embolism
+        hook event this run — embolisms starting and
+        embolisms being treated — and ``events`` lists
+        them, each with the tick, the pulmonary-embolism
+        window, the beds it covers, and whether the
+        ward's hooks were invoked for it
+        (``hook_invoked``) and the retries and final
+        delivery outcome (``hook_retries``,
+        ``hook_final_status``);
+        ``pulmonary_embolism_hooks`` carries the hook
+        totals: whether any hook is configured, how many
+        hook deliveries were invoked, how many failed,
+        how many retries were spent, and how many
+        deliveries eventually landed.
         """
         beds = [
             m.pulmonary_embolism_detail(self.elapsed)
@@ -5341,6 +5426,16 @@ class Ward:
                 1 for b in beds if b["drifting"]
             ),
             "max_drift": max_drift,
+            "event_count": len(
+                self.pulmonary_embolism_events
+            ),
+            "events": [
+                dict(e)
+                for e in self.pulmonary_embolism_events
+            ],
+            "pulmonary_embolism_hooks": (
+                self.pulmonary_embolism_hooks.summary()
+            ),
         }
 
     def lab_delay_summary(self):

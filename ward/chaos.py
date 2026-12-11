@@ -1429,6 +1429,13 @@ class ChaosEngine:
         # beds is a new event, so it fires again.
         self._opioid_overdose_started = set()
         self._opioid_overdose_ended = set()
+        # Pulmonary-embolism events fire their start hook
+        # once, on the first tick inside the window, and
+        # their end hook once, on the first tick after it
+        # — a second pulmonary-embolism window on the same
+        # beds is a new event, so it fires again.
+        self._pulmonary_embolism_started = set()
+        self._pulmonary_embolism_ended = set()
 
     def stockouts(self, ward, now):
         """Active pharmacy stockouts: ``{bed_id: {med, ...}}``.
@@ -1843,6 +1850,28 @@ class ChaosEngine:
                 ):
                     self._opioid_overdose_ended.add(id(ev))
                     ward._opioid_overdose_ended(ev, now)
+            # Pulmonary embolism: the start hook fires once,
+            # on the first tick inside the window, and the
+            # end hook once, on the first tick after it —
+            # so scenario code hears the embolism start and
+            # the embolism being treated exactly once per
+            # event, even across a run that ticks past the
+            # end. The check runs before the active gate
+            # below, so an end is caught on the tick the
+            # window closes. A pulmonary-embolism window is
+            # per-bed, so the payload names the beds the
+            # event covers, not the whole ward.
+            if ev.type == "pulmonary_embolism":
+                if ev.active(now):
+                    if id(ev) not in self._pulmonary_embolism_started:
+                        self._pulmonary_embolism_started.add(id(ev))
+                        ward._pulmonary_embolism_started(ev, now)
+                elif (
+                    id(ev) in self._pulmonary_embolism_started
+                    and id(ev) not in self._pulmonary_embolism_ended
+                ):
+                    self._pulmonary_embolism_ended.add(id(ev))
+                    ward._pulmonary_embolism_ended(ev, now)
             # Staff shortage: the start hook fires once, on the
             # first tick inside the window, and the end hook
             # once, on the first tick after it — so scenario

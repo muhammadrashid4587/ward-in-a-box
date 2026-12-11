@@ -81,14 +81,17 @@ inhalation starting or ending — fires the ward's
 ``smoke_inhalation_hooks``; a patient
 overdosing on opioids or the overdose being reversed —
 an opioid overdose starting or ending — fires the ward's
-``opioid_overdose_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+``opioid_overdose_hooks``; a patient embolising or the
+embolism being treated — a pulmonary embolism starting
+or ending — fires the ward's
+``pulmonary_embolism_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All thirty-one share
+All thirty-two share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -562,6 +565,19 @@ def validate_opioid_overdose_hooks(value):
     )
 
 
+def validate_pulmonary_embolism_hooks(value):
+    """Normalize a pulmonary-embolism hook config (see
+    :func:`_validate_hooks`).
+
+    Fires when a pulmonary embolism starts or ends —
+    when a patient embolises and when the embolism is
+    treated — rather than when a NEWS2 event fires.
+    """
+    return _validate_hooks(
+        value, "pulmonary-embolism", "pulmonary_embolism_hooks"
+    )
+
+
 def validate_alarm_storm_hooks(value):
     """Normalize an alarm-storm hook config (see
     :func:`_validate_hooks`).
@@ -591,7 +607,8 @@ class AlertHooks:
     ``"dropout"``, ``"stale"``, ``"sepsis"``,
     ``"anaphylaxis"``, ``"hemorrhage"``, ``"cold-exposure"``,
     ``"heat-exposure"``, ``"smoke-inhalation"``,
-    ``"opioid-overdose"``, or ``"alarm-storm"``); it changes
+    ``"opioid-overdose"``, ``"pulmonary-embolism"``, or
+    ``"alarm-storm"``); it changes
     nothing about delivery.
     """
 

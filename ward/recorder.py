@@ -1612,9 +1612,13 @@ def summarize(path):
         # Pulmonary-embolism totals from the last tick:
         # how many beds have a patient embolising, how
         # many are drifting, the largest drift per vital,
-        # and each drifting bed's drift — so a run's
-        # pulmonary embolisms and their clinical cost are
-        # visible without replaying every tick.
+        # and each drifting bed's drift — plus how many
+        # pulmonary-embolism hook events fired this run,
+        # and whether the pulmonary-embolism hooks are
+        # configured and how many hook deliveries were
+        # invoked, failed, retried, and delivered — so a
+        # run's pulmonary embolisms and their clinical
+        # cost are visible without replaying every tick.
         "pulmonary_embolism": (
             {
                 "beds_affected": (
@@ -1631,6 +1635,21 @@ def summarize(path):
                     for b in last_pulmonary_embolism["beds"]
                     if b["drifting"]
                 },
+                "event_count": last_pulmonary_embolism.get(
+                    "event_count", 0
+                ),
+                "pulmonary_embolism_hooks": (
+                    last_pulmonary_embolism.get(
+                        "pulmonary_embolism_hooks",
+                        {
+                            "configured": False,
+                            "invoked": 0,
+                            "failed": 0,
+                            "retries": 0,
+                            "delivered": 0,
+                        },
+                    )
+                ),
             }
             if last_pulmonary_embolism is not None
             else None
