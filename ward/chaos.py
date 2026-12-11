@@ -1057,6 +1057,13 @@ class ChaosEngine:
         # event, so it fires again.
         self._anaphylaxis_started = set()
         self._anaphylaxis_ended = set()
+        # Hemorrhage events fire their start hook once, on
+        # the first tick inside the window, and their end
+        # hook once, on the first tick after it — a second
+        # hemorrhage window on the same beds is a new
+        # event, so it fires again.
+        self._hemorrhage_started = set()
+        self._hemorrhage_ended = set()
 
     def stockouts(self, ward, now):
         """Active pharmacy stockouts: ``{bed_id: {med, ...}}``.
@@ -1361,6 +1368,28 @@ class ChaosEngine:
                 ):
                     self._anaphylaxis_ended.add(id(ev))
                     ward._anaphylaxis_ended(ev, now)
+            # Hemorrhage: the start hook fires once, on the
+            # first tick inside the window, and the end hook
+            # once, on the first tick after it — so scenario
+            # code hears the bleeding start and the bleeding
+            # being controlled exactly once per event, even
+            # across a run that ticks past the end. The
+            # check runs before the active gate below, so an
+            # end is caught on the tick the window closes.
+            # A hemorrhage window is per-bed, so the
+            # payload names the beds the event covers, not
+            # the whole ward.
+            if ev.type == "hemorrhage":
+                if ev.active(now):
+                    if id(ev) not in self._hemorrhage_started:
+                        self._hemorrhage_started.add(id(ev))
+                        ward._hemorrhage_started(ev, now)
+                elif (
+                    id(ev) in self._hemorrhage_started
+                    and id(ev) not in self._hemorrhage_ended
+                ):
+                    self._hemorrhage_ended.add(id(ev))
+                    ward._hemorrhage_ended(ev, now)
             # Staff shortage: the start hook fires once, on the
             # first tick inside the window, and the end hook
             # once, on the first tick after it — so scenario
