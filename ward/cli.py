@@ -30,6 +30,7 @@ from .alert_hooks import (
     validate_smoke_inhalation_hooks,
     validate_opioid_overdose_hooks,
     validate_pulmonary_embolism_hooks,
+    validate_stroke_hooks,
     validate_staff_shortage_hooks,
     validate_stale_hooks,
     validate_trend_alert_hooks,
@@ -644,6 +645,18 @@ def load_scenario(path):
             raise ValueError(
                 "pulmonary_embolism_hooks: %s" % e
             )
+    stroke_hooks = None
+    if "stroke_hooks" in data:
+        if not isinstance(data["stroke_hooks"], dict):
+            raise ValueError(
+                "stroke_hooks must be an object"
+            )
+        try:
+            stroke_hooks = validate_stroke_hooks(
+                data["stroke_hooks"]
+            )
+        except ValueError as e:
+            raise ValueError("stroke_hooks: %s" % e)
     staff_shortage_hooks = None
     if "staff_shortage_hooks" in data:
         if not isinstance(data["staff_shortage_hooks"], dict):
@@ -748,6 +761,7 @@ def load_scenario(path):
         "smoke_inhalation_hooks": smoke_inhalation_hooks,
         "opioid_overdose_hooks": opioid_overdose_hooks,
         "pulmonary_embolism_hooks": pulmonary_embolism_hooks,
+        "stroke_hooks": stroke_hooks,
         "staff_shortage_hooks": staff_shortage_hooks,
         "partition_hooks": partition_hooks,
         "dropout_hooks": dropout_hooks,
@@ -823,6 +837,7 @@ def build_ward(cfg, seed=None, recorder=None):
         pulmonary_embolism_hooks=cfg.get(
             "pulmonary_embolism_hooks"
         ),
+        stroke_hooks=cfg.get("stroke_hooks"),
         staff_shortage_hooks=cfg.get(
             "staff_shortage_hooks"
         ),

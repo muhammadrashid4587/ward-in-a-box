@@ -84,14 +84,16 @@ an opioid overdose starting or ending — fires the ward's
 ``opioid_overdose_hooks``; a patient embolising or the
 embolism being treated — a pulmonary embolism starting
 or ending — fires the ward's
-``pulmonary_embolism_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+``pulmonary_embolism_hooks``; a patient having a
+stroke or the stroke being treated — a stroke starting
+or ending — fires the ward's ``stroke_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All thirty-two share
+All thirty-three share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -576,6 +578,17 @@ def validate_pulmonary_embolism_hooks(value):
     return _validate_hooks(
         value, "pulmonary-embolism", "pulmonary_embolism_hooks"
     )
+
+
+def validate_stroke_hooks(value):
+    """Normalize a stroke hook config (see
+    :func:`_validate_hooks`).
+
+    Fires when a stroke starts or ends — when a patient
+    has a stroke and when the stroke is treated —
+    rather than when a NEWS2 event fires.
+    """
+    return _validate_hooks(value, "stroke", "stroke_hooks")
 
 
 def validate_alarm_storm_hooks(value):
