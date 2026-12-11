@@ -1130,6 +1130,13 @@ class ChaosEngine:
         # event, so it fires again.
         self._hemorrhage_started = set()
         self._hemorrhage_ended = set()
+        # Cold-exposure events fire their start hook once, on
+        # the first tick inside the window, and their end
+        # hook once, on the first tick after it — a second
+        # cold-exposure window on the same beds is a new
+        # event, so it fires again.
+        self._cold_exposure_started = set()
+        self._cold_exposure_ended = set()
 
     def stockouts(self, ward, now):
         """Active pharmacy stockouts: ``{bed_id: {med, ...}}``.
@@ -1456,6 +1463,28 @@ class ChaosEngine:
                 ):
                     self._hemorrhage_ended.add(id(ev))
                     ward._hemorrhage_ended(ev, now)
+            # Cold exposure: the start hook fires once, on
+            # the first tick inside the window, and the end hook
+            # once, on the first tick after it — so scenario
+            # code hears the exposure start and the patient
+            # being rewarmed exactly once per event, even
+            # across a run that ticks past the end. The
+            # check runs before the active gate below, so an
+            # end is caught on the tick the window closes.
+            # A cold-exposure window is per-bed, so the
+            # payload names the beds the event covers, not
+            # the whole ward.
+            if ev.type == "cold_exposure":
+                if ev.active(now):
+                    if id(ev) not in self._cold_exposure_started:
+                        self._cold_exposure_started.add(id(ev))
+                        ward._cold_exposure_started(ev, now)
+                elif (
+                    id(ev) in self._cold_exposure_started
+                    and id(ev) not in self._cold_exposure_ended
+                ):
+                    self._cold_exposure_ended.add(id(ev))
+                    ward._cold_exposure_ended(ev, now)
             # Staff shortage: the start hook fires once, on the
             # first tick inside the window, and the end hook
             # once, on the first tick after it — so scenario

@@ -40,6 +40,7 @@ from ward.alert_hooks import (
     validate_sepsis_hooks,
     validate_anaphylaxis_hooks,
     validate_hemorrhage_hooks,
+    validate_cold_exposure_hooks,
     validate_staff_shortage_hooks,
     validate_stale_hooks,
     validate_trend_alert_hooks,
@@ -26255,6 +26256,14 @@ class TestColdExposure(unittest.TestCase):
                         "temperature": -1.08,
                     }
                 },
+                "event_count": 1,
+                "cold_exposure_hooks": {
+                    "configured": False,
+                    "invoked": 0,
+                    "failed": 0,
+                    "retries": 0,
+                    "delivered": 0,
+                },
             },
         )
 
@@ -26303,6 +26312,362 @@ class TestColdExposure(unittest.TestCase):
         snaps2 = [ward2.tick() for _ in range(200)]
         self.assertEqual(snaps, snaps2)
 
+
+class TestColdExposureHooks(unittest.TestCase):
+    # Cold-exposure hooks: a patient being left exposed to
+    # the cold or being rewarmed fires the ward's
+    # cold_exposure_hooks —
+    # the same webhook/callback machinery as the NEWS2 hooks
+    # — so something outside the ward hears a patient
+    # cool and stabilise on treatment. A callback can use
+    # the start to page the team with the warming blanket:
+    # the patient is cooling now, and will keep drifting
+    # until they are rewarmed.
+    COLD = {
+        "drift": {"heart_rate": -0.5, "resp_rate": -0.1,
+                  "systolic": -0.3, "temperature": -0.03},
+        "recovery_rate": 0.25,
+    }
+
+    def _cold_exposure_hook_ward(self, hooks=None):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "cold_exposure",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    cold_exposure=self.COLD,
+                )
+            ],
+            seed=42,
+            cold_exposure_hooks=hooks,
+        )
+
+    def test_validate_cold_exposure_hooks(self):
+        hooks = validate_cold_exposure_hooks(None)
+        self.assertIsInstance(hooks, TrendAlertHooks)
+        self.assertFalse(hooks.configured)
+        self.assertEqual(hooks.kind, "cold-exposure")
+        custom = validate_cold_exposure_hooks(
+            {"webhook_url": "https://example.invalid/hooks", "timeout_s": 2}
+        )
+        self.assertTrue(custom.configured)
+        self.assertEqual(custom.kind, "cold-exposure")
+        self.assertEqual(custom.timeout_s, 2.0)
+        seen = []
+        append = seen.append
+        cb = validate_cold_exposure_hooks({"callback": append})
+        self.assertTrue(cb.configured)
+        self.assertIs(cb.callback, append)
+        with self.assertRaises(ValueError):
+            validate_cold_exposure_hooks(
+                {"webhook_url": "ftp://x/hooks"}
+            )
+        with self.assertRaises(ValueError):
+            validate_cold_exposure_hooks({"callback": "not callable"})
+        with self.assertRaises(ValueError):
+            validate_cold_exposure_hooks({"timeout_s": 0})
+        with self.assertRaises(ValueError):
+            validate_cold_exposure_hooks({"url": "http://x/hooks"})
+        with self.assertRaises(ValueError):
+            validate_cold_exposure_hooks("http://x/hooks")
+
+    def test_hooks_off_by_default(self):
+        # No hooks configured: the patient is still exposed
+        # and still rewarmed, and each event is
+        # recorded with no hook invoked.
+        ward = self._cold_exposure_hook_ward()
+        self.assertFalse(ward.cold_exposure_hooks.configured)
+        for _ in range(65):
+            ward.tick()
+        summary = ward.cold_exposure_summary()
+        self.assertEqual(summary["event_count"], 2)
+        self.assertEqual(
+            [
+                (e["event"], e["t"])
+                for e in summary["events"]
+            ],
+            [
+                ("cold_exposure_started", 5.0),
+                ("cold_exposure_ended", 60.0),
+            ],
+        )
+        for event in summary["events"]:
+            self.assertFalse(event["hook_invoked"])
+            self.assertEqual(event["hook_errors"], [])
+            self.assertEqual(event["hook_retries"], 0)
+            self.assertEqual(
+                event["hook_final_status"], "not_invoked"
+            )
+        self.assertEqual(
+            summary["cold_exposure_hooks"],
+            {"configured": False, "invoked": 0, "failed": 0, "retries": 0, "delivered": 0},
+        )
+        self.assertEqual(
+            ward.snapshot()["cold_exposure"]["event_count"], 2
+        )
+
+    def test_callback_hook_fires_for_start_and_end(self):
+        seen = []
+        ward = self._cold_exposure_hook_ward({"callback": seen.append})
+        self.assertTrue(ward.cold_exposure_hooks.configured)
+        snap = None
+        for _ in range(65):
+            snap = ward.tick()
+        # Two events over the run: the exposure starts at
+        # 5 s and the patient is rewarmed at 60 s. The vitals
+        # drift every tick in between, but the exposure fires
+        # once on start and once on end, not once a tick.
+        self.assertEqual(
+            [(p["event"], p["t"]) for p in seen],
+            [
+                ("cold_exposure_started", 5.0),
+                ("cold_exposure_ended", 60.0),
+            ],
+        )
+        start, end = seen
+        self.assertEqual(
+            {k: v for k, v in start.items() if k != "hook_retries"
+             and k != "hook_final_status"},
+            {
+                "event": "cold_exposure_started",
+                "t": 5.0,
+                "at": 5.0,
+                "ends": 60.0,
+                "duration": 55,
+                "beds": [0],
+                "cold_exposure": self.COLD,
+            },
+        )
+        self.assertEqual(end["event"], "cold_exposure_ended")
+        self.assertEqual(end["t"], 60.0)
+        self.assertEqual(end["beds"], [0])
+        self.assertEqual(end["cold_exposure"], self.COLD)
+        # Every event records the invocation.
+        summary = ward.cold_exposure_summary()
+        self.assertEqual(summary["event_count"], 2)
+        for event in summary["events"]:
+            self.assertTrue(event["hook_invoked"])
+            self.assertEqual(event["hook_errors"], [])
+            self.assertEqual(event["hook_final_status"], "delivered")
+        self.assertEqual(
+            summary["cold_exposure_hooks"],
+            {"configured": True, "invoked": 2, "failed": 0, "retries": 0, "delivered": 2},
+        )
+        # The exposure really ran: at the end of the run the
+        # patient is stabilising, the drift is shrinking back
+        # toward zero, and no bed is still exposed.
+        self.assertEqual(summary["beds_affected"], 0)
+        self.assertFalse(snap["cold_exposure"]["beds"][0]["cold_exposure_active"])
+
+    def test_cold_exposure_window_drifts_the_patient(self):
+        # While the window is open the bed's patient is
+        # exposed and the cold_exposure alarm is raised; bed 1
+        # keeps ticking untouched.
+        ward = self._cold_exposure_hook_ward()
+        live = None
+        for _ in range(4):
+            live = ward.tick()
+        self.assertEqual(live["beds"][0]["cold_exposure_drift"], {})
+        self.assertNotIn("cold_exposure", live["beds"][0]["alarms"])
+        exposed = None
+        for _ in range(6):
+            exposed = ward.tick()
+        self.assertIn(
+            "cold_exposure", exposed["beds"][0]["alarms"]
+        )
+        self.assertNotIn(
+            "cold_exposure", exposed["beds"][1]["alarms"]
+        )
+        self.assertEqual(
+            exposed["beds"][0]["cold_exposure_drift"],
+            {"heart_rate": -3.0, "resp_rate": -0.6,
+             "systolic": -1.8, "temperature": -0.18},
+        )
+        summary = ward.cold_exposure_summary()
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertTrue(summary["beds"][0]["cold_exposure_active"])
+        self.assertEqual(summary["beds"][0]["cold_exposure_until"], 60.0)
+
+    def test_start_and_end_fire_again_for_a_second_window(self):
+        # Two cold-exposure windows on the same bed: the start
+        # and the end fire once per window — the engine tracks
+        # each event separately, so the second window fires
+        # again.
+        seen = []
+        ward = Ward(
+            beds=1,
+            profiles=["stable"],
+            chaos=[
+                ChaosEvent(
+                    "cold_exposure",
+                    at=5,
+                    duration=10,
+                    bed=0,
+                    cold_exposure=self.COLD,
+                ),
+                ChaosEvent(
+                    "cold_exposure",
+                    at=30,
+                    duration=10,
+                    bed=0,
+                    cold_exposure=self.COLD,
+                ),
+            ],
+            seed=42,
+            cold_exposure_hooks={"callback": seen.append},
+        )
+        for _ in range(45):
+            ward.tick()
+        self.assertEqual(
+            [(p["event"], p["t"]) for p in seen],
+            [
+                ("cold_exposure_started", 5.0),
+                ("cold_exposure_ended", 15.0),
+                ("cold_exposure_started", 30.0),
+                ("cold_exposure_ended", 40.0),
+            ],
+        )
+        self.assertEqual(
+            ward.cold_exposure_summary()[
+                "cold_exposure_hooks"
+            ],
+            {"configured": True, "invoked": 4, "failed": 0, "retries": 0, "delivered": 4},
+        )
+
+    def test_callback_failure_is_not_fatal(self):
+        def boom(payload):
+            raise ValueError("warming team is down")
+
+        ward = self._cold_exposure_hook_ward({"callback": boom})
+        for _ in range(5):
+            ward.tick()  # t=5: the window opens, hook raises
+        snap = ward.tick()  # t=6: the tick still completes
+        self.assertIn("cold_exposure", snap["beds"][0]["alarms"])
+        event = ward.cold_exposure_summary()["events"][0]
+        self.assertEqual(event["event"], "cold_exposure_started")
+        self.assertTrue(event["hook_invoked"])
+        self.assertEqual(event["hook_errors"], ["warming team is down"])
+        self.assertEqual(event["hook_final_status"], "failed")
+        summary = ward.cold_exposure_summary()[
+            "cold_exposure_hooks"
+        ]
+        self.assertEqual(summary["invoked"], 1)
+        self.assertEqual(summary["failed"], 1)
+
+    def test_webhook_posts_to_stub_server(self):
+        server, port, received = capture_server()
+        try:
+            ward = self._cold_exposure_hook_ward(
+                {"webhook_url": "http://127.0.0.1:%d/hooks" % port}
+            )
+            for _ in range(65):
+                ward.tick()
+            self.assertTrue(ward.cold_exposure_hooks.wait(timeout=5))
+            self.assertEqual(len(received), 2)
+            payloads = sorted(
+                (json.loads(r[2]) for r in received),
+                key=lambda p: p["t"],
+            )
+            self.assertEqual(
+                [(p["event"], p["t"]) for p in payloads],
+                [
+                    ("cold_exposure_started", 5.0),
+                    ("cold_exposure_ended", 60.0),
+                ],
+            )
+            path, content_type, body = received[0]
+            self.assertEqual(path, "/hooks")
+            self.assertEqual(content_type, "application/json")
+            start = [p for p in payloads if p["event"] == "cold_exposure_started"][0]
+            self.assertEqual(start["beds"], [0])
+            self.assertEqual(start["cold_exposure"], self.COLD)
+            summary = ward.cold_exposure_summary()
+            self.assertEqual(
+                summary["cold_exposure_hooks"],
+                {"configured": True, "invoked": 2, "failed": 0, "retries": 0, "delivered": 2},
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_scenario_cold_exposure_hooks(self):
+        cfg = load_scenario(
+            os.path.join(
+                HERE, "..", "scenarios", "cold-exposure-hooks.json"
+            )
+        )
+        self.assertTrue(cfg["cold_exposure_hooks"].configured)
+        server, port, received = capture_server()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        try:
+            # The scenario's URL is a placeholder; point it at
+            # the stub server for this run.
+            cfg["cold_exposure_hooks"] = (
+                validate_cold_exposure_hooks(
+                    {"webhook_url": "http://127.0.0.1:%d/hooks" % port}
+                )
+            )
+            ward = build_ward(cfg, seed=42)
+            with Recorder(path, ward.beds, ward.rate_hz, seed=42) as rec:
+                ward.recorder = rec
+                for _ in range(65):
+                    snap = ward.tick()
+            self.assertTrue(ward.cold_exposure_hooks.wait(timeout=5))
+            # Two events over the run: the exposure starts at
+            # 5 s and the patient is rewarmed at 60 s. The
+            # deliveries
+            # run in separate daemon threads, so their arrival
+            # order at the stub is not guaranteed — sort by
+            # event time before asserting.
+            self.assertEqual(len(received), 2)
+            payloads = sorted(
+                (json.loads(r[2]) for r in received),
+                key=lambda p: p["t"],
+            )
+            self.assertEqual(
+                [
+                    (p["event"], p["t"], p.get("bed"))
+                    for p in payloads
+                ],
+                [
+                    ("cold_exposure_started", 5.0, None),
+                    ("cold_exposure_ended", 60.0, None),
+                ],
+            )
+            # Every event records that its hook was invoked.
+            for event in snap["cold_exposure"]["events"]:
+                self.assertTrue(event["hook_invoked"])
+            summary = ward.cold_exposure_summary()
+            self.assertEqual(summary["event_count"], 2)
+            self.assertEqual(
+                summary["cold_exposure_hooks"],
+                {"configured": True, "invoked": 2, "failed": 0, "retries": 0, "delivered": 2},
+            )
+            # The run summary carries the event count and the
+            # hook totals from the last tick — but only as of
+            # that tick: the snapshot in the file was recorded
+            # before the last delivery settled, so delivered is
+            # read from the live summary above, not from here.
+            run = summarize(path)
+            self.assertEqual(run["cold_exposure"]["event_count"], 2)
+            self.assertTrue(
+                run["cold_exposure"]["cold_exposure_hooks"][
+                    "configured"
+                ]
+            )
+            self.assertEqual(
+                run["cold_exposure"]["cold_exposure_hooks"][
+                    "invoked"
+                ],
+                2,
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
 
 if __name__ == "__main__":
     unittest.main()

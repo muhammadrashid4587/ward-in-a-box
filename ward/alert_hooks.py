@@ -69,14 +69,17 @@ allergic reaction taking hold or the patient stabilising
 again — an anaphylaxis reaction starting or ending — fires
 the ward's ``anaphylaxis_hooks``; a patient's bleeding
 starting or being controlled — a hemorrhage starting or
-ending — fires the ward's ``hemorrhage_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+ending — fires the ward's ``hemorrhage_hooks``; a patient
+being left exposed to the cold or being rewarmed — a cold
+exposure starting or ending — fires the ward's
+``cold_exposure_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All twenty-seven share
+All twenty-eight share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -496,6 +499,20 @@ def validate_hemorrhage_hooks(value):
     )
 
 
+def validate_cold_exposure_hooks(value):
+    """Normalize a cold-exposure hook config (see
+    :func:`_validate_hooks`).
+
+    Fires when a cold exposure starts or ends — when a
+    patient is left exposed to the cold and when the
+    patient is rewarmed — rather than when a NEWS2 event
+    fires.
+    """
+    return _validate_hooks(
+        value, "cold-exposure", "cold_exposure_hooks"
+    )
+
+
 def validate_alarm_storm_hooks(value):
     """Normalize an alarm-storm hook config (see
     :func:`_validate_hooks`).
@@ -523,7 +540,8 @@ class AlertHooks:
     ``"ventilator-failure"``, ``"dialysis-failure"``,
     ``"cardiac-arrest"``, ``"staff-shortage"``, ``"partition"``,
     ``"dropout"``, ``"stale"``, ``"sepsis"``,
-    ``"anaphylaxis"``, ``"hemorrhage"``, or ``"alarm-storm"``); it changes
+    ``"anaphylaxis"``, ``"hemorrhage"``, ``"cold-exposure"``, or
+    ``"alarm-storm"``); it changes
     nothing about delivery.
     """
 

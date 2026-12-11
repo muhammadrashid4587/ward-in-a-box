@@ -1426,7 +1426,11 @@ def summarize(path):
         # Cold-exposure totals from the last tick: how many
         # beds have a patient exposed to the cold, how many
         # are drifting, the largest drift per vital, and each
-        # drifting bed's drift — so a run's cold exposures
+        # drifting bed's drift — plus how many cold-exposure
+        # hook events fired this run, and whether the
+        # cold-exposure hooks are configured and how many hook
+        # deliveries were invoked, failed, retried, and
+        # delivered — so a run's cold exposures
         # and their clinical cost are visible without
         # replaying every tick.
         "cold_exposure": (
@@ -1443,6 +1447,21 @@ def summarize(path):
                     for b in last_cold_exposure["beds"]
                     if b["drifting"]
                 },
+                "event_count": last_cold_exposure.get(
+                    "event_count", 0
+                ),
+                "cold_exposure_hooks": (
+                    last_cold_exposure.get(
+                        "cold_exposure_hooks",
+                        {
+                            "configured": False,
+                            "invoked": 0,
+                            "failed": 0,
+                            "retries": 0,
+                            "delivered": 0,
+                        },
+                    )
+                ),
             }
             if last_cold_exposure is not None
             else None
