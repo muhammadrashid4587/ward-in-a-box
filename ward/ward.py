@@ -32,6 +32,7 @@ from .alert_hooks import (
     validate_opioid_overdose_hooks,
     validate_pulmonary_embolism_hooks,
     validate_stroke_hooks,
+    validate_hypoglycemia_hooks,
     validate_staff_shortage_hooks,
     validate_stale_hooks,
     validate_trend_alert_hooks,
@@ -420,7 +421,7 @@ class Ward:
     snapshot to a JSONL file.
     """
 
-    def __init__(self, beds=12, rate_hz=1.0, profiles=None, chaos=None, seed=None, timeline=None, recorder=None, acuities=None, staffing=None, cleaning_s=30.0, meds=None, triage=None, discharge_planning=None, cleaning_capacity=None, discharge_readiness=None, oxygen=None, infusions=None, ventilators=None, dialysis=None, consciousness=None, consciousness_dynamics=None, news2_trend=None, trend_alert_hooks=None, escalation_hooks=None, boarding_full_hooks=None, wait_time_hooks=None, missed_dose_hooks=None, discharge_readiness_hooks=None, discharge_priority_hooks=None, oxygen_outage_hooks=None, power_outage_hooks=None, sensor_drift_hooks=None, bed_blocker_hooks=None, network_outage_hooks=None, medication_stockout_hooks=None, pump_failure_hooks=None, lab_delay_hooks=None, lab_overdue_hooks=None, ventilator_failure_hooks=None, dialysis_failure_hooks=None, cardiac_arrest_hooks=None, staff_shortage_hooks=None, partition_hooks=None, dropout_hooks=None, stale_hooks=None, sepsis_hooks=None, anaphylaxis_hooks=None, hemorrhage_hooks=None, cold_exposure_hooks=None, heat_exposure_hooks=None, smoke_inhalation_hooks=None, opioid_overdose_hooks=None, pulmonary_embolism_hooks=None, stroke_hooks=None, alarm_storm=None, alarm_storm_hooks=None, news2_staffing_escalation=None, labs=None):
+    def __init__(self, beds=12, rate_hz=1.0, profiles=None, chaos=None, seed=None, timeline=None, recorder=None, acuities=None, staffing=None, cleaning_s=30.0, meds=None, triage=None, discharge_planning=None, cleaning_capacity=None, discharge_readiness=None, oxygen=None, infusions=None, ventilators=None, dialysis=None, consciousness=None, consciousness_dynamics=None, news2_trend=None, trend_alert_hooks=None, escalation_hooks=None, boarding_full_hooks=None, wait_time_hooks=None, missed_dose_hooks=None, discharge_readiness_hooks=None, discharge_priority_hooks=None, oxygen_outage_hooks=None, power_outage_hooks=None, sensor_drift_hooks=None, bed_blocker_hooks=None, network_outage_hooks=None, medication_stockout_hooks=None, pump_failure_hooks=None, lab_delay_hooks=None, lab_overdue_hooks=None, ventilator_failure_hooks=None, dialysis_failure_hooks=None, cardiac_arrest_hooks=None, staff_shortage_hooks=None, partition_hooks=None, dropout_hooks=None, stale_hooks=None, sepsis_hooks=None, anaphylaxis_hooks=None, hemorrhage_hooks=None, cold_exposure_hooks=None, heat_exposure_hooks=None, smoke_inhalation_hooks=None, opioid_overdose_hooks=None, pulmonary_embolism_hooks=None, stroke_hooks=None, hypoglycemia_hooks=None, alarm_storm=None, alarm_storm_hooks=None, news2_staffing_escalation=None, labs=None):
         if not 1 <= beds <= 64:
             raise ValueError("beds must be 1..64")
         if rate_hz <= 0:
@@ -865,6 +866,24 @@ class Ward:
         # Every stroke hook event this run — the audit
         # trail for the stroke hooks.
         self.stroke_events = []
+        # Hypoglycemia hooks: one shared object for
+        # the whole ward (a webhook URL and/or an
+        # in-process callback), invoked when a
+        # hypoglycemia starts or ends. Off by
+        # default. The ward owns the object: a
+        # hypoglycemia window is a per-bed event,
+        # but one hook config covers every bed —
+        # like the other per-bed chaos hooks — and
+        # the payload names the beds the event
+        # covers.
+        self.hypoglycemia_hooks = (
+            validate_hypoglycemia_hooks(
+                hypoglycemia_hooks
+            )
+        )
+        # Every hypoglycemia hook event this run —
+        # the audit trail for the hypoglycemia hooks.
+        self.hypoglycemia_events = []
         # Alarm-storm detection: how many alarms in how long
         # counts as a storm (defaults: 10 alarms in 60 s).
         # The detector watches the alarms the monitors raise
@@ -2554,6 +2573,59 @@ class Ward:
         }
         self.stroke_events.append(payload)
         result = self.stroke_hooks.fire(
+            dict(payload),
+            record=payload,
+        )
+        payload["hook_invoked"] = result["invoked"]
+        payload["hook_errors"] = result["errors"]
+
+    def _hypoglycemia_started(self, event, now):
+        """Fire the start hook for one hypoglycemia event.
+
+        Called by the chaos engine on the first tick inside the
+        event's window (see :meth:`chaos.ChaosEngine.apply`).
+        """
+        self._fire_hypoglycemia_event(
+            "hypoglycemia_started", event, now
+        )
+
+    def _hypoglycemia_ended(self, event, now):
+        """Fire the end hook for one hypoglycemia event.
+
+        Called by the chaos engine on the first tick after the
+        event's window closes — glucose being given.
+        """
+        self._fire_hypoglycemia_event(
+            "hypoglycemia_ended", event, now
+        )
+
+    def _fire_hypoglycemia_event(self, kind, event, now):
+        """Fire one per-bed hypoglycemia hook event.
+
+        The payload carries the event kind, the tick, the
+        hypoglycemia window (``at``, ``ends``,
+        ``duration``), the beds it covers, and the
+        hypoglycemia config — its drift rates and its
+        recovery rate — so a hook can tell the outside
+        world a patient's blood glucose has crashed and,
+        on the end event, that glucose has been given,
+        and know how fast the patient will drift and
+        recover. The event is recorded on the audit trail
+        with whether the hook was invoked for it, any
+        synchronous error, and the retries and final
+        delivery outcome.
+        """
+        payload = {
+            "event": kind,
+            "t": now,
+            "at": event.at,
+            "ends": event.end,
+            "duration": event.duration,
+            "beds": event.targets(self),
+            "hypoglycemia": dict(event.hypoglycemia),
+        }
+        self.hypoglycemia_events.append(payload)
+        result = self.hypoglycemia_hooks.fire(
             dict(payload),
             record=payload,
         )
@@ -5576,6 +5648,19 @@ class Ward:
         client can see at a glance how far the ward's
         hypoglycemic patients have drifted and how far
         they still have to recover.
+        ``event_count`` counts every hypoglycemia hook
+        event this run — hypoglycemias starting and
+        glucose being given — and ``events`` lists them,
+        each with the tick, the hypoglycemia window, the
+        beds it covers, and whether the ward's hooks
+        were invoked for it (``hook_invoked``) and the
+        retries and final delivery outcome
+        (``hook_retries``, ``hook_final_status``);
+        ``hypoglycemia_hooks`` carries the hook totals:
+        whether any hook is configured, how many hook
+        deliveries were invoked, how many failed, how
+        many retries were spent, and how many deliveries
+        eventually landed.
         """
         beds = [
             m.hypoglycemia_detail(self.elapsed)
@@ -5596,6 +5681,13 @@ class Ward:
                 1 for b in beds if b["drifting"]
             ),
             "max_drift": max_drift,
+            "event_count": len(self.hypoglycemia_events),
+            "events": [
+                dict(e) for e in self.hypoglycemia_events
+            ],
+            "hypoglycemia_hooks": (
+                self.hypoglycemia_hooks.summary()
+            ),
         }
 
     def lab_delay_summary(self):

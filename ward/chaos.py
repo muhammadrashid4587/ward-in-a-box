@@ -1582,6 +1582,14 @@ class ChaosEngine:
         # a new event, so it fires again.
         self._stroke_started = set()
         self._stroke_ended = set()
+        # Hypoglycemia events fire their start hook
+        # once, on the first tick inside the window,
+        # and their end hook once, on the first tick
+        # after it — a second hypoglycemia window on
+        # the same beds is a new event, so it fires
+        # again.
+        self._hypoglycemia_started = set()
+        self._hypoglycemia_ended = set()
 
     def stockouts(self, ward, now):
         """Active pharmacy stockouts: ``{bed_id: {med, ...}}``.
@@ -2040,6 +2048,30 @@ class ChaosEngine:
                 ):
                     self._stroke_ended.add(id(ev))
                     ward._stroke_ended(ev, now)
+            # Hypoglycemia: the start hook fires once,
+            # on the first tick inside the window, and
+            # the end hook once, on the first tick
+            # after it — so scenario code hears the
+            # hypoglycemia start and glucose being
+            # given exactly once per event, even
+            # across a run that ticks past the end.
+            # The check runs before the active gate
+            # below, so an end is caught on the tick
+            # the window closes. A hypoglycemia window
+            # is per-bed, so the payload names the
+            # beds the event covers, not the whole
+            # ward.
+            if ev.type == "hypoglycemia":
+                if ev.active(now):
+                    if id(ev) not in self._hypoglycemia_started:
+                        self._hypoglycemia_started.add(id(ev))
+                        ward._hypoglycemia_started(ev, now)
+                elif (
+                    id(ev) in self._hypoglycemia_started
+                    and id(ev) not in self._hypoglycemia_ended
+                ):
+                    self._hypoglycemia_ended.add(id(ev))
+                    ward._hypoglycemia_ended(ev, now)
             # Staff shortage: the start hook fires once, on the
             # first tick inside the window, and the end hook
             # once, on the first tick after it — so scenario

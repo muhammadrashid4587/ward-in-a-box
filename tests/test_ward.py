@@ -47,6 +47,7 @@ from ward.alert_hooks import (
     validate_opioid_overdose_hooks,
     validate_pulmonary_embolism_hooks,
     validate_stroke_hooks,
+    validate_hypoglycemia_hooks,
     validate_staff_shortage_hooks,
     validate_stale_hooks,
     validate_trend_alert_hooks,
@@ -31111,6 +31112,14 @@ class TestHypoglycemia(unittest.TestCase):
                 "beds_drifting": 1,
                 "max_drift": drift,
                 "beds": {"0": drift},
+                "event_count": 1,
+                "hypoglycemia_hooks": {
+                    "configured": False,
+                    "invoked": 0,
+                    "failed": 0,
+                    "retries": 0,
+                    "delivered": 0,
+                },
             },
         )
 
@@ -31147,6 +31156,367 @@ class TestHypoglycemia(unittest.TestCase):
             [{"alarm": "hypoglycemia", "raised_t": 5.0,
               "cleared_t": 60.0}],
         )
+
+
+class TestHypoglycemiaHooks(unittest.TestCase):
+    # Hypoglycemia hooks: a patient's blood glucose
+    # crashing or glucose being given fires the
+    # ward's hypoglycemia_hooks —
+    # the same webhook/callback machinery as the NEWS2 hooks
+    # — so something outside the ward hears a patient
+    # become hypoglycemic and stabilise once glucose
+    # is given. A callback can use the start to page
+    # the team: the patient's glucose has crashed
+    # now, and they will keep drifting until glucose
+    # is given.
+    HYPOGLYCEMIA = {
+        "drift": {"heart_rate": 0.6, "resp_rate": 0.2,
+                  "spo2": -0.05, "systolic": 0.4,
+                  "temperature": -0.02},
+        "recovery_rate": 0.5,
+    }
+
+    def _hypoglycemia_hook_ward(self, hooks=None):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "hypoglycemia",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    hypoglycemia=self.HYPOGLYCEMIA,
+                )
+            ],
+            seed=42,
+            hypoglycemia_hooks=hooks,
+        )
+
+    def test_validate_hypoglycemia_hooks(self):
+        hooks = validate_hypoglycemia_hooks(None)
+        self.assertIsInstance(hooks, TrendAlertHooks)
+        self.assertFalse(hooks.configured)
+        self.assertEqual(hooks.kind, "hypoglycemia")
+        custom = validate_hypoglycemia_hooks(
+            {"webhook_url": "https://example.invalid/hooks", "timeout_s": 2}
+        )
+        self.assertTrue(custom.configured)
+        self.assertEqual(custom.kind, "hypoglycemia")
+        self.assertEqual(custom.timeout_s, 2.0)
+        seen = []
+        append = seen.append
+        cb = validate_hypoglycemia_hooks({"callback": append})
+        self.assertTrue(cb.configured)
+        self.assertIs(cb.callback, append)
+        with self.assertRaises(ValueError):
+            validate_hypoglycemia_hooks(
+                {"webhook_url": "ftp://x/hooks"}
+            )
+        with self.assertRaises(ValueError):
+            validate_hypoglycemia_hooks({"callback": "not callable"})
+        with self.assertRaises(ValueError):
+            validate_hypoglycemia_hooks({"timeout_s": 0})
+        with self.assertRaises(ValueError):
+            validate_hypoglycemia_hooks({"url": "http://x/hooks"})
+        with self.assertRaises(ValueError):
+            validate_hypoglycemia_hooks("http://x/hooks")
+
+    def test_hooks_off_by_default(self):
+        # No hooks configured: the patient still becomes
+        # hypoglycemic and glucose is still given, and each event is
+        # recorded with no hook invoked.
+        ward = self._hypoglycemia_hook_ward()
+        self.assertFalse(ward.hypoglycemia_hooks.configured)
+        for _ in range(65):
+            ward.tick()
+        summary = ward.hypoglycemia_summary()
+        self.assertEqual(summary["event_count"], 2)
+        self.assertEqual(
+            [
+                (e["event"], e["t"])
+                for e in summary["events"]
+            ],
+            [
+                ("hypoglycemia_started", 5.0),
+                ("hypoglycemia_ended", 60.0),
+            ],
+        )
+        for event in summary["events"]:
+            self.assertFalse(event["hook_invoked"])
+            self.assertEqual(event["hook_errors"], [])
+            self.assertEqual(event["hook_retries"], 0)
+            self.assertEqual(
+                event["hook_final_status"], "not_invoked"
+            )
+        self.assertEqual(
+            summary["hypoglycemia_hooks"],
+            {"configured": False, "invoked": 0, "failed": 0, "retries": 0, "delivered": 0},
+        )
+        self.assertEqual(
+            ward.snapshot()["hypoglycemia"]["event_count"], 2
+        )
+
+    def test_callback_hook_fires_for_start_and_end(self):
+        seen = []
+        ward = self._hypoglycemia_hook_ward({"callback": seen.append})
+        self.assertTrue(ward.hypoglycemia_hooks.configured)
+        snap = None
+        for _ in range(65):
+            snap = ward.tick()
+        # Two events over the run: the hypoglycemia starts
+        # at 5 s and glucose is given at 60 s. The vitals
+        # drift every tick in between, but the event fires
+        # once on start and once on end, not once a tick.
+        self.assertEqual(
+            [(p["event"], p["t"]) for p in seen],
+            [
+                ("hypoglycemia_started", 5.0),
+                ("hypoglycemia_ended", 60.0),
+            ],
+        )
+        start, end = seen
+        self.assertEqual(
+            {k: v for k, v in start.items() if k != "hook_retries"
+             and k != "hook_final_status"},
+            {
+                "event": "hypoglycemia_started",
+                "t": 5.0,
+                "at": 5.0,
+                "ends": 60.0,
+                "duration": 55,
+                "beds": [0],
+                "hypoglycemia": self.HYPOGLYCEMIA,
+            },
+        )
+        self.assertEqual(end["event"], "hypoglycemia_ended")
+        self.assertEqual(end["t"], 60.0)
+        self.assertEqual(end["beds"], [0])
+        self.assertEqual(end["hypoglycemia"], self.HYPOGLYCEMIA)
+        # Every event records the invocation.
+        summary = ward.hypoglycemia_summary()
+        self.assertEqual(summary["event_count"], 2)
+        for event in summary["events"]:
+            self.assertTrue(event["hook_invoked"])
+            self.assertEqual(event["hook_errors"], [])
+            self.assertEqual(event["hook_final_status"], "delivered")
+        self.assertEqual(
+            summary["hypoglycemia_hooks"],
+            {"configured": True, "invoked": 2, "failed": 0, "retries": 0, "delivered": 2},
+        )
+        # The hypoglycemia really ran: at the end of the
+        # run the patient is stabilising, the drift is
+        # shrinking back toward zero, and no bed is
+        # still hypoglycemic.
+        self.assertEqual(summary["beds_affected"], 0)
+        self.assertFalse(snap["hypoglycemia"]["beds"][0]["hypoglycemia_active"])
+
+    def test_hypoglycemia_window_drifts_the_patient(self):
+        # While the window is open the bed's patient is
+        # hypoglycemic and the hypoglycemia alarm is raised; bed 1
+        # keeps ticking untouched.
+        ward = self._hypoglycemia_hook_ward()
+        live = None
+        for _ in range(4):
+            live = ward.tick()
+        self.assertEqual(live["beds"][0]["hypoglycemia_drift"], {})
+        self.assertNotIn("hypoglycemia", live["beds"][0]["alarms"])
+        crashing = None
+        for _ in range(6):
+            crashing = ward.tick()
+        self.assertIn(
+            "hypoglycemia", crashing["beds"][0]["alarms"]
+        )
+        self.assertNotIn(
+            "hypoglycemia", crashing["beds"][1]["alarms"]
+        )
+        self.assertEqual(
+            crashing["beds"][0]["hypoglycemia_drift"],
+            {"heart_rate": 3.6, "resp_rate": 1.2,
+             "spo2": -0.3, "systolic": 2.4,
+             "temperature": -0.12},
+        )
+        summary = ward.hypoglycemia_summary()
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertTrue(summary["beds"][0]["hypoglycemia_active"])
+        self.assertEqual(summary["beds"][0]["hypoglycemia_until"], 60.0)
+
+    def test_start_and_end_fire_again_for_a_second_window(self):
+        # Two hypoglycemia windows on the same bed: the start
+        # and the end fire once per window — the engine tracks
+        # each event separately, so the second window fires
+        # again.
+        seen = []
+        ward = Ward(
+            beds=1,
+            profiles=["stable"],
+            chaos=[
+                ChaosEvent(
+                    "hypoglycemia",
+                    at=5,
+                    duration=10,
+                    bed=0,
+                    hypoglycemia=self.HYPOGLYCEMIA,
+                ),
+                ChaosEvent(
+                    "hypoglycemia",
+                    at=30,
+                    duration=10,
+                    bed=0,
+                    hypoglycemia=self.HYPOGLYCEMIA,
+                ),
+            ],
+            seed=42,
+            hypoglycemia_hooks={"callback": seen.append},
+        )
+        for _ in range(45):
+            ward.tick()
+        self.assertEqual(
+            [(p["event"], p["t"]) for p in seen],
+            [
+                ("hypoglycemia_started", 5.0),
+                ("hypoglycemia_ended", 15.0),
+                ("hypoglycemia_started", 30.0),
+                ("hypoglycemia_ended", 40.0),
+            ],
+        )
+        self.assertEqual(
+            ward.hypoglycemia_summary()[
+                "hypoglycemia_hooks"
+            ],
+            {"configured": True, "invoked": 4, "failed": 0, "retries": 0, "delivered": 4},
+        )
+
+    def test_callback_failure_is_not_fatal(self):
+        def boom(payload):
+            raise ValueError("glucose team is down")
+
+        ward = self._hypoglycemia_hook_ward({"callback": boom})
+        for _ in range(5):
+            ward.tick()  # t=5: the window opens, hook raises
+        snap = ward.tick()  # t=6: the tick still completes
+        self.assertIn("hypoglycemia", snap["beds"][0]["alarms"])
+        event = ward.hypoglycemia_summary()["events"][0]
+        self.assertEqual(event["event"], "hypoglycemia_started")
+        self.assertTrue(event["hook_invoked"])
+        self.assertEqual(event["hook_errors"], ["glucose team is down"])
+        self.assertEqual(event["hook_final_status"], "failed")
+        summary = ward.hypoglycemia_summary()[
+            "hypoglycemia_hooks"
+        ]
+        self.assertEqual(summary["invoked"], 1)
+        self.assertEqual(summary["failed"], 1)
+
+    def test_webhook_posts_to_stub_server(self):
+        server, port, received = capture_server()
+        try:
+            ward = self._hypoglycemia_hook_ward(
+                {"webhook_url": "http://127.0.0.1:%d/hooks" % port}
+            )
+            for _ in range(65):
+                ward.tick()
+            self.assertTrue(ward.hypoglycemia_hooks.wait(timeout=5))
+            self.assertEqual(len(received), 2)
+            payloads = sorted(
+                (json.loads(r[2]) for r in received),
+                key=lambda p: p["t"],
+            )
+            self.assertEqual(
+                [(p["event"], p["t"]) for p in payloads],
+                [
+                    ("hypoglycemia_started", 5.0),
+                    ("hypoglycemia_ended", 60.0),
+                ],
+            )
+            path, content_type, body = received[0]
+            self.assertEqual(path, "/hooks")
+            self.assertEqual(content_type, "application/json")
+            start = [p for p in payloads if p["event"] == "hypoglycemia_started"][0]
+            self.assertEqual(start["beds"], [0])
+            self.assertEqual(start["hypoglycemia"], self.HYPOGLYCEMIA)
+            summary = ward.hypoglycemia_summary()
+            self.assertEqual(
+                summary["hypoglycemia_hooks"],
+                {"configured": True, "invoked": 2, "failed": 0, "retries": 0, "delivered": 2},
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_scenario_hypoglycemia_hooks(self):
+        cfg = load_scenario(
+            os.path.join(
+                HERE, "..", "scenarios", "hypoglycemia-hooks.json"
+            )
+        )
+        self.assertTrue(cfg["hypoglycemia_hooks"].configured)
+        server, port, received = capture_server()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        try:
+            # The scenario's URL is a placeholder; point it at
+            # the stub server for this run.
+            cfg["hypoglycemia_hooks"] = (
+                validate_hypoglycemia_hooks(
+                    {"webhook_url": "http://127.0.0.1:%d/hooks" % port}
+                )
+            )
+            ward = build_ward(cfg, seed=42)
+            with Recorder(path, ward.beds, ward.rate_hz, seed=42) as rec:
+                ward.recorder = rec
+                for _ in range(65):
+                    snap = ward.tick()
+            self.assertTrue(ward.hypoglycemia_hooks.wait(timeout=5))
+            # Two events over the run: the hypoglycemia starts
+            # at 5 s and glucose is given at 60 s. The
+            # deliveries
+            # run in separate daemon threads, so their arrival
+            # order at the stub is not guaranteed — sort by
+            # event time before asserting.
+            self.assertEqual(len(received), 2)
+            payloads = sorted(
+                (json.loads(r[2]) for r in received),
+                key=lambda p: p["t"],
+            )
+            self.assertEqual(
+                [
+                    (p["event"], p["t"], p.get("bed"))
+                    for p in payloads
+                ],
+                [
+                    ("hypoglycemia_started", 5.0, None),
+                    ("hypoglycemia_ended", 60.0, None),
+                ],
+            )
+            # Every event records that its hook was invoked.
+            for event in snap["hypoglycemia"]["events"]:
+                self.assertTrue(event["hook_invoked"])
+            summary = ward.hypoglycemia_summary()
+            self.assertEqual(summary["event_count"], 2)
+            self.assertEqual(
+                summary["hypoglycemia_hooks"],
+                {"configured": True, "invoked": 2, "failed": 0, "retries": 0, "delivered": 2},
+            )
+            # The run summary carries the event count and the
+            # hook totals from the last tick — but only as of
+            # that tick: the snapshot in the file was recorded
+            # before the last delivery settled, so delivered is
+            # read from the live summary above, not from here.
+            run = summarize(path)
+            self.assertEqual(run["hypoglycemia"]["event_count"], 2)
+            self.assertTrue(
+                run["hypoglycemia"]["hypoglycemia_hooks"][
+                    "configured"
+                ]
+            )
+            self.assertEqual(
+                run["hypoglycemia"]["hypoglycemia_hooks"][
+                    "invoked"
+                ],
+                2,
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 if __name__ == "__main__":

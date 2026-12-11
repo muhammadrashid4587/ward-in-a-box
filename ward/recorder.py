@@ -1700,9 +1700,13 @@ def summarize(path):
         # Hypoglycemia totals from the last tick: how
         # many beds have a hypoglycemic patient, how
         # many are drifting, the largest drift per
-        # vital, and each drifting bed's drift — so a
-        # run's hypoglycemia and its clinical cost are
-        # visible without replaying every tick.
+        # vital, and each drifting bed's drift — plus
+        # how many hypoglycemia hook events fired this
+        # run, and whether the hypoglycemia hooks are
+        # configured and how many hook deliveries were
+        # invoked, failed, retried, and delivered — so
+        # a run's hypoglycemia and its clinical cost
+        # are visible without replaying every tick.
         "hypoglycemia": (
             {
                 "beds_affected": last_hypoglycemia[
@@ -1717,6 +1721,21 @@ def summarize(path):
                     for b in last_hypoglycemia["beds"]
                     if b["drifting"]
                 },
+                "event_count": last_hypoglycemia.get(
+                    "event_count", 0
+                ),
+                "hypoglycemia_hooks": (
+                    last_hypoglycemia.get(
+                        "hypoglycemia_hooks",
+                        {
+                            "configured": False,
+                            "invoked": 0,
+                            "failed": 0,
+                            "retries": 0,
+                            "delivered": 0,
+                        },
+                    )
+                ),
             }
             if last_hypoglycemia is not None
             else None
