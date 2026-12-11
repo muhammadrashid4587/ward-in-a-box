@@ -3,12 +3,13 @@ discharges, pharmacy stockouts, slow sensor drift, staff shortages, bed
 blockers, oxygen outages, power outages, network outages, medication
 stockouts, infusion pump failures, lab-result delays, ventilator failures,
 dialysis failures, cardiac arrests, sepsis deterioration, anaphylaxis,
-hemorrhage, cold exposure, heat exposure, smoke inhalation."""
+hemorrhage, cold exposure, heat exposure, smoke inhalation,
+opioid overdose."""
 
 from .staffing import ROLES
 from .vitals import NORMAL, PLAUSIBLE
 
-VALID_TYPES = ("dropout", "alarm_storm", "stale", "partition", "discharge", "stockout", "sensor_drift", "staff_shortage", "bed_blocker", "oxygen_outage", "power_outage", "network_outage", "medication_stockout", "pump_failure", "lab_delay", "ventilator_failure", "dialysis_failure", "cardiac_arrest", "sepsis", "anaphylaxis", "hemorrhage", "cold_exposure", "heat_exposure", "smoke_inhalation")
+VALID_TYPES = ("dropout", "alarm_storm", "stale", "partition", "discharge", "stockout", "sensor_drift", "staff_shortage", "bed_blocker", "oxygen_outage", "power_outage", "network_outage", "medication_stockout", "pump_failure", "lab_delay", "ventilator_failure", "dialysis_failure", "cardiac_arrest", "sepsis", "anaphylaxis", "hemorrhage", "cold_exposure", "heat_exposure", "smoke_inhalation", "opioid_overdose")
 
 # Default readings a monitor buffers locally while the network is
 # down, per bed, before the oldest drops off — ten minutes at
@@ -429,6 +430,104 @@ def validate_smoke_inhalation(smoke_inhalation):
     ):
         raise ValueError(
             "smoke_inhalation: recovery_rate must be a positive "
+            "finite number, got %r" % (recovery_rate,)
+        )
+    return {
+        "drift": drift,
+        "recovery_rate": float(recovery_rate),
+    }
+
+
+def validate_opioid_overdose(opioid_overdose):
+    """An opioid-overdose config: ``{"drift": ..., "recovery_rate": ...}``.
+
+    ``drift`` is required: a map of vital to drift rate per
+    second (see :func:`validate_drift`) — how fast the
+    patient's true vitals move once an opioid overdose
+    takes hold (a dose too large for the patient, a
+    patient-controlled pump pressed too often): the
+    respiratory rate falls as breathing is depressed, the
+    saturation falls with it, and the heart rate and
+    systolic pressure fall as the patient sinks.
+    ``recovery_rate`` is how fast each vital's drift
+    shrinks back toward zero per second once the overdose
+    is reversed — naloxone given, the patient stabilising
+    on treatment — (default the largest absolute drift
+    rate) — a positive finite number. A config with no
+    drift does nothing at all, so it is rejected. Which
+    patient is affected is not part of the config: any
+    patient given opioids can overdose, so the event
+    targets beds directly, with no device flag to gate
+    on — unlike a ventilator or dialysis failure, there
+    is no machine to be on.
+    """
+    if not isinstance(opioid_overdose, dict):
+        raise ValueError(
+            "opioid_overdose needs an opioid_overdose config, got %r"
+            % (opioid_overdose,)
+        )
+    drift = validate_drift(opioid_overdose.get("drift"))
+    recovery_rate = opioid_overdose.get(
+        "recovery_rate", max(abs(r) for r in drift.values())
+    )
+    if (
+        not isinstance(recovery_rate, (int, float))
+        or isinstance(recovery_rate, bool)
+        or recovery_rate != recovery_rate
+        or recovery_rate in (float("inf"), float("-inf"))
+        or recovery_rate <= 0
+    ):
+        raise ValueError(
+            "opioid_overdose: recovery_rate must be a positive "
+            "finite number, got %r" % (recovery_rate,)
+        )
+    return {
+        "drift": drift,
+        "recovery_rate": float(recovery_rate),
+    }
+
+
+def validate_opioid_overdose(opioid_overdose):
+    """An opioid-overdose config: ``{"drift": ..., "recovery_rate": ...}``.
+
+    ``drift`` is required: a map of vital to drift rate per
+    second (see :func:`validate_drift`) — how fast the
+    patient's true vitals move once an opioid overdose
+    takes hold (a dose too large for the patient, a
+    patient-controlled pump pressed too often): the
+    respiratory rate falls as breathing is depressed, the
+    saturation falls with it, and the heart rate and
+    systolic pressure fall as the patient sinks.
+    ``recovery_rate`` is how fast each vital's drift
+    shrinks back toward zero per second once the overdose
+    is reversed — naloxone given, the patient stabilising
+    on treatment — (default the largest absolute drift
+    rate) — a positive finite number. A config with no
+    drift does nothing at all, so it is rejected. Which
+    patient is affected is not part of the config: any
+    patient given opioids can overdose, so the event
+    targets beds directly, with no device flag to gate
+    on — unlike a ventilator or dialysis failure, there
+    is no machine to be on.
+    """
+    if not isinstance(opioid_overdose, dict):
+        raise ValueError(
+            "opioid_overdose needs an opioid_overdose config, got %r"
+            % (opioid_overdose,)
+        )
+    drift = validate_drift(opioid_overdose.get("drift"))
+    recovery_rate = opioid_overdose.get(
+        "recovery_rate", max(abs(r) for r in drift.values())
+    )
+    if (
+        not isinstance(recovery_rate, (int, float))
+        or isinstance(recovery_rate, bool)
+        or recovery_rate != recovery_rate
+        or recovery_rate in (float("inf"), float("-inf"))
+        or recovery_rate <= 0
+    ):
+        raise ValueError(
+            "opioid_overdose: recovery_rate must be a positive "
             "finite number, got %r" % (recovery_rate,)
         )
     return {
@@ -1049,9 +1148,24 @@ class ChaosEvent:
     the drift shrinks back toward zero at
     ``recovery_rate`` per second, the patient stabilising
     on treatment.
+    ``opioid_overdose`` needs ``opioid_overdose`` (see
+    :func:`validate_opioid_overdose`): an opioid overdose
+    takes hold for the window — so the patient's breathing
+    is depressed: their true vitals move by the configured
+    ``drift`` rates per second while the overdose lasts, so
+    the alarms, the NEWS2 score, trend alerts, and
+    escalations all respond exactly as they would to a
+    patient genuinely overdosing, and an
+    ``opioid_overdose`` alarm raises while the overdose is
+    present. Any patient given opioids can overdose —
+    there is no device to be on, so no bed is exempt — and
+    which patient is affected is the event's target beds,
+    not a patient flag. Once the overdose is reversed the
+    drift shrinks back toward zero at ``recovery_rate``
+    per second, the patient stabilising on treatment.
     """
 
-    def __init__(self, type, at, duration=None, bed=None, beds=None, med=None, drift=None, shortage=None, reason=None, oxygen=None, power=None, network=None, medication=None, pump=None, lab=None, ventilator=None, dialysis=None, cardiac_arrest=None, sepsis=None, anaphylaxis=None, hemorrhage=None, cold_exposure=None, heat_exposure=None, smoke_inhalation=None):
+    def __init__(self, type, at, duration=None, bed=None, beds=None, med=None, drift=None, shortage=None, reason=None, oxygen=None, power=None, network=None, medication=None, pump=None, lab=None, ventilator=None, dialysis=None, cardiac_arrest=None, sepsis=None, anaphylaxis=None, hemorrhage=None, cold_exposure=None, heat_exposure=None, smoke_inhalation=None, opioid_overdose=None):
         if type not in VALID_TYPES:
             raise ValueError("unknown chaos type: %r" % type)
         if type == "stockout":
@@ -1082,6 +1196,8 @@ class ChaosEvent:
             heat_exposure = validate_heat_exposure(heat_exposure)
         if type == "smoke_inhalation":
             smoke_inhalation = validate_smoke_inhalation(smoke_inhalation)
+        if type == "opioid_overdose":
+            opioid_overdose = validate_opioid_overdose(opioid_overdose)
         if type == "sensor_drift":
             drift = validate_drift(drift)
         if type == "staff_shortage":
@@ -1126,6 +1242,7 @@ class ChaosEvent:
         self.cold_exposure = cold_exposure
         self.heat_exposure = heat_exposure
         self.smoke_inhalation = smoke_inhalation
+        self.opioid_overdose = opioid_overdose
 
     @property
     def end(self):
@@ -2005,6 +2122,21 @@ class ChaosEngine:
                     m = ward.monitors[b]
                     m.smoke_inhalation_until = ev.end
                     m.smoke_inhalation_cfg = ev.smoke_inhalation
+            elif ev.type == "opioid_overdose":
+                # The patient on the bed overdoses on opioids
+                # for the window. The monitor holds the
+                # overdose end and the config; the drift
+                # itself grows and recovers in the monitor
+                # tick (see Monitor._step_opioid_overdose),
+                # with no device to gate on — any patient
+                # given opioids can overdose, so every
+                # targeted bed drifts. An overlapping event
+                # only extends the window and refreshes the
+                # config, like the smoke inhalation above.
+                for b in ev.targets(ward):
+                    m = ward.monitors[b]
+                    m.opioid_overdose_until = ev.end
+                    m.opioid_overdose_cfg = ev.opioid_overdose
             elif ev.type == "dropout":
                 for b in ev.targets(ward):
                     ward.monitors[b].offline_until = ev.end

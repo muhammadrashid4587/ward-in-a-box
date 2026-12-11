@@ -29,7 +29,9 @@ exposure that overheats a patient until their temperature,
 heart rate, and breathing all climb while their blood
 pressure falls, smoke inhalation that desaturates a
 patient until their saturation falls and their breathing
-and heart rate climb, and
+and heart rate climb, an opioid overdose that depresses
+a patient's breathing until their respiratory rate,
+saturation, heart rate, and blood pressure all fall, and
 lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
 CLI runs a scenario file.
@@ -510,6 +512,22 @@ python3 -m ward.cli scenarios/smoke-inhalation.json --seed 42
 # logged, never fatal)
 python3 -m ward.cli scenarios/smoke-inhalation-hooks.json --seed 42
 
+# Opioid overdose: bed 0's patient overdoses from 5 s to
+# 60 s — an opioid_overdose alarm raises at 5 s and clears
+# at 60 s, the respiratory rate and saturation fall 0.15 a
+# tick to -8.25 by 59 s — reading 6.0 (the plausible floor)
+# and 87.92, NEWS2 components 3 and 3, low_spo2 raised at
+# 47 s, clearing at 64 s — the heart rate falls 0.5 bpm a
+# tick to -27.5 — reading 47.86, bradycardia around the
+# peak — and the systolic falls 0.4 a tick to -22.0 —
+# reading 88.3, hypotension around the peak, score 10
+# (high, red) — then all four recover 0.25 a tick once the
+# overdose is reversed, the respiratory-rate and
+# saturation drifts gone at 92 s, the systolic at 147 s,
+# and the heart rate back to zero at 169 s, while bed 1,
+# not targeted, is untouched
+python3 -m ward.cli scenarios/opioid-overdose.json --seed 42
+
 # Stale-reading hooks: bed 0's monitor freezes on its last
 # reading from 5 s to 35 s — every tick in the window repeats
 # the t=4 s reading, flagged stale, while bed 1 keeps ticking
@@ -783,6 +801,13 @@ python3 -m ward.cli scenarios/example.json --seed 42
   inhalation event history and the smoke-inhalation hook
   totals, as JSON
   (503 while partitioned)
+- `GET /opioid-overdose` — per-bed opioid-overdose
+  state: whether the patient is overdosing, when the
+  overdose is reversed, and how far each vital has
+  drifted from the overdose, plus ward totals — how many
+  beds have a patient overdosing, how many beds are
+  drifting, and the largest drift per vital, as JSON
+  (503 while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -976,6 +1001,7 @@ and the hemorrhage summary from `/hemorrhage`,
 and the cold-exposure summary from `/cold-exposure`,
 and the heat-exposure summary from `/heat-exposure`,
 and the smoke-inhalation summary from `/smoke-inhalation`,
+and the opioid-overdose summary from `/opioid-overdose`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -1303,7 +1329,30 @@ Chaos types:
   which patient is affected is the event's target beds.
   Once the patient reaches clean air the drift recovers
   at `recovery_rate` per second, the patient stabilising
-  on treatment. See Smoke inhalation below.
+  on treatment. See Smoke inhalation below; see
+  Smoke-inhalation hooks below for the webhook hooks that
+  fire when the smoke starts and when the patient reaches
+  clean air.
+
+- `opioid_overdose` — a patient overdoses on opioids for
+  `duration` seconds; needs `"opioid_overdose"`, a map
+  with `"drift"` (a map of vital to drift rate per second,
+  required — for example `{"resp_rate": -0.15,
+  "spo2": -0.15, "heart_rate": -0.5, "systolic": -0.4}`),
+  and `"recovery_rate"` (how fast each vital's drift
+  shrinks back per second once the overdose is reversed,
+  default the largest absolute drift rate). While the
+  overdose lasts the patient drifts: their true vitals
+  move by the configured rates per second, the alarms,
+  the NEWS2 score, trend alerts, and escalations all
+  respond, and an `opioid_overdose` alarm raises until
+  the overdose is reversed. Any patient given opioids
+  can overdose — there is no device to be on, so no bed
+  is exempt — and which patient is affected is the
+  event's target beds. Once the overdose is reversed the
+  drift recovers at `recovery_rate` per second, the
+  patient stabilising on treatment. See Opioid overdose
+  below.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -3505,6 +3554,82 @@ example: over a seeded 65-tick run bed 0's smoke
 starts at 5 s and the patient reaches clean air at
 60 s — POSTed to the configured webhook, with 2 hook
 deliveries invoked and 0 failed against a stub server.
+
+## Opioid overdose
+
+An `opioid_overdose` chaos event sends a patient into
+an opioid overdose for a window — a dose too large for
+the patient, a patient-controlled pump pressed too
+often — so the patient's breathing is depressed off a
+stable baseline:
+
+```json
+{"type": "opioid_overdose", "at": 5, "duration": 55,
+ "opioid_overdose": {"drift": {"heart_rate": -0.5,
+                               "resp_rate": -0.15,
+                               "spo2": -0.15,
+                               "systolic": -0.4},
+                     "recovery_rate": 0.25}}
+```
+
+Any patient given opioids can overdose: there is no
+device to be on, so no patient flag gates the event —
+which patient is affected is the event's target beds,
+and a bed the event does not target is untouched. While
+the overdose lasts, the patient's true vitals move by
+the configured `drift` rates per second — the
+respiratory rate falls as breathing is depressed, the
+saturation falls with it, and the heart rate and
+systolic pressure fall as the patient sinks — so the
+low-saturation, bradycardia, and hypotension alarms,
+the NEWS2 score, trend alerts, and escalations all
+respond exactly as they would to a patient genuinely
+overdosing, and an `opioid_overdose` alarm raises the
+tick the overdose starts and clears the tick it is
+reversed. It is a real change, not a sensor error: the
+drift is added to the patient's walked vitals, like the
+smoke-inhalation drift, and the reported reading is
+still clamped inside the plausible envelope. Once the
+overdose is reversed the drift shrinks back toward zero
+at `recovery_rate` per second, the patient stabilising
+on treatment. The drift is cleared on a new admission,
+like the oxygen deficit — and an overdose still running
+starts drifting the new patient again from zero. Every
+reading carries its drift (`"opioid_overdose_drift"`),
+every snapshot carries an `"opioid_overdose"` object
+with the per-bed opioid-overdose state — whether the
+patient is overdosing, when the overdose is reversed,
+and how far each vital has drifted — and ward totals
+(how many beds have a patient overdosing, how many beds
+are drifting, and the largest drift per vital), served
+on its own by `GET /opioid-overdose` and carried in
+every WebSocket frame, and the run summary
+(`--summary`) reports the same totals from the last
+tick. One honest limitation, shared with smoke
+inhalation: the drift has no cap of its own — a very
+long overdose keeps depressing the patient's breathing
+until it ends, and only the plausible-envelope clamp on
+the reported reading bounds it, so a scenario with a
+long window should use a modest rate. See
+`scenarios/opioid-overdose.json` for a runnable
+example: over a seeded 200-tick run bed 0 overdoses
+from 5 s to 60 s, the `opioid_overdose` alarm raises at
+5 s and clears at 60 s, the patient's respiratory rate
+and saturation fall 0.15 a tick to -8.25 at 59 s —
+reading 6.0 (the plausible floor) and 87.92, with the
+NEWS2 respiratory-rate and saturation components at 3
+and the low_spo2 alarm raised at 47 s, clearing at
+64 s — the heart rate falls 0.5 bpm a tick to -27.5 —
+reading 47.86 with the NEWS2 heart-rate component at 1
+and bradycardia around the peak — and the systolic
+falls 0.4 a tick to -22.0 — reading 88.3 with the NEWS2
+systolic component at 3 and hypotension around the
+peak, score 10 (high, red) — then all four recover
+0.25 a tick once the overdose is reversed, the
+respiratory-rate and saturation drifts gone at 92 s,
+the systolic drift at 147 s, and the heart rate back
+to zero at 169 s, while bed 1, not targeted, never
+drifts.
 
 ## Sepsis hooks
 
@@ -6561,3 +6686,17 @@ the hook totals.
   in `GET /smoke-inhalation`, every snapshot,
   WebSocket frame, and the run summary)
   — done in v0.109.0
+- Opioid overdose (a chaos event that sends a patient
+  into an opioid overdose for a window — the respiratory
+  rate, saturation, heart rate, and systolic pressure
+  fall by configured rates per second, so the
+  low-saturation, bradycardia, and hypotension alarms,
+  the NEWS2 score, trend alerts, and escalations all
+  respond, and an `opioid_overdose` alarm raises until
+  the overdose is reversed, with the drift recovering at
+  a configured rate once it is over; any patient given
+  opioids can overdose, so the event targets beds
+  directly with no device flag to gate on; in every
+  snapshot, WebSocket frame, a `GET /opioid-overdose`
+  endpoint, and the run summary)
+  — done in v0.110.0

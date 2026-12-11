@@ -168,6 +168,7 @@ def summarize(path):
     last_cold_exposure = None
     last_heat_exposure = None
     last_smoke_inhalation = None
+    last_opioid_overdose = None
     last_partition = None
     last_dropout = None
     last_stale = None
@@ -265,6 +266,8 @@ def summarize(path):
                 last_heat_exposure = obj["heat_exposure"]
             if isinstance(obj.get("smoke_inhalation"), dict):
                 last_smoke_inhalation = obj["smoke_inhalation"]
+            if isinstance(obj.get("opioid_overdose"), dict):
+                last_opioid_overdose = obj["opioid_overdose"]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
             if isinstance(obj.get("dropout"), dict):
@@ -1556,6 +1559,30 @@ def summarize(path):
                 ),
             }
             if last_smoke_inhalation is not None
+            else None
+        ),
+        # Opioid-overdose totals from the last tick: how
+        # many beds have a patient overdosing, how many
+        # are drifting, the largest drift per vital, and
+        # each drifting bed's drift — so a run's opioid
+        # overdoses and their clinical cost are visible
+        # without replaying every tick.
+        "opioid_overdose": (
+            {
+                "beds_affected": (
+                    last_opioid_overdose["beds_affected"]
+                ),
+                "beds_drifting": (
+                    last_opioid_overdose["beds_drifting"]
+                ),
+                "max_drift": last_opioid_overdose["max_drift"],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_opioid_overdose["beds"]
+                    if b["drifting"]
+                },
+            }
+            if last_opioid_overdose is not None
             else None
         ),
     }
