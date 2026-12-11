@@ -163,6 +163,7 @@ def summarize(path):
     last_dialysis_failure = None
     last_cardiac_arrest = None
     last_sepsis = None
+    last_anaphylaxis = None
     last_partition = None
     last_dropout = None
     last_stale = None
@@ -250,6 +251,8 @@ def summarize(path):
                 last_cardiac_arrest = obj["cardiac_arrest"]
             if isinstance(obj.get("sepsis"), dict):
                 last_sepsis = obj["sepsis"]
+            if isinstance(obj.get("anaphylaxis"), dict):
+                last_anaphylaxis = obj["anaphylaxis"]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
             if isinstance(obj.get("dropout"), dict):
@@ -1328,6 +1331,29 @@ def summarize(path):
                 ),
             }
             if last_sepsis is not None
+            else None
+        ),
+        # Anaphylaxis totals from the last tick: how many
+        # beds have a patient reacting, how many are drifting,
+        # the largest drift per vital, and each drifting bed's
+        # drift — so a run's reactions and their clinical cost
+        # are visible without replaying every tick.
+        "anaphylaxis": (
+            {
+                "beds_affected": (
+                    last_anaphylaxis["beds_affected"]
+                ),
+                "beds_drifting": (
+                    last_anaphylaxis["beds_drifting"]
+                ),
+                "max_drift": last_anaphylaxis["max_drift"],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_anaphylaxis["beds"]
+                    if b["drifting"]
+                },
+            }
+            if last_anaphylaxis is not None
             else None
         ),
     }

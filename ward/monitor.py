@@ -340,6 +340,27 @@ class Monitor:
         self.sepsis_until = None
         self.sepsis_cfg = None
         self.sepsis_drift = {}
+        # Anaphylaxis: the patient's allergic reaction has
+        # taken hold until ``anaphylaxis_until`` (elapsed
+        # seconds), with ``anaphylaxis_cfg`` carrying the
+        # drift rates and the recovery rate. While the
+        # reaction runs the patient's true vitals drift by
+        # the configured rates — a real reaction, not a
+        # sensor error — held in ``anaphylaxis_drift`` per
+        # vital, in that vital's own units. Once the reaction
+        # is over the drift shrinks back toward zero at the
+        # recovery rate, the patient stabilising on
+        # treatment. Only vitals with a non-zero drift are
+        # listed. The drift is a property of the patient, not
+        # the sensor: it feeds the alarms and the NEWS2 score
+        # exactly like the sepsis drift does, and it is
+        # cleared on a new admission, like the deficit.
+        # There is no device to gate on — any patient can
+        # react — so the reaction drifts whoever the event
+        # targets.
+        self.anaphylaxis_until = None
+        self.anaphylaxis_cfg = None
+        self.anaphylaxis_drift = {}
         self.seq = 0
         # False until the ward admits this bed (scenario timeline); an
         # unadmitted bed emits no readings at all.
@@ -890,6 +911,32 @@ class Monitor:
             "drifting": bool(self.sepsis_drift),
         }
 
+    def anaphylaxis_detail(self, now):
+        """Per-bed anaphylaxis state as plain JSON data.
+
+        ``anaphylaxis_active`` is True while an allergic
+        reaction holds this bed's patient, with when it ends;
+        ``drift`` is how far each vital has moved from the
+        patient's walked vitals for want of treatment, and
+        ``drifting`` is True while any vital is off —
+        including after the reaction ends, while the
+        patient is still stabilising.
+        """
+        active = (
+            self.anaphylaxis_until is not None
+            and now < self.anaphylaxis_until
+        )
+        return {
+            "bed": self.bed_id,
+            "admitted": self.admitted,
+            "anaphylaxis_active": active,
+            "anaphylaxis_until": (
+                self.anaphylaxis_until if active else None
+            ),
+            "drift": dict(self.anaphylaxis_drift),
+            "drifting": bool(self.anaphylaxis_drift),
+        }
+
     def stale_detail(self, now):
         """Per-bed stale-reading state as plain JSON data.
 
@@ -1180,6 +1227,7 @@ class Monitor:
         self.dialysis_failure_drift = {}
         self.cardiac_arrest_drift = {}
         self.sepsis_drift = {}
+        self.anaphylaxis_drift = {}
         self.power_went_dark = False
         self.power_dark_ticks = 0
         # A new admission starts with an empty network backlog:
@@ -1557,6 +1605,50 @@ class Monitor:
                         drift + step, 3
                     )
 
+    def _step_anaphylaxis(self, now, dt=1.0):
+        """Grow or recover the anaphylaxis drift for this
+        tick.
+
+        Any patient can react, so there is no device to
+        gate on: while the reaction runs, each configured
+        vital drifts by its rate per second — a real
+        reaction, not a sensor error, so the alarms and
+        the NEWS2 score see it exactly like a patient
+        reacting would. Once the reaction is over the drift
+        shrinks by the event's ``recovery_rate`` per second
+        until the patient is back to their walked vitals. The
+        drift is pure arithmetic on dt — no RNG — so a seeded
+        run reproduces it exactly.
+        """
+        if self.anaphylaxis_cfg is None:
+            return
+        cfg = self.anaphylaxis_cfg
+        active = (
+            self.anaphylaxis_until is not None
+            and now < self.anaphylaxis_until
+        )
+        if active:
+            for vital, rate in cfg["drift"].items():
+                self.anaphylaxis_drift[vital] = round(
+                    self.anaphylaxis_drift.get(vital, 0.0)
+                    + rate * dt,
+                    3,
+                )
+        elif self.anaphylaxis_drift:
+            step = cfg["recovery_rate"] * dt
+            for vital in list(self.anaphylaxis_drift):
+                drift = self.anaphylaxis_drift[vital]
+                if abs(drift) <= step:
+                    self.anaphylaxis_drift.pop(vital, None)
+                elif drift > 0:
+                    self.anaphylaxis_drift[vital] = round(
+                        drift - step, 3
+                    )
+                else:
+                    self.anaphylaxis_drift[vital] = round(
+                        drift + step, 3
+                    )
+
     def reported_signs(self):
         """The vitals as the sensor reports them: true vitals
         plus the accumulated drift bias, clamped inside the
@@ -1579,7 +1671,11 @@ class Monitor:
         a failed dialysis machine reports the walked vitals
         plus the dialysis drift the same way. A patient in
         cardiac arrest reports the walked vitals plus the
-        arrest drift the same way."""
+        arrest drift the same way. A patient deteriorating
+        with sepsis reports the walked vitals plus the
+        sepsis drift the same way. A patient reacting
+        reports the walked vitals plus the anaphylaxis
+        drift the same way."""
         out = {}
         for key, value in self.signs.items():
             lo, hi = PLAUSIBLE[key]
@@ -1590,6 +1686,7 @@ class Monitor:
             v += self.dialysis_failure_drift.get(key, 0.0)
             v += self.cardiac_arrest_drift.get(key, 0.0)
             v += self.sepsis_drift.get(key, 0.0)
+            v += self.anaphylaxis_drift.get(key, 0.0)
             if key == "spo2" and self.oxygen_deficit > 0:
                 floor = (
                     self.oxygen_outage_cfg["floor"]
@@ -1774,6 +1871,14 @@ class Monitor:
         # patient can go septic.
         self._step_sepsis(now, dt)
 
+        # Anaphylaxis drifts a patient whose allergic reaction
+        # has taken hold before the reading is built, so this
+        # tick's reading, alarms, and NEWS2 score already carry
+        # the drift — and a patient stabilising after the
+        # reaction ends climbs back just as fast. Any
+        # patient can react.
+        self._step_anaphylaxis(now, dt)
+
         # Consciousness moves before the reading is built, so this
         # tick's reading, score, and snapshot already carry the new
         # level — a change is visible in the same tick it happens.
@@ -1818,6 +1923,7 @@ class Monitor:
                 self.cardiac_arrest_drift
             ),
             "sepsis_drift": dict(self.sepsis_drift),
+            "anaphylaxis_drift": dict(self.anaphylaxis_drift),
             "labs_pending": self.labs.pending,
             **reported,
         }
@@ -1881,6 +1987,16 @@ class Monitor:
             # not the drift it causes.
             reading["alarms"] = reading["alarms"] + [
                 "sepsis"
+            ]
+        if (
+            self.anaphylaxis_until is not None
+            and now < self.anaphylaxis_until
+        ):
+            # Anaphylaxis raises an alarm until the reaction
+            # is over — the reaction itself, not the drift it
+            # causes.
+            reading["alarms"] = reading["alarms"] + [
+                "anaphylaxis"
             ]
         # NEWS2 early-warning score for this tick's vitals. The
         # score is a parallel track to the alarm list: it never

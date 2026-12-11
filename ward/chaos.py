@@ -2,12 +2,12 @@
 discharges, pharmacy stockouts, slow sensor drift, staff shortages, bed
 blockers, oxygen outages, power outages, network outages, medication
 stockouts, infusion pump failures, lab-result delays, ventilator failures,
-dialysis failures, cardiac arrests, sepsis deterioration."""
+dialysis failures, cardiac arrests, sepsis deterioration, anaphylaxis."""
 
 from .staffing import ROLES
 from .vitals import NORMAL, PLAUSIBLE
 
-VALID_TYPES = ("dropout", "alarm_storm", "stale", "partition", "discharge", "stockout", "sensor_drift", "staff_shortage", "bed_blocker", "oxygen_outage", "power_outage", "network_outage", "medication_stockout", "pump_failure", "lab_delay", "ventilator_failure", "dialysis_failure", "cardiac_arrest", "sepsis")
+VALID_TYPES = ("dropout", "alarm_storm", "stale", "partition", "discharge", "stockout", "sensor_drift", "staff_shortage", "bed_blocker", "oxygen_outage", "power_outage", "network_outage", "medication_stockout", "pump_failure", "lab_delay", "ventilator_failure", "dialysis_failure", "cardiac_arrest", "sepsis", "anaphylaxis")
 
 # Default readings a monitor buffers locally while the network is
 # down, per bed, before the oldest drops off — ten minutes at
@@ -193,6 +193,52 @@ def validate_sepsis(sepsis):
     ):
         raise ValueError(
             "sepsis: recovery_rate must be a positive "
+            "finite number, got %r" % (recovery_rate,)
+        )
+    return {
+        "drift": drift,
+        "recovery_rate": float(recovery_rate),
+    }
+
+
+def validate_anaphylaxis(anaphylaxis):
+    """An anaphylaxis config: ``{"drift": ..., "recovery_rate": ...}``.
+
+    ``drift`` is required: a map of vital to drift rate per
+    second (see :func:`validate_drift`) — how fast the
+    patient's true vitals move once an allergic reaction
+    has taken hold: the airways narrow, so the SpO2 falls
+    and the respiratory rate climbs, the blood pressure
+    collapses, and the heart rate climbs to compensate.
+    ``recovery_rate`` is how fast each vital's drift shrinks
+    back toward zero per second once the reaction is over —
+    the patient stabilising on treatment — (default the
+    largest absolute drift rate) — a positive finite number.
+    A config with no drift does nothing at all, so it is
+    rejected. Which patient is affected is not part of the
+    config: any patient can react, so the event targets beds
+    directly, with no device flag to gate on — unlike a
+    ventilator or dialysis failure, there is no machine to
+    be on.
+    """
+    if not isinstance(anaphylaxis, dict):
+        raise ValueError(
+            "anaphylaxis needs an anaphylaxis config, got %r"
+            % (anaphylaxis,)
+        )
+    drift = validate_drift(anaphylaxis.get("drift"))
+    recovery_rate = anaphylaxis.get(
+        "recovery_rate", max(abs(r) for r in drift.values())
+    )
+    if (
+        not isinstance(recovery_rate, (int, float))
+        or isinstance(recovery_rate, bool)
+        or recovery_rate != recovery_rate
+        or recovery_rate in (float("inf"), float("-inf"))
+        or recovery_rate <= 0
+    ):
+        raise ValueError(
+            "anaphylaxis: recovery_rate must be a positive "
             "finite number, got %r" % (recovery_rate,)
         )
     return {
@@ -737,9 +783,24 @@ class ChaosEvent:
     not a patient flag. Once the deterioration is over the
     drift shrinks back toward zero at ``recovery_rate`` per
     second, the patient stabilising on treatment.
+    ``anaphylaxis`` needs ``anaphylaxis`` (see
+    :func:`validate_anaphylaxis`): a patient's allergic
+    reaction takes hold for the window — so the patient
+    deteriorates: their true vitals move by the configured
+    ``drift`` rates per second while the reaction runs, so
+    the alarms, the NEWS2 score, trend alerts, and
+    escalations all respond exactly as they would to a
+    patient genuinely reacting, and an ``anaphylaxis``
+    alarm raises while the reaction is running. Any patient
+    can react — there is no device to be on, so no bed is
+    exempt — and which patient is affected is the event's
+    target beds, not a patient flag. Once the reaction is
+    over the drift shrinks back toward zero at
+    ``recovery_rate`` per second, the patient stabilising
+    on treatment.
     """
 
-    def __init__(self, type, at, duration=None, bed=None, beds=None, med=None, drift=None, shortage=None, reason=None, oxygen=None, power=None, network=None, medication=None, pump=None, lab=None, ventilator=None, dialysis=None, cardiac_arrest=None, sepsis=None):
+    def __init__(self, type, at, duration=None, bed=None, beds=None, med=None, drift=None, shortage=None, reason=None, oxygen=None, power=None, network=None, medication=None, pump=None, lab=None, ventilator=None, dialysis=None, cardiac_arrest=None, sepsis=None, anaphylaxis=None):
         if type not in VALID_TYPES:
             raise ValueError("unknown chaos type: %r" % type)
         if type == "stockout":
@@ -760,6 +821,8 @@ class ChaosEvent:
             cardiac_arrest = validate_cardiac_arrest(cardiac_arrest)
         if type == "sepsis":
             sepsis = validate_sepsis(sepsis)
+        if type == "anaphylaxis":
+            anaphylaxis = validate_anaphylaxis(anaphylaxis)
         if type == "sensor_drift":
             drift = validate_drift(drift)
         if type == "staff_shortage":
@@ -799,6 +862,7 @@ class ChaosEvent:
         self.dialysis = dialysis
         self.cardiac_arrest = cardiac_arrest
         self.sepsis = sepsis
+        self.anaphylaxis = anaphylaxis
 
     @property
     def end(self):
@@ -1460,6 +1524,20 @@ class ChaosEngine:
                     m = ward.monitors[b]
                     m.sepsis_until = ev.end
                     m.sepsis_cfg = ev.sepsis
+            elif ev.type == "anaphylaxis":
+                # The patient on the bed is reacting for the
+                # window. The monitor holds the reaction end
+                # and the config; the drift itself grows and
+                # recovers in the monitor tick (see
+                # Monitor._step_anaphylaxis), with no device to
+                # gate on — any patient can react, so every
+                # targeted bed drifts. An overlapping event only
+                # extends the window and refreshes the config,
+                # like the sepsis deterioration above.
+                for b in ev.targets(ward):
+                    m = ward.monitors[b]
+                    m.anaphylaxis_until = ev.end
+                    m.anaphylaxis_cfg = ev.anaphylaxis
             elif ev.type == "dropout":
                 for b in ev.targets(ward):
                     ward.monitors[b].offline_until = ev.end

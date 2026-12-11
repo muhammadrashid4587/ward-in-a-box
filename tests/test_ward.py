@@ -14419,6 +14419,442 @@ class TestSepsis(unittest.TestCase):
         self.assertEqual(snaps, snaps2)
 
 
+class TestAnaphylaxis(unittest.TestCase):
+    # Anaphylaxis: bed 0's allergic reaction takes hold from
+    # t=5 for 55 s, so the patient deteriorates — their SpO2
+    # falls 0.25 points a tick, their respiratory rate climbs
+    # 0.3 a tick, their systolic pressure falls 0.4 mmHg a
+    # tick, and their heart rate climbs 0.8 bpm a tick while
+    # the reaction runs, then all four recover 0.5 a tick once
+    # it is over — and an anaphylaxis alarm raises until the
+    # reaction ends. Bed 1, not targeted, is untouched.
+    ANAPHYLAXIS = {
+        "drift": {"heart_rate": 0.8, "resp_rate": 0.3,
+                  "spo2": -0.25, "systolic": -0.4},
+        "recovery_rate": 0.5,
+    }
+
+    def _anaphylaxis_ward(self):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "anaphylaxis",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    anaphylaxis=self.ANAPHYLAXIS,
+                )
+            ],
+            seed=42,
+        )
+
+    def test_anaphylaxis_config_validation(self):
+        # An anaphylaxis event needs an anaphylaxis config.
+        with self.assertRaises(ValueError):
+            ChaosEvent("anaphylaxis", at=0, duration=10, bed=0)
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "anaphylaxis",
+                at=0,
+                duration=10,
+                bed=0,
+                anaphylaxis="peanut",
+            )
+        # The drift map is required: unknown vitals and all-zero
+        # rates are rejected, like a sensor drift.
+        for bad_drift in (None, {}, {"heart_rate": 0}, {"wbc": 0.5}):
+            with self.assertRaises(ValueError):
+                ChaosEvent(
+                    "anaphylaxis",
+                    at=0,
+                    duration=10,
+                    bed=0,
+                    anaphylaxis={"drift": bad_drift},
+                )
+        # The recovery rate must be positive too.
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "anaphylaxis",
+                at=0,
+                duration=10,
+                bed=0,
+                anaphylaxis={
+                    "drift": {"heart_rate": 0.8},
+                    "recovery_rate": 0,
+                },
+            )
+        # Defaults: the recovery rate is the largest absolute
+        # drift rate unless told otherwise.
+        ev = ChaosEvent(
+            "anaphylaxis",
+            at=0,
+            duration=10,
+            bed=0,
+            anaphylaxis={"drift": {"heart_rate": 0.8, "spo2": -0.25}},
+        )
+        self.assertEqual(
+            ev.anaphylaxis,
+            {
+                "drift": {"heart_rate": 0.8, "spo2": -0.25},
+                "recovery_rate": 0.8,
+            },
+        )
+        ev = ChaosEvent(
+            "anaphylaxis",
+            at=0,
+            duration=10,
+            bed=0,
+            anaphylaxis=self.ANAPHYLAXIS,
+        )
+        self.assertEqual(ev.anaphylaxis, self.ANAPHYLAXIS)
+
+    def test_vitals_drift_while_reacting(self):
+        ward = self._anaphylaxis_ward()
+        snaps = [ward.tick() for _ in range(60)]
+        # Nothing drifts before the reaction starts at t=5.
+        self.assertEqual(
+            snaps[3]["beds"][0]["anaphylaxis_drift"], {}
+        )
+        # The drift ramps exactly: heart rate 0.8 bpm a tick
+        # up, respiratory rate 0.3 a tick up, SpO2 0.25
+        # points a tick down, and systolic 0.4 mmHg a tick
+        # down from t=5, so 44.0, 16.5, -13.75, and -22.0
+        # by t=59 — and the reported vitals carry it, while
+        # the control bed never drifts.
+        self.assertEqual(
+            snaps[4]["beds"][0]["anaphylaxis_drift"],
+            {"heart_rate": 0.8, "resp_rate": 0.3,
+             "spo2": -0.25, "systolic": -0.4},
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0]["anaphylaxis_drift"],
+            {"heart_rate": 44.0, "resp_rate": 16.5,
+             "spo2": -13.75, "systolic": -22.0},
+        )
+        # The collapsing pressure, the racing heart, the fast
+        # breathing, and the falling saturation all show in
+        # the reading.
+        self.assertEqual(snaps[58]["beds"][0]["heart_rate"], 119.36)
+        self.assertEqual(snaps[58]["beds"][0]["spo2"], 82.42)
+        self.assertEqual(snaps[58]["beds"][0]["resp_rate"], 29.84)
+        self.assertEqual(snaps[58]["beds"][0]["systolic"], 88.3)
+        self.assertTrue(
+            all(
+                s["beds"][1]["anaphylaxis_drift"] == {}
+                for s in snaps
+            )
+        )
+        # The drift is a real reaction: every NEWS2
+        # component the drift touches climbs with it, to a
+        # score of 11 (high) at t=59.
+        self.assertEqual(
+            snaps[58]["beds"][0]["news2"]["components"]["heart_rate"],
+            2,
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0]["news2"]["components"]["resp_rate"],
+            3,
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0]["news2"]["components"]["spo2"],
+            3,
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0]["news2"]["components"]["systolic"],
+            3,
+        )
+        self.assertEqual(snaps[58]["beds"][0]["news2"]["score"], 11)
+        # The per-bed detail: the reaction window and the
+        # drift.
+        detail = snaps[29]["anaphylaxis"]["beds"][0]
+        self.assertTrue(detail["anaphylaxis_active"])
+        self.assertEqual(detail["anaphylaxis_until"], 60.0)
+        self.assertEqual(
+            detail["drift"],
+            {"heart_rate": 20.8, "resp_rate": 7.8,
+             "spo2": -6.5, "systolic": -10.4},
+        )
+        self.assertTrue(detail["drifting"])
+        summary = snaps[29]["anaphylaxis"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"heart_rate": 20.8, "resp_rate": 7.8,
+             "spo2": -6.5, "systolic": -10.4},
+        )
+
+    def test_anaphylaxis_alarm(self):
+        ward = self._anaphylaxis_ward()
+        snaps = [ward.tick() for _ in range(200)]
+        # The alarm raises the tick the reaction starts
+        # and clears the tick it ends — the control bed never
+        # alarms.
+        self.assertNotIn(
+            "anaphylaxis", snaps[3]["beds"][0]["alarms"]
+        )
+        self.assertIn(
+            "anaphylaxis", snaps[4]["beds"][0]["alarms"]
+        )
+        self.assertIn(
+            "anaphylaxis", snaps[58]["beds"][0]["alarms"]
+        )
+        self.assertNotIn(
+            "anaphylaxis", snaps[59]["beds"][0]["alarms"]
+        )
+        self.assertTrue(
+            all(
+                "anaphylaxis" not in s["beds"][1]["alarms"]
+                for s in snaps
+            )
+        )
+        history = list(ward.monitors[0].alarm_history)
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "anaphylaxis"],
+            [{"alarm": "anaphylaxis", "raised_t": 5.0,
+              "cleared_t": 60.0}],
+        )
+        # The drift itself trips the clinical alarms: the
+        # saturation falls below 90, and the breathing rate
+        # climbs past 24.
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "low_spo2"][0],
+            {"alarm": "low_spo2", "raised_t": 31.0,
+             "cleared_t": 72.0},
+        )
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "tachypnea"][0],
+            {"alarm": "tachypnea", "raised_t": 35.0,
+             "cleared_t": 71.0},
+        )
+
+    def test_drift_recovers_after_reaction_ends(self):
+        ward = self._anaphylaxis_ward()
+        snaps = [ward.tick() for _ in range(200)]
+        # The reaction ends at t=60: all four drifts
+        # shrink 0.5 a tick from 44.0, 16.5, -13.75, and
+        # -22.0, so 43.5, 16.0, -13.25, and -21.5 at t=60,
+        # the SpO2 drift is gone at t=87, the respiratory
+        # rate drift at t=92, the systolic drift at t=103,
+        # and the heart-rate drift — the largest one — at
+        # t=147.
+        self.assertEqual(
+            snaps[59]["beds"][0]["anaphylaxis_drift"],
+            {"heart_rate": 43.5, "resp_rate": 16.0,
+             "spo2": -13.25, "systolic": -21.5},
+        )
+        self.assertEqual(
+            snaps[62]["beds"][0]["anaphylaxis_drift"],
+            {"heart_rate": 42.0, "resp_rate": 14.5,
+             "spo2": -11.75, "systolic": -20.0},
+        )
+        self.assertEqual(
+            snaps[86]["beds"][0]["anaphylaxis_drift"],
+            {"heart_rate": 30.0, "resp_rate": 2.5,
+             "systolic": -8.0},
+        )
+        self.assertEqual(
+            snaps[91]["beds"][0]["anaphylaxis_drift"],
+            {"heart_rate": 27.5, "systolic": -5.5},
+        )
+        self.assertEqual(
+            snaps[102]["beds"][0]["anaphylaxis_drift"],
+            {"heart_rate": 22.0},
+        )
+        self.assertEqual(
+            snaps[146]["beds"][0]["anaphylaxis_drift"], {}
+        )
+        self.assertFalse(
+            snaps[146]["anaphylaxis"]["beds"][0]["drifting"]
+        )
+        self.assertEqual(
+            snaps[146]["anaphylaxis"]["beds_drifting"], 0
+        )
+        self.assertEqual(
+            snaps[146]["anaphylaxis"]["max_drift"], {}
+        )
+
+    def test_drift_clears_on_new_admission(self):
+        ward = Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "anaphylaxis",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    anaphylaxis=self.ANAPHYLAXIS,
+                )
+            ],
+            seed=42,
+            cleaning_s=1.0,
+        )
+        for _ in range(30):
+            ward.tick()
+        m = ward.monitors[0]
+        self.assertEqual(
+            m.anaphylaxis_drift,
+            {"heart_rate": 20.8, "resp_rate": 7.8,
+             "spo2": -6.5, "systolic": -10.4},
+        )
+        # Discharged, cleaned, and re-admitted — the new patient
+        # starts with no drift, even though the reaction
+        # is still running.
+        ward.discharge(0)
+        ward.tick()
+        ward.admit(0, profile="stable")
+        self.assertEqual(m.anaphylaxis_drift, {})
+
+    def test_anaphylaxis_summary_and_endpoint(self):
+        ward = self._anaphylaxis_ward()
+        snaps = [ward.tick() for _ in range(40)]
+        summary = snaps[39]["anaphylaxis"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"heart_rate": 28.8, "resp_rate": 10.8,
+             "spo2": -9.0, "systolic": -14.4},
+        )
+        server, port = serve_in_thread(ward)
+        try:
+            status, body = get(port, "/anaphylaxis")
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                json.loads(body)["beds"][0]["drift"],
+                {"heart_rate": 28.8, "resp_rate": 10.8,
+                 "spo2": -9.0, "systolic": -14.4},
+            )
+            self.assertEqual(
+                json.loads(body)["beds_affected"], 1
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        # 503 while partitioned, like the other live endpoints.
+        partitioned = Ward(
+            beds=2,
+            chaos=[ChaosEvent("partition", at=1, duration=5)],
+            seed=4,
+        )
+        partitioned.tick()  # t=1: partitioned
+        server, port = serve_in_thread(partitioned)
+        try:
+            status, body = get(port, "/anaphylaxis")
+            self.assertEqual(status, 503)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_websocket_carries_anaphylaxis(self):
+        ward = self._anaphylaxis_ward()
+        for _ in range(10):
+            ward.tick()  # t=10: the drift is 4.8 HR, 1.8 resp, -1.5 spo2, -2.4 sys
+        server, port = serve_in_thread(ward)
+        try:
+            ws = WsClient(port)
+            try:
+                msg = json.loads(ws.read_until_opcode(1))
+                # The frame is the next tick, t=11, so the drift
+                # has grown one more step past the t=10 tick.
+                self.assertEqual(
+                    msg["anaphylaxis"]["beds_affected"], 1
+                )
+                self.assertEqual(
+                    msg["anaphylaxis"]["beds"][0]["drift"],
+                    {"heart_rate": 5.6, "resp_rate": 2.1,
+                     "spo2": -1.75, "systolic": -2.8},
+                )
+                self.assertEqual(
+                    msg["beds"][0]["anaphylaxis_drift"],
+                    {"heart_rate": 5.6, "resp_rate": 2.1,
+                     "spo2": -1.75, "systolic": -2.8},
+                )
+            finally:
+                ws.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_summary_reports_anaphylaxis(self):
+        ward = self._anaphylaxis_ward()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        with Recorder(path, ward.beds, ward.rate_hz, seed=42) as rec:
+            ward.recorder = rec
+            for _ in range(40):
+                ward.tick()
+        summary = summarize(path)
+        self.assertEqual(
+            summary["anaphylaxis"],
+            {
+                "beds_affected": 1,
+                "beds_drifting": 1,
+                "max_drift": {
+                    "heart_rate": 28.8,
+                    "resp_rate": 10.8,
+                    "spo2": -9.0,
+                    "systolic": -14.4,
+                },
+                "beds": {
+                    "0": {
+                        "heart_rate": 28.8,
+                        "resp_rate": 10.8,
+                        "spo2": -9.0,
+                        "systolic": -14.4,
+                    }
+                },
+            },
+        )
+
+    def test_scenario_file_loads_and_runs(self):
+        cfg = load_scenario("scenarios/anaphylaxis.json")
+        self.assertEqual(len(cfg["chaos"]), 1)
+        self.assertEqual(cfg["chaos"][0].type, "anaphylaxis")
+        self.assertEqual(cfg["chaos"][0].anaphylaxis, self.ANAPHYLAXIS)
+        ward = build_ward(cfg, seed=42)
+        snaps = [ward.tick() for _ in range(200)]
+        # Bed 0 reacts from t=5 to t=60 — the heart rate
+        # climbs 0.8 bpm a tick, the respiratory rate 0.3 a
+        # tick, the SpO2 falls 0.25 points a tick, and the
+        # systolic pressure falls 0.4 mmHg a tick, to
+        # 44.0, 16.5, -13.75, and -22.0 at t=59, then all four
+        # recover 0.5 a tick once the reaction ends and
+        # are back to zero by t=147, while bed 1, not
+        # targeted, never drifts.
+        self.assertEqual(
+            snaps[58]["anaphylaxis"]["beds_affected"], 1
+        )
+        self.assertEqual(
+            snaps[58]["anaphylaxis"]["beds_drifting"], 1
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0]["anaphylaxis_drift"],
+            {"heart_rate": 44.0, "resp_rate": 16.5,
+             "spo2": -13.75, "systolic": -22.0},
+        )
+        self.assertEqual(
+            snaps[58]["beds"][1]["anaphylaxis_drift"], {}
+        )
+        self.assertEqual(
+            snaps[146]["beds"][0]["anaphylaxis_drift"], {}
+        )
+        # The anaphylaxis alarm raises at 5 s and clears at 60 s,
+        # when the reaction ends.
+        self.assertEqual(
+            [a for a in ward.monitors[0].alarm_history
+             if a["alarm"] == "anaphylaxis"],
+            [{"alarm": "anaphylaxis", "raised_t": 5.0,
+              "cleared_t": 60.0}],
+        )
+        # Seeded, so a second run reproduces every tick.
+        ward2 = build_ward(cfg, seed=42)
+        snaps2 = [ward2.tick() for _ in range(200)]
+        self.assertEqual(snaps, snaps2)
+
+
 class TestSepsisHooks(unittest.TestCase):
     # Sepsis hooks: a patient's infection taking hold or the
     # patient stabilising again fires the ward's sepsis_hooks

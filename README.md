@@ -19,7 +19,9 @@ with a climbing heart rate and blood pressure, cardiac
 arrests that stop a patient's heart beating effectively,
 sepsis deterioration that sends a patient's temperature,
 heart rate, and respiratory rate climbing while their blood
-pressure falls,
+pressure falls, anaphylaxis that sends a patient's saturation
+falling and their breathing rate climbing while their blood
+pressure collapses,
 and
 lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
@@ -396,6 +398,23 @@ python3 -m ward.cli scenarios/cardiac-arrest-hooks.json --seed 42
 # while bed 1, not targeted, is untouched
 python3 -m ward.cli scenarios/sepsis.json --seed 42
 
+# Anaphylaxis: bed 0's allergic reaction takes hold from
+# 5 s to 60 s — an anaphylaxis alarm raises at 5 s and clears
+# at 60 s, the patient's SpO2 falls 0.25 points a tick to
+# -13.75 by 59 s — reading 82.42, with the NEWS2 SpO2
+# component at 3 — the respiratory rate climbs 0.3 a tick to
+# +16.5 — reading 29.84 with the NEWS2 respiratory-rate
+# component at 3 — the heart rate climbs 0.8 bpm a tick to
+# +44.0 — reading 119.36 with the NEWS2 heart-rate component
+# at 2 — and the systolic pressure falls 0.4 mmHg a tick to
+# -22.0 — reading 88.3 with the NEWS2 systolic component at
+# 3, score 11 (high) — then all four recover 0.5 a tick once
+# the reaction ends, the SpO2 drift gone at 87 s, the
+# respiratory-rate drift at 92 s, the systolic drift at 103 s,
+# and the heart rate back to zero at 147 s, while bed 1, not
+# targeted, is untouched
+python3 -m ward.cli scenarios/anaphylaxis.json --seed 42
+
 # Stale-reading hooks: bed 0's monitor freezes on its last
 # reading from 5 s to 35 s — every tick in the window repeats
 # the t=4 s reading, flagged stale, while bed 1 keeps ticking
@@ -630,6 +649,13 @@ python3 -m ward.cli scenarios/example.json --seed 42
   per vital — plus the arrest event history and the
   cardiac-arrest hook totals, as JSON
   (503 while partitioned)
+- `GET /anaphylaxis` — per-bed anaphylaxis state:
+  whether the patient is reacting, when the reaction ends,
+  and how far each vital has drifted for want of treatment,
+  plus ward totals — how many beds have a patient reacting,
+  how many beds are drifting, and the largest drift per
+  vital — as JSON
+  (503 while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -818,6 +844,7 @@ summary from `/news2`, and the sensor-drift summary from
 and the ventilator-failure summary from `/ventilator-failure`,
 and the dialysis-failure summary from `/dialysis-failure`,
 and the cardiac-arrest summary from `/cardiac-arrest`,
+and the anaphylaxis summary from `/anaphylaxis`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -1053,6 +1080,23 @@ Chaos types:
   event's target beds. Once the arrest is over the drift
   recovers at `recovery_rate` per second, the return of
   spontaneous circulation. See Cardiac arrest below.
+- `anaphylaxis` — a patient's allergic reaction takes hold
+  for `duration` seconds; needs `"anaphylaxis"`, a map with
+  `"drift"` (a map of vital to drift rate per second,
+  required — for example `{"spo2": -0.25, "resp_rate": 0.3,
+  "systolic": -0.4, "heart_rate": 0.8}`), and
+  `"recovery_rate"` (how fast each vital's drift shrinks
+  back per second once the reaction is over, default the
+  largest absolute drift rate). While the reaction runs the
+  patient drifts: their true vitals move by the configured
+  rates per second, the alarms, the NEWS2 score, trend
+  alerts, and escalations all respond, and an
+  `anaphylaxis` alarm raises until the reaction ends. Any
+  patient can react — there is no device to be on, so no
+  bed is exempt — and which patient is affected is the
+  event's target beds. Once the reaction is over the drift
+  recovers at `recovery_rate` per second, the patient
+  stabilising on treatment. See Anaphylaxis below.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -2641,6 +2685,69 @@ recover 0.5 a tick once the deterioration ends, the
 temperature drift gone at 63 s, the respiratory-rate drift
 at 88 s, the systolic drift at 104 s, and the heart rate back
 to zero at 148 s, while bed 1, not targeted, never drifts.
+
+## Anaphylaxis
+
+An `anaphylaxis` chaos event sends a patient's allergic
+reaction taking hold for a window — so the patient
+deteriorates off a stable baseline:
+
+```json
+{"type": "anaphylaxis", "at": 5, "duration": 55,
+ "anaphylaxis": {"drift": {"heart_rate": 0.8, "resp_rate": 0.3,
+                           "spo2": -0.25, "systolic": -0.4},
+                 "recovery_rate": 0.5}}
+```
+
+Any patient can react: there is no device to be on, so no
+patient flag gates the event — which patient is affected is
+the event's target beds, and a bed the event does not target
+is untouched. While the reaction runs, the patient's true
+vitals move by the configured `drift` rates per second — the
+SpO2 falls as the airways narrow, the respiratory rate
+climbs, the systolic pressure collapses, and the heart rate
+climbs to compensate — so the low_spo2, tachypnea,
+tachycardia, and hypotension alarms, the NEWS2 score, trend
+alerts, and escalations all respond exactly as they would to
+a patient genuinely reacting, and an `anaphylaxis` alarm raises
+the tick the reaction starts and clears the tick it ends.
+It is a real change, not a sensor error: the drift is added to
+the patient's walked vitals, like the sepsis drift,
+and the reported reading is still clamped inside the plausible
+envelope. Once the reaction is over the drift shrinks
+back toward zero at `recovery_rate` per second, the patient
+stabilising on treatment. The drift is cleared on a new
+admission, like the oxygen deficit — and a reaction still
+running starts drifting the new patient again from zero.
+Every reading carries its drift (`"anaphylaxis_drift"`), every
+snapshot carries an `"anaphylaxis"` object with the per-bed
+reaction state — whether the patient is reacting, when the
+reaction ends, and how far each vital has drifted — and
+ward totals (how many beds have a patient reacting, how
+many beds are drifting, and the largest drift per vital),
+served on its own by `GET /anaphylaxis` and carried in every
+WebSocket frame, and the run summary (`--summary`) reports
+the same totals from the last tick. One honest limitation,
+shared with sepsis: the drift has no cap of its
+own — a very long reaction keeps drifting the patient
+until it ends, and only the plausible-envelope clamp on the
+reported reading bounds it, so a scenario with a long window
+should use a modest rate. See `scenarios/anaphylaxis.json` for a
+runnable example: over a seeded 200-tick run bed 0
+reacts from 5 s to 60 s, the `anaphylaxis` alarm raises at
+5 s and clears at 60 s, the patient's SpO2 falls
+0.25 points a tick to -13.75 at 59 s — reading 82.42, with
+the NEWS2 SpO2 component at 3 — the respiratory rate climbs
+0.3 a tick to +16.5 — reading 29.84 with the NEWS2
+respiratory-rate component at 3 — the heart rate climbs
+0.8 bpm a tick to +44.0 — reading 119.36 with the NEWS2
+heart-rate component at 2 — and the systolic pressure falls
+0.4 mmHg a tick to -22.0 — reading 88.3 with the NEWS2
+systolic component at 3, score 11 (high) — then all four
+recover 0.5 a tick once the reaction ends, the
+SpO2 drift gone at 87 s, the respiratory-rate drift
+at 92 s, the systolic drift at 103 s, and the heart rate back
+to zero at 147 s, while bed 1, not targeted, never drifts.
 
 ## Sepsis hooks
 
@@ -5577,3 +5684,17 @@ the hook totals.
   hook totals in `GET /sepsis`, every snapshot, WebSocket
   frame, and the run summary)
   — done in v0.99.0
+- Anaphylaxis (a chaos event that sends a patient's
+  allergic reaction taking hold for a window — the SpO2
+  falls, the respiratory rate climbs, the systolic pressure
+  collapses, and the heart rate climbs to compensate by
+  configured rates per second, so the low_spo2, tachypnea,
+  tachycardia, and hypotension alarms, the NEWS2 score,
+  trend alerts, and escalations all respond, and an
+  `anaphylaxis` alarm raises until the reaction ends, with
+  the drift recovering at a configured rate once it is
+  over; any patient can react, so the event targets beds
+  directly with no device flag to gate on; in every snapshot,
+  WebSocket frame, a `GET /anaphylaxis` endpoint, and the
+  run summary)
+  — done in v0.100.0
