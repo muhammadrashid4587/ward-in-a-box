@@ -235,6 +235,13 @@ def make_handler(ward):
                     self._send_json(503, {"error": "partitioned"})
                     return
                 self._send_json(200, ward.stroke_summary())
+            elif path == "/hypoglycemia":
+                if ward.partitioned:
+                    self._send_json(503, {"error": "partitioned"})
+                    return
+                self._send_json(
+                    200, ward.hypoglycemia_summary()
+                )
             elif path == "/partition":
                 if ward.partitioned:
                     self._send_json(503, {"error": "partitioned"})
@@ -431,6 +438,9 @@ def make_handler(ward):
                             ward.pulmonary_embolism_summary()
                         ),
                         "stroke": ward.stroke_summary(),
+                        "hypoglycemia": (
+                            ward.hypoglycemia_summary()
+                        ),
                         "partition": ward.partition_summary(),
                         "dropout": ward.dropout_summary(),
                         "stale": ward.stale_summary(),

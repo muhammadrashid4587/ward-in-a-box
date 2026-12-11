@@ -512,6 +512,27 @@ class Monitor:
         self.stroke_until = None
         self.stroke_cfg = None
         self.stroke_drift = {}
+        # Hypoglycemia: the patient's blood glucose
+        # crashes until ``hypoglycemia_until`` (elapsed
+        # seconds), with ``hypoglycemia_cfg`` carrying
+        # the drift rates and the recovery rate. While
+        # it lasts the patient's true vitals drift by
+        # the configured rates — a real metabolic crash,
+        # not a sensor error — held in
+        # ``hypoglycemia_drift`` per vital, in that
+        # vital's own units. Once glucose is given the
+        # drift shrinks back toward zero at the recovery
+        # rate, the patient stabilising on treatment.
+        # Only vitals with a non-zero drift are listed.
+        # The drift feeds the alarms and the NEWS2 score
+        # exactly like the stroke drift does, and it is
+        # cleared on a new admission. There is no device
+        # to gate on — any patient can become
+        # hypoglycemic — so it drifts whoever the event
+        # targets.
+        self.hypoglycemia_until = None
+        self.hypoglycemia_cfg = None
+        self.hypoglycemia_drift = {}
         self.seq = 0
         # False until the ward admits this bed (scenario timeline); an
         # unadmitted bed emits no readings at all.
@@ -1272,6 +1293,33 @@ class Monitor:
             "drifting": bool(self.stroke_drift),
         }
 
+
+    def hypoglycemia_detail(self, now):
+        """Per-bed hypoglycemia state as plain JSON data.
+
+        ``hypoglycemia_active`` is True while a patient
+        is hypoglycemic, with when glucose is given;
+        ``drift`` is how far each vital has moved from
+        the patient's walked vitals from the
+        hypoglycemia, and ``drifting`` is True while any
+        vital is off — including after glucose is given,
+        while the patient is still stabilising.
+        """
+        active = (
+            self.hypoglycemia_until is not None
+            and now < self.hypoglycemia_until
+        )
+        return {
+            "bed": self.bed_id,
+            "admitted": self.admitted,
+            "hypoglycemia_active": active,
+            "hypoglycemia_until": (
+                self.hypoglycemia_until if active else None
+            ),
+            "drift": dict(self.hypoglycemia_drift),
+            "drifting": bool(self.hypoglycemia_drift),
+        }
+
     def stale_detail(self, now):
         """Per-bed stale-reading state as plain JSON data.
 
@@ -1570,6 +1618,7 @@ class Monitor:
         self.opioid_overdose_drift = {}
         self.pulmonary_embolism_drift = {}
         self.stroke_drift = {}
+        self.hypoglycemia_drift = {}
         self.power_went_dark = False
         self.power_dark_ticks = 0
         # A new admission starts with an empty network backlog:
@@ -2305,6 +2354,51 @@ class Monitor:
                         drift + step, 3
                     )
 
+
+    def _step_hypoglycemia(self, now, dt=1.0):
+        """Grow or recover the hypoglycemia drift.
+
+        Any patient can become hypoglycemic, so there
+        is no device to gate on: while it lasts, each
+        configured vital drifts by its rate per second
+        — a real metabolic crash, not a sensor error,
+        so the alarms and the NEWS2 score see it
+        exactly like a patient genuinely hypoglycemic
+        would. Once glucose is given the drift shrinks
+        by the event's ``recovery_rate`` per second
+        until the patient is back to their walked
+        vitals. The drift is pure arithmetic on dt —
+        no RNG — so a seeded run reproduces it exactly.
+        """
+        if self.hypoglycemia_cfg is None:
+            return
+        cfg = self.hypoglycemia_cfg
+        active = (
+            self.hypoglycemia_until is not None
+            and now < self.hypoglycemia_until
+        )
+        if active:
+            for vital, rate in cfg["drift"].items():
+                self.hypoglycemia_drift[vital] = round(
+                    self.hypoglycemia_drift.get(vital, 0.0)
+                    + rate * dt,
+                    3,
+                )
+        elif self.hypoglycemia_drift:
+            step = cfg["recovery_rate"] * dt
+            for vital in list(self.hypoglycemia_drift):
+                drift = self.hypoglycemia_drift[vital]
+                if abs(drift) <= step:
+                    self.hypoglycemia_drift.pop(vital, None)
+                elif drift > 0:
+                    self.hypoglycemia_drift[vital] = round(
+                        drift - step, 3
+                    )
+                else:
+                    self.hypoglycemia_drift[vital] = round(
+                        drift + step, 3
+                    )
+
     def reported_signs(self):
         """The vitals as the sensor reports them: true vitals
         plus the accumulated drift bias, clamped inside the
@@ -2345,6 +2439,8 @@ class Monitor:
         walked vitals plus the pulmonary-embolism drift
         the same way. A patient having a stroke reports
         the walked vitals plus the stroke drift the same
+        way. A hypoglycemic patient reports the walked
+        vitals plus the hypoglycemia drift the same
         way."""
         out = {}
         for key, value in self.signs.items():
@@ -2364,6 +2460,7 @@ class Monitor:
             v += self.opioid_overdose_drift.get(key, 0.0)
             v += self.pulmonary_embolism_drift.get(key, 0.0)
             v += self.stroke_drift.get(key, 0.0)
+            v += self.hypoglycemia_drift.get(key, 0.0)
             if key == "spo2" and self.oxygen_deficit > 0:
                 floor = (
                     self.oxygen_outage_cfg["floor"]
@@ -2612,6 +2709,14 @@ class Monitor:
         # a stroke.
         self._step_stroke(now, dt)
 
+        # Hypoglycemia crashes the patient's glucose
+        # before the reading is built, so this tick's
+        # reading, alarms, and NEWS2 score already carry
+        # the drift — and a patient given glucose climbs
+        # back just as fast. Any patient can become
+        # hypoglycemic.
+        self._step_hypoglycemia(now, dt)
+
         # Consciousness moves before the reading is built, so this
         # tick's reading, score, and snapshot already carry the new
         # level — a change is visible in the same tick it happens.
@@ -2674,6 +2779,9 @@ class Monitor:
                 self.pulmonary_embolism_drift
             ),
             "stroke_drift": dict(self.stroke_drift),
+            "hypoglycemia_drift": dict(
+                self.hypoglycemia_drift
+            ),
             "labs_pending": self.labs.pending,
             **reported,
         }
@@ -2827,6 +2935,18 @@ class Monitor:
             # the falling heart rate and saturation trip
             # bradycardia and low_spo2, on their own).
             reading["alarms"] = reading["alarms"] + ["stroke"]
+        if (
+            self.hypoglycemia_until is not None
+            and now < self.hypoglycemia_until
+        ):
+            # Hypoglycemia raises an alarm until glucose
+            # is given — the crash itself, not the drift
+            # it causes (the climbing heart rate and
+            # breathing trip the separate tachycardia and
+            # tachypnea alarms on their own).
+            reading["alarms"] = reading["alarms"] + [
+                "hypoglycemia"
+            ]
         # NEWS2 early-warning score for this tick's vitals. The
         # score is a parallel track to the alarm list: it never
         # adds or removes an alarm, so alarm counts and readiness

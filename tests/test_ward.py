@@ -60,6 +60,7 @@ from ward.chaos import (
     validate_opioid_overdose,
     validate_pulmonary_embolism,
     validate_stroke,
+    validate_hypoglycemia,
 )
 from ward.cli import build_ward, load_scenario, main
 from ward.discharge import DischargePlanner
@@ -30784,6 +30785,368 @@ class TestStrokeHooks(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+
+
+
+class TestHypoglycemia(unittest.TestCase):
+    # Hypoglycemia: bed 0's patient's blood glucose
+    # crashes at t=5 for 55 s — their heart rate climbs
+    # 0.6 bpm a tick, their respiratory rate climbs 0.2
+    # a tick, their systolic climbs 0.4 mmHg a tick,
+    # their temperature falls 0.02 a tick, and their
+    # saturation falls 0.05 a tick while it lasts, then
+    # all five recover 0.5 a tick once glucose is given
+    # — and a hypoglycemia alarm raises until it is.
+    # Bed 1, not targeted, is untouched.
+    HYPOGLYCEMIA = {
+        "drift": {"heart_rate": 0.6, "resp_rate": 0.2,
+                  "spo2": -0.05, "systolic": 0.4,
+                  "temperature": -0.02},
+        "recovery_rate": 0.5,
+    }
+
+    def _hypoglycemia_ward(self):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "hypoglycemia",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    hypoglycemia=self.HYPOGLYCEMIA,
+                )
+            ],
+            seed=42,
+        )
+
+    def test_hypoglycemia_config_validation(self):
+        with self.assertRaises(ValueError):
+            ChaosEvent("hypoglycemia", at=0, duration=10, bed=0)
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "hypoglycemia", at=0, duration=10, bed=0,
+                hypoglycemia="low sugar",
+            )
+        with self.assertRaises(ValueError):
+            validate_hypoglycemia(None)
+        for bad_drift in (None, {}, {"spo2": 0}, {"glucose": -1.0}):
+            with self.assertRaises(ValueError):
+                ChaosEvent(
+                    "hypoglycemia", at=0, duration=10, bed=0,
+                    hypoglycemia={"drift": bad_drift},
+                )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "hypoglycemia", at=0, duration=10, bed=0,
+                hypoglycemia={
+                    "drift": {"heart_rate": 0.6},
+                    "recovery_rate": 0,
+                },
+            )
+        ev = ChaosEvent(
+            "hypoglycemia", at=0, duration=10, bed=0,
+            hypoglycemia={
+                "drift": {"heart_rate": 0.6, "spo2": -0.05}
+            },
+        )
+        self.assertEqual(
+            ev.hypoglycemia,
+            {
+                "drift": {"heart_rate": 0.6, "spo2": -0.05},
+                "recovery_rate": 0.6,
+            },
+        )
+        ev = ChaosEvent(
+            "hypoglycemia", at=0, duration=10, bed=0,
+            hypoglycemia=self.HYPOGLYCEMIA,
+        )
+        self.assertEqual(ev.hypoglycemia, self.HYPOGLYCEMIA)
+
+    def test_vitals_drift_while_hypoglycemic(self):
+        ward = self._hypoglycemia_ward()
+        snaps = [ward.tick() for _ in range(60)]
+        self.assertEqual(
+            snaps[3]["beds"][0]["hypoglycemia_drift"], {}
+        )
+        self.assertEqual(
+            snaps[4]["beds"][0]["hypoglycemia_drift"],
+            {"heart_rate": 0.6, "resp_rate": 0.2,
+             "spo2": -0.05, "systolic": 0.4,
+             "temperature": -0.02},
+        )
+        # 55 ticks of drift by t=59.
+        self.assertEqual(
+            snaps[58]["beds"][0]["hypoglycemia_drift"],
+            {"heart_rate": 33.0, "resp_rate": 11.0,
+             "spo2": -2.75, "systolic": 22.0,
+             "temperature": -1.1},
+        )
+        self.assertEqual(snaps[58]["beds"][0]["heart_rate"], 108.36)
+        self.assertEqual(snaps[58]["beds"][0]["resp_rate"], 24.34)
+        self.assertEqual(snaps[58]["beds"][0]["spo2"], 93.42)
+        self.assertEqual(snaps[58]["beds"][0]["systolic"], 132.3)
+        self.assertEqual(
+            snaps[58]["beds"][0]["temperature"], 35.77
+        )
+        self.assertTrue(
+            all(
+                s["beds"][1]["hypoglycemia_drift"] == {}
+                for s in snaps
+            )
+        )
+        # NEWS2 at t=59: resp 3, spo2 1, heart rate 1,
+        # temperature 1 — score 6, medium, red.
+        news2 = snaps[58]["beds"][0]["news2"]
+        self.assertEqual(news2["components"]["resp_rate"], 3)
+        self.assertEqual(news2["components"]["spo2"], 1)
+        self.assertEqual(news2["components"]["heart_rate"], 1)
+        self.assertEqual(news2["components"]["temperature"], 1)
+        self.assertEqual(news2["score"], 6)
+        self.assertEqual(news2["risk"], "medium")
+        self.assertTrue(news2["red_score"])
+        detail = snaps[29]["hypoglycemia"]["beds"][0]
+        self.assertTrue(detail["hypoglycemia_active"])
+        self.assertEqual(detail["hypoglycemia_until"], 60.0)
+        self.assertEqual(
+            detail["drift"],
+            {"heart_rate": 15.6, "resp_rate": 5.2,
+             "spo2": -1.3, "systolic": 10.4,
+             "temperature": -0.52},
+        )
+        self.assertTrue(detail["drifting"])
+        summary = snaps[29]["hypoglycemia"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(summary["max_drift"], detail["drift"])
+
+    def test_hypoglycemia_alarm(self):
+        ward = self._hypoglycemia_ward()
+        snaps = [ward.tick() for _ in range(200)]
+        self.assertNotIn(
+            "hypoglycemia", snaps[3]["beds"][0]["alarms"]
+        )
+        self.assertIn(
+            "hypoglycemia", snaps[4]["beds"][0]["alarms"]
+        )
+        self.assertIn(
+            "hypoglycemia", snaps[58]["beds"][0]["alarms"]
+        )
+        self.assertNotIn(
+            "hypoglycemia", snaps[59]["beds"][0]["alarms"]
+        )
+        self.assertTrue(
+            all(
+                "hypoglycemia" not in s["beds"][1]["alarms"]
+                for s in snaps
+            )
+        )
+        history = list(ward.monitors[0].alarm_history)
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "hypoglycemia"],
+            [{"alarm": "hypoglycemia", "raised_t": 5.0,
+              "cleared_t": 60.0}],
+        )
+        # The climbing respiratory rate trips tachypnea.
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "tachypnea"],
+            [{"alarm": "tachypnea", "raised_t": 46.0,
+              "cleared_t": 56.0},
+             {"alarm": "tachypnea", "raised_t": 57.0,
+              "cleared_t": 60.0}],
+        )
+
+    def test_drift_recovers_after_glucose(self):
+        ward = self._hypoglycemia_ward()
+        snaps = [ward.tick() for _ in range(200)]
+        # Glucose at t=60: all five shrink 0.5 a tick;
+        # temperature gone at t=62, spo2 at t=65,
+        # resp_rate at t=81, systolic at t=103, and
+        # heart_rate — the largest — at t=125.
+        self.assertEqual(
+            snaps[59]["beds"][0]["hypoglycemia_drift"],
+            {"heart_rate": 32.5, "resp_rate": 10.5,
+             "spo2": -2.25, "systolic": 21.5,
+             "temperature": -0.6},
+        )
+        self.assertEqual(
+            snaps[64]["beds"][0]["hypoglycemia_drift"],
+            {"heart_rate": 30.0, "resp_rate": 8.0,
+             "systolic": 19.0},
+        )
+        self.assertEqual(
+            snaps[80]["beds"][0]["hypoglycemia_drift"],
+            {"heart_rate": 22.0, "systolic": 11.0},
+        )
+        self.assertEqual(
+            snaps[102]["beds"][0]["hypoglycemia_drift"],
+            {"heart_rate": 11.0},
+        )
+        self.assertEqual(
+            snaps[124]["beds"][0]["hypoglycemia_drift"], {}
+        )
+        self.assertFalse(
+            snaps[124]["hypoglycemia"]["beds"][0]["drifting"]
+        )
+        self.assertEqual(
+            snaps[124]["hypoglycemia"]["beds_drifting"], 0
+        )
+        self.assertEqual(
+            snaps[124]["hypoglycemia"]["max_drift"], {}
+        )
+
+    def test_drift_clears_on_new_admission(self):
+        ward = Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "hypoglycemia", at=5, duration=55, bed=0,
+                    hypoglycemia=self.HYPOGLYCEMIA,
+                )
+            ],
+            seed=42,
+            cleaning_s=1.0,
+        )
+        for _ in range(30):
+            ward.tick()
+        m = ward.monitors[0]
+        self.assertEqual(
+            m.hypoglycemia_drift,
+            {"heart_rate": 15.6, "resp_rate": 5.2,
+             "spo2": -1.3, "systolic": 10.4,
+             "temperature": -0.52},
+        )
+        ward.discharge(0)
+        ward.tick()
+        ward.admit(0, profile="stable")
+        self.assertEqual(m.hypoglycemia_drift, {})
+
+    def test_hypoglycemia_summary_and_endpoint(self):
+        ward = self._hypoglycemia_ward()
+        snaps = [ward.tick() for _ in range(40)]
+        summary = snaps[39]["hypoglycemia"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"heart_rate": 21.6, "resp_rate": 7.2,
+             "spo2": -1.8, "systolic": 14.4,
+             "temperature": -0.72},
+        )
+        server, port = serve_in_thread(ward)
+        try:
+            status, body = get(port, "/hypoglycemia")
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                json.loads(body)["beds"][0]["drift"],
+                summary["max_drift"],
+            )
+            self.assertEqual(
+                json.loads(body)["beds_affected"], 1
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        partitioned = Ward(
+            beds=2,
+            chaos=[ChaosEvent("partition", at=1, duration=5)],
+            seed=4,
+        )
+        partitioned.tick()
+        server, port = serve_in_thread(partitioned)
+        try:
+            status, body = get(port, "/hypoglycemia")
+            self.assertEqual(status, 503)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_websocket_carries_hypoglycemia(self):
+        ward = self._hypoglycemia_ward()
+        for _ in range(10):
+            ward.tick()  # t=10
+        server, port = serve_in_thread(ward)
+        try:
+            ws = WsClient(port)
+            try:
+                msg = json.loads(ws.read_until_opcode(1))
+                # Next tick t=11: one more drift step.
+                self.assertEqual(
+                    msg["hypoglycemia"]["beds_affected"], 1
+                )
+                expected = {"heart_rate": 4.2, "resp_rate": 1.4,
+                            "spo2": -0.35, "systolic": 2.8,
+                            "temperature": -0.14}
+                self.assertEqual(
+                    msg["hypoglycemia"]["beds"][0]["drift"],
+                    expected,
+                )
+                self.assertEqual(
+                    msg["beds"][0]["hypoglycemia_drift"],
+                    expected,
+                )
+            finally:
+                ws.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_summary_reports_hypoglycemia(self):
+        ward = self._hypoglycemia_ward()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        with Recorder(path, ward.beds, ward.rate_hz, seed=42) as rec:
+            ward.recorder = rec
+            for _ in range(40):
+                ward.tick()
+        summary = summarize(path)
+        drift = {"heart_rate": 21.6, "resp_rate": 7.2,
+                 "spo2": -1.8, "systolic": 14.4,
+                 "temperature": -0.72}
+        self.assertEqual(
+            summary["hypoglycemia"],
+            {
+                "beds_affected": 1,
+                "beds_drifting": 1,
+                "max_drift": drift,
+                "beds": {"0": drift},
+            },
+        )
+
+    def test_scenario_file_loads_and_runs(self):
+        cfg = load_scenario("scenarios/hypoglycemia.json")
+        self.assertEqual(len(cfg["chaos"]), 1)
+        self.assertEqual(cfg["chaos"][0].type, "hypoglycemia")
+        self.assertEqual(
+            cfg["chaos"][0].hypoglycemia, self.HYPOGLYCEMIA
+        )
+        ward = build_ward(cfg, seed=42)
+        snaps = [ward.tick() for _ in range(200)]
+        self.assertEqual(
+            snaps[58]["hypoglycemia"]["beds_affected"], 1
+        )
+        self.assertEqual(
+            snaps[58]["hypoglycemia"]["beds_drifting"], 1
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0]["hypoglycemia_drift"],
+            {"heart_rate": 33.0, "resp_rate": 11.0,
+             "spo2": -2.75, "systolic": 22.0,
+             "temperature": -1.1},
+        )
+        self.assertEqual(
+            snaps[58]["beds"][1]["hypoglycemia_drift"], {}
+        )
+        self.assertEqual(
+            snaps[124]["beds"][0]["hypoglycemia_drift"], {}
+        )
+        self.assertEqual(
+            [a for a in ward.monitors[0].alarm_history
+             if a["alarm"] == "hypoglycemia"],
+            [{"alarm": "hypoglycemia", "raised_t": 5.0,
+              "cleared_t": 60.0}],
+        )
 
 
 if __name__ == "__main__":

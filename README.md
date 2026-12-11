@@ -37,7 +37,10 @@ arteries until their saturation and blood pressure fall
 while their breathing and heart rate climb, a stroke
 that blocks or bursts a cerebral vessel until their
 blood pressure climbs while their heart rate,
-breathing, and saturation fall, and
+breathing, and saturation fall, hypoglycemia that
+crashes a patient's blood glucose until their heart
+rate, breathing, and blood pressure climb while their
+temperature and saturation fall, and
 lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
 CLI runs a scenario file.
@@ -591,6 +594,25 @@ python3 -m ward.cli scenarios/stroke.json --seed 42
 # logged, never fatal)
 python3 -m ward.cli scenarios/stroke-hooks.json --seed 42
 
+# Hypoglycemia: bed 0's patient's blood glucose
+# crashes from 5 s to 60 s — a hypoglycemia alarm
+# raises at 5 s and clears at 60 s, the heart rate
+# climbs 0.6 bpm a tick to 33.0 by 59 s — reading
+# 108.36 — the respiratory rate climbs 0.2 a tick to
+# 11.0 — reading 24.34, tachypnea from 46 s, NEWS2
+# component 3 — the systolic climbs 0.4 a tick to
+# 22.0 — reading 132.3 — the temperature falls 0.02
+# a tick to -1.1 — reading 35.77, NEWS2 component 1 —
+# and the saturation falls 0.05 a tick to -2.75 —
+# reading 93.42, score 6 (medium, red) — then all
+# five recover 0.5 a tick once glucose is given, the
+# temperature drift gone at 62 s, the saturation
+# drift at 65 s, the respiratory-rate drift at 81 s,
+# the systolic at 103 s, and the heart rate back to
+# zero at 125 s, while bed 1, not targeted, is
+# untouched
+python3 -m ward.cli scenarios/hypoglycemia.json --seed 42
+
 # Stale-reading hooks: bed 0's monitor freezes on its last
 # reading from 5 s to 35 s — every tick in the window repeats
 # the t=4 s reading, flagged stale, while bed 1 keeps ticking
@@ -890,6 +912,13 @@ python3 -m ward.cli scenarios/example.json --seed 42
   drifting, and the largest drift per vital — plus the
   stroke event history and the stroke hook totals, as
   JSON (503 while partitioned)
+- `GET /hypoglycemia` — per-bed hypoglycemia state:
+  whether the patient is hypoglycemic, when glucose
+  is given, and how far each vital has drifted from
+  the hypoglycemia, plus ward totals — how many beds
+  have a hypoglycemic patient, how many beds are
+  drifting, and the largest drift per vital — as JSON
+  (503 while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -1086,7 +1115,8 @@ and the smoke-inhalation summary from `/smoke-inhalation`,
 and the opioid-overdose summary from `/opioid-overdose`,
 and the pulmonary-embolism summary from
 `/pulmonary-embolism`, and the stroke summary from
-`/stroke`,
+`/stroke`, and the hypoglycemia summary from
+`/hypoglycemia`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -1479,6 +1509,27 @@ Chaos types:
   is treated the drift recovers at `recovery_rate`
   per second, the patient stabilising on treatment.
   See Stroke below.
+
+- `hypoglycemia` — a patient's blood glucose crashes
+  for `duration` seconds; needs `"hypoglycemia"`, a
+  map with `"drift"` (a map of vital to drift rate
+  per second, required — for example
+  `{"heart_rate": 0.6, "resp_rate": 0.2,
+  "systolic": 0.4, "temperature": -0.02,
+  "spo2": -0.05}`), and `"recovery_rate"` (how fast
+  each vital's drift shrinks back per second once
+  glucose is given, default the largest absolute
+  drift rate). While the hypoglycemia lasts the
+  patient drifts: their true vitals move by the
+  configured rates per second, the alarms, the NEWS2
+  score, trend alerts, and escalations all respond,
+  and a `hypoglycemia` alarm raises until glucose is
+  given. Any patient can become hypoglycemic — there
+  is no device to be on, so no bed is exempt — and
+  which patient is affected is the event's target
+  beds. Once glucose is given the drift recovers at
+  `recovery_rate` per second, the patient stabilising
+  on treatment. See Hypoglycemia below.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -4096,6 +4147,88 @@ over a seeded 65-tick run bed 0's stroke starts at
 5 s and is treated at 60 s — POSTed to the configured
 webhook, with 2 hook deliveries invoked and 0 failed
 against a stub server.
+
+## Hypoglycemia
+
+A `hypoglycemia` chaos event crashes a patient's
+blood glucose for a window, so the patient
+deteriorates off a stable baseline:
+
+```json
+{"type": "hypoglycemia", "at": 5, "duration": 55,
+ "hypoglycemia": {"drift": {"heart_rate": 0.6,
+                            "resp_rate": 0.2,
+                            "systolic": 0.4,
+                            "temperature": -0.02,
+                            "spo2": -0.05},
+                  "recovery_rate": 0.5}}
+```
+
+Any patient can become hypoglycemic: there is no
+device to be on, so no patient flag gates the event
+— which patient is affected is the event's target
+beds, and a bed the event does not target is
+untouched. While the hypoglycemia lasts, the
+patient's true vitals move by the configured
+`drift` rates per second — the heart rate,
+respiratory rate, and systolic pressure climb with
+the sympathetic (adrenaline) response, while the
+temperature falls as they sweat and the saturation
+dips as consciousness is impaired — so the
+tachypnea alarm, the NEWS2 score, trend alerts, and
+escalations all respond exactly as they would to a
+patient genuinely hypoglycemic, and a
+`hypoglycemia` alarm raises the tick it starts and
+clears the tick glucose is given. It is a real
+change, not a sensor error: the drift is added to
+the patient's walked vitals, like the stroke drift,
+and the reported reading is still clamped inside
+the plausible envelope. Once glucose is given the
+drift shrinks back toward zero at `recovery_rate`
+per second, the patient stabilising on treatment.
+The drift is cleared on a new admission, like the
+oxygen deficit — and hypoglycemia still running
+starts drifting the new patient again from zero.
+Every reading carries its drift
+(`"hypoglycemia_drift"`), every snapshot carries a
+`"hypoglycemia"` object with the per-bed state —
+whether the patient is hypoglycemic, when glucose
+is given, and how far each vital has drifted — and
+ward totals (how many beds have a hypoglycemic
+patient, how many beds are drifting, and the
+largest drift per vital), served on its own by
+`GET /hypoglycemia` and carried in every WebSocket
+frame, and the run summary (`--summary`) reports
+the same totals from the last tick. Two honest
+limitations, shared with stroke: the drift has no
+cap of its own — a very long hypoglycemia keeps
+deteriorating the patient until it ends, and only
+the plausible-envelope clamp on the reported
+reading bounds it, so a scenario with a long window
+should use a modest rate — and there is no glucose
+vital of its own, so the crash is visible only
+through the sympathetic drift and the
+`hypoglycemia` alarm, not a falling glucose number.
+See `scenarios/hypoglycemia.json` for a runnable
+example: over a seeded 200-tick run bed 0's patient
+is hypoglycemic from 5 s to 60 s, the
+`hypoglycemia` alarm raises at 5 s and clears at
+60 s, the heart rate climbs 0.6 bpm a tick to 33.0
+at 59 s — reading 108.36 — the respiratory rate
+climbs 0.2 a tick to 11.0 — reading 24.34, with
+tachypnea raised at 46 s and the NEWS2
+respiratory-rate component at 3 — the systolic
+climbs 0.4 a tick to 22.0 — reading 132.3 — the
+temperature falls 0.02 a tick to -1.1 — reading
+35.77 with the NEWS2 temperature component at 1 —
+and the saturation falls 0.05 a tick to -2.75 —
+reading 93.42, score 6 (medium, red) — then all
+five recover 0.5 a tick once glucose is given, the
+temperature drift gone at 62 s, the saturation
+drift at 65 s, the respiratory-rate drift at 81 s,
+the systolic at 103 s, and the heart rate back to
+zero at 125 s, while bed 1, not targeted, never
+drifts.
 
 ## Sepsis hooks
 
@@ -7238,3 +7371,17 @@ the hook totals.
   `GET /stroke`, every snapshot, WebSocket frame,
   and the run summary)
   — done in v0.115.0
+- Hypoglycemia (a chaos event that crashes a
+  patient's blood glucose for a window — the heart
+  rate, respiratory rate, and systolic pressure climb
+  and the temperature and saturation fall by
+  configured rates per second, so the tachypnea
+  alarm, the NEWS2 score, trend alerts, and
+  escalations all respond, and a `hypoglycemia`
+  alarm raises until glucose is given, with the
+  drift recovering at a configured rate once it is
+  over; any patient can become hypoglycemic, so the
+  event targets beds directly with no device flag to
+  gate on; in every snapshot, WebSocket frame, a
+  `GET /hypoglycemia` endpoint, and the run summary)
+  — done in v0.116.0

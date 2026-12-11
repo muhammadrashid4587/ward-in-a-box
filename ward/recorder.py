@@ -171,6 +171,7 @@ def summarize(path):
     last_opioid_overdose = None
     last_pulmonary_embolism = None
     last_stroke = None
+    last_hypoglycemia = None
     last_partition = None
     last_dropout = None
     last_stale = None
@@ -276,6 +277,8 @@ def summarize(path):
                 ]
             if isinstance(obj.get("stroke"), dict):
                 last_stroke = obj["stroke"]
+            if isinstance(obj.get("hypoglycemia"), dict):
+                last_hypoglycemia = obj["hypoglycemia"]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
             if isinstance(obj.get("dropout"), dict):
@@ -1692,6 +1695,30 @@ def summarize(path):
                 ),
             }
             if last_stroke is not None
+            else None
+        ),
+        # Hypoglycemia totals from the last tick: how
+        # many beds have a hypoglycemic patient, how
+        # many are drifting, the largest drift per
+        # vital, and each drifting bed's drift — so a
+        # run's hypoglycemia and its clinical cost are
+        # visible without replaying every tick.
+        "hypoglycemia": (
+            {
+                "beds_affected": last_hypoglycemia[
+                    "beds_affected"
+                ],
+                "beds_drifting": last_hypoglycemia[
+                    "beds_drifting"
+                ],
+                "max_drift": last_hypoglycemia["max_drift"],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_hypoglycemia["beds"]
+                    if b["drifting"]
+                },
+            }
+            if last_hypoglycemia is not None
             else None
         ),
     }
