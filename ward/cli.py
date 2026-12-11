@@ -23,6 +23,7 @@ from .alert_hooks import (
     validate_pump_failure_hooks,
     validate_sensor_drift_hooks,
     validate_sepsis_hooks,
+    validate_anaphylaxis_hooks,
     validate_staff_shortage_hooks,
     validate_stale_hooks,
     validate_trend_alert_hooks,
@@ -510,6 +511,22 @@ def load_scenario(path):
             raise ValueError(
                 "sepsis_hooks: %s" % e
             )
+    anaphylaxis_hooks = None
+    if "anaphylaxis_hooks" in data:
+        if not isinstance(data["anaphylaxis_hooks"], dict):
+            raise ValueError(
+                "anaphylaxis_hooks must be an object"
+            )
+        try:
+            anaphylaxis_hooks = (
+                validate_anaphylaxis_hooks(
+                    data["anaphylaxis_hooks"]
+                )
+            )
+        except ValueError as e:
+            raise ValueError(
+                "anaphylaxis_hooks: %s" % e
+            )
     staff_shortage_hooks = None
     if "staff_shortage_hooks" in data:
         if not isinstance(data["staff_shortage_hooks"], dict):
@@ -607,6 +624,7 @@ def load_scenario(path):
         "cardiac_arrest_hooks": cardiac_arrest_hooks,
         "stale_hooks": stale_hooks,
         "sepsis_hooks": sepsis_hooks,
+        "anaphylaxis_hooks": anaphylaxis_hooks,
         "staff_shortage_hooks": staff_shortage_hooks,
         "partition_hooks": partition_hooks,
         "dropout_hooks": dropout_hooks,
@@ -669,6 +687,7 @@ def build_ward(cfg, seed=None, recorder=None):
         ),
         stale_hooks=cfg.get("stale_hooks"),
         sepsis_hooks=cfg.get("sepsis_hooks"),
+        anaphylaxis_hooks=cfg.get("anaphylaxis_hooks"),
         staff_shortage_hooks=cfg.get(
             "staff_shortage_hooks"
         ),

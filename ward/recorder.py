@@ -1336,8 +1336,12 @@ def summarize(path):
         # Anaphylaxis totals from the last tick: how many
         # beds have a patient reacting, how many are drifting,
         # the largest drift per vital, and each drifting bed's
-        # drift — so a run's reactions and their clinical cost
-        # are visible without replaying every tick.
+        # drift — plus how many anaphylaxis hook events fired
+        # this run, and whether the anaphylaxis hooks are
+        # configured and how many hook deliveries were
+        # invoked, failed, retried, and delivered — so a
+        # run's reactions and their clinical cost are visible
+        # without replaying every tick.
         "anaphylaxis": (
             {
                 "beds_affected": (
@@ -1352,6 +1356,21 @@ def summarize(path):
                     for b in last_anaphylaxis["beds"]
                     if b["drifting"]
                 },
+                "event_count": last_anaphylaxis.get(
+                    "event_count", 0
+                ),
+                "anaphylaxis_hooks": (
+                    last_anaphylaxis.get(
+                        "anaphylaxis_hooks",
+                        {
+                            "configured": False,
+                            "invoked": 0,
+                            "failed": 0,
+                            "retries": 0,
+                            "delivered": 0,
+                        },
+                    )
+                ),
             }
             if last_anaphylaxis is not None
             else None

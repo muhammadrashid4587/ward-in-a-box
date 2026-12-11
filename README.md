@@ -2749,6 +2749,61 @@ SpO2 drift gone at 87 s, the respiratory-rate drift
 at 92 s, the systolic drift at 103 s, and the heart rate back
 to zero at 147 s, while bed 1, not targeted, never drifts.
 
+## Anaphylaxis hooks
+
+A patient reacting is the moment a ward most needs the
+outside world to hear about it — and the moment the crash
+team needs to be paged, because the patient is reacting
+now and will keep drifting until the reaction ends. A
+ward that wants the outside world to hear about that moment
+— a dashboard, a pager, the crash team — configures
+anaphylaxis hooks, the same channels as the NEWS2 hooks
+(webhook and/or in-process callback), on the same
+best-effort, never-fatal terms:
+
+```json
+{"anaphylaxis_hooks": {"webhook_url": "http://127.0.0.1:18099/hooks"}}
+```
+
+Two events fire. `anaphylaxis_started` fires once, in the
+tick a patient's allergic reaction takes hold, with the
+anaphylaxis window (`"at"`, `"ends"`, `"duration"`), the
+beds it covers — an anaphylaxis window is per-bed, so only
+the beds the event targets — and the anaphylaxis config,
+its drift rates and its recovery rate, so a hook knows how
+fast the reacting patient will drift and recover.
+`anaphylaxis_ended` fires once, in the tick the patient
+stabilises, with the same window and config. A patient
+reacting for fifty-five ticks fires once, not fifty-five
+times, and a second anaphylaxis window fires again — the
+start and end are per event, not per run. An in-process
+callback gets the same payloads in the tick the event fires
+(Python API only — a scenario file cannot hold a callable),
+so scenario code can page the crash team directly. Each
+event records whether the hook was invoked
+(`"hook_invoked"`, False with no hooks) and any synchronous
+error (`"hook_errors"`), and the anaphylaxis summary carries
+the current state (`"beds_affected"`, `"beds_drifting"`,
+`"max_drift"`, per-bed `"anaphylaxis_active"`,
+`"anaphylaxis_until"`, and `"drift"`), the event totals
+(`"event_count"`, the full `"events"` history) and the ward
+anaphylaxis-hook totals (`"anaphylaxis_hooks"`: whether any
+hook is configured, how many deliveries were invoked, how
+many failed, how many retries were spent, and how many
+deliveries eventually landed) — in `GET /anaphylaxis`, every
+snapshot and WebSocket frame, and the run summary
+(`--summary`). The same retry rules as the NEWS2 hooks
+apply — a failed webhook POST is retried with backoff up to
+`"max_retries"` times, and the event records
+`"hook_retries"` and `"hook_final_status"` alongside
+`"hook_invoked"`. Hooks are off by default, so a ward with
+none configured behaves exactly as before. See
+`scenarios/anaphylaxis-hooks.json` for a runnable example:
+over a seeded 65-tick run bed 0's reaction takes hold at 5 s
+and the patient stabilises at 60 s — POSTed to the
+configured webhook, with 2 hook deliveries invoked and 0
+failed against a stub server.
+
 ## Sepsis hooks
 
 A patient going septic is the moment a ward most needs the
@@ -5698,3 +5753,13 @@ the hook totals.
   WebSocket frame, a `GET /anaphylaxis` endpoint, and the
   run summary)
   — done in v0.100.0
+- Anaphylaxis hooks (when a patient's allergic reaction
+  takes hold or the patient stabilises again, the ward POSTs
+  an `anaphylaxis_started` / `anaphylaxis_ended` event to a
+  configured webhook and/or in-process callback, on the same
+  best-effort, never-fatal terms as the other chaos hooks —
+  with the anaphylaxis window, the beds it covers, and the
+  anaphylaxis drift and recovery config; the event history
+  and hook totals in `GET /anaphylaxis`, every snapshot,
+  WebSocket frame, and the run summary)
+  — done in v0.101.0
