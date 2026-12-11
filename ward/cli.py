@@ -179,6 +179,7 @@ def load_scenario(path):
                     cardiac_arrest=ev.get("cardiac_arrest"),
                     sepsis=ev.get("sepsis"),
                     anaphylaxis=ev.get("anaphylaxis"),
+                    hemorrhage=ev.get("hemorrhage"),
                 )
             )
         except KeyError as e:

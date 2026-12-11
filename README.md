@@ -21,7 +21,9 @@ sepsis deterioration that sends a patient's temperature,
 heart rate, and respiratory rate climbing while their blood
 pressure falls, anaphylaxis that sends a patient's saturation
 falling and their breathing rate climbing while their blood
-pressure collapses,
+pressure collapses, hemorrhage that bleeds a patient until
+their blood pressure falls and their heart races to
+compensate,
 and
 lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
@@ -415,6 +417,23 @@ python3 -m ward.cli scenarios/sepsis.json --seed 42
 # targeted, is untouched
 python3 -m ward.cli scenarios/anaphylaxis.json --seed 42
 
+# Hemorrhage: bed 0's patient starts bleeding from
+# 5 s to 60 s — a hemorrhage alarm raises at 5 s and clears
+# at 60 s, the patient's systolic pressure falls 0.4 mmHg a
+# tick to -22.0 by 59 s — reading 88.3, with the NEWS2
+# systolic component at 3 — the diastolic pressure falls
+# 0.3 mmHg a tick to -16.5 — reading 58.02 — the heart rate
+# climbs 0.8 bpm a tick to +44.0 — reading 119.36 with the
+# NEWS2 heart-rate component at 2 — and the respiratory rate
+# climbs 0.2 a tick to +11.0 — reading 24.34 with the NEWS2
+# respiratory-rate component at 3, score 8 (high) — then all
+# four recover 0.5 a tick once the bleeding is controlled,
+# the respiratory-rate drift gone at 81 s, the diastolic
+# drift at 92 s, the systolic drift at 103 s, and the heart
+# rate back to zero at 147 s, while bed 1, not targeted, is
+# untouched
+python3 -m ward.cli scenarios/hemorrhage.json --seed 42
+
 # Stale-reading hooks: bed 0's monitor freezes on its last
 # reading from 5 s to 35 s — every tick in the window repeats
 # the t=4 s reading, flagged stale, while bed 1 keeps ticking
@@ -656,6 +675,13 @@ python3 -m ward.cli scenarios/example.json --seed 42
   how many beds are drifting, and the largest drift per
   vital — as JSON
   (503 while partitioned)
+- `GET /hemorrhage` — per-bed hemorrhage state:
+  whether the patient is bleeding, when the bleeding is
+  controlled, and how far each vital has drifted for want
+  of volume, plus ward totals — how many beds have a
+  patient bleeding, how many beds are drifting, and the
+  largest drift per vital — as JSON
+  (503 while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -845,6 +871,7 @@ and the ventilator-failure summary from `/ventilator-failure`,
 and the dialysis-failure summary from `/dialysis-failure`,
 and the cardiac-arrest summary from `/cardiac-arrest`,
 and the anaphylaxis summary from `/anaphylaxis`,
+and the hemorrhage summary from `/hemorrhage`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -1097,6 +1124,23 @@ Chaos types:
   event's target beds. Once the reaction is over the drift
   recovers at `recovery_rate` per second, the patient
   stabilising on treatment. See Anaphylaxis below.
+- `hemorrhage` — a patient starts bleeding for `duration`
+  seconds; needs `"hemorrhage"`, a map with `"drift"` (a map
+  of vital to drift rate per second, required — for example
+  `{"systolic": -0.4, "diastolic": -0.3, "heart_rate": 0.8,
+  "resp_rate": 0.2}`), and `"recovery_rate"` (how fast each
+  vital's drift shrinks back per second once the bleeding
+  is controlled, default the largest absolute drift rate).
+  While the bleeding runs the patient drifts: their true
+  vitals move by the configured rates per second, the
+  alarms, the NEWS2 score, trend alerts, and escalations
+  all respond, and a `hemorrhage` alarm raises until the
+  bleeding is controlled. Any patient can bleed — there is
+  no device to be on, so no bed is exempt — and which
+  patient is affected is the event's target beds. Once the
+  bleeding is controlled the drift recovers at
+  `recovery_rate` per second, the patient stabilising on
+  treatment. See Hemorrhage below.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -2803,6 +2847,67 @@ over a seeded 65-tick run bed 0's reaction takes hold at 5 s
 and the patient stabilises at 60 s — POSTed to the
 configured webhook, with 2 hook deliveries invoked and 0
 failed against a stub server.
+
+## Hemorrhage
+
+A `hemorrhage` chaos event starts a patient bleeding for a
+window — so the patient deteriorates off a stable baseline:
+
+```json
+{"type": "hemorrhage", "at": 5, "duration": 55,
+ "hemorrhage": {"drift": {"heart_rate": 0.8, "resp_rate": 0.2,
+                          "systolic": -0.4, "diastolic": -0.3},
+                "recovery_rate": 0.5}}
+```
+
+Any patient can bleed: there is no device to be on, so no
+patient flag gates the event — which patient is affected is
+the event's target beds, and a bed the event does not target
+is untouched. While the bleeding runs, the patient's true
+vitals move by the configured `drift` rates per second — the
+systolic and diastolic pressures fall as volume is lost, the
+heart rate climbs to compensate, and the respiratory rate
+climbs with it — so the hypotension, tachycardia, and
+tachypnea alarms, the NEWS2 score, trend alerts, and
+escalations all respond exactly as they would to a patient
+genuinely bleeding, and a `hemorrhage` alarm raises the tick
+the bleeding starts and clears the tick it is controlled.
+It is a real change, not a sensor error: the drift is added to
+the patient's walked vitals, like the anaphylaxis drift,
+and the reported reading is still clamped inside the plausible
+envelope. Once the bleeding is controlled the drift shrinks
+back toward zero at `recovery_rate` per second, the patient
+stabilising on treatment. The drift is cleared on a new
+admission, like the oxygen deficit — and bleeding still
+running starts drifting the new patient again from zero.
+Every reading carries its drift (`"hemorrhage_drift"`), every
+snapshot carries a `"hemorrhage"` object with the per-bed
+bleeding state — whether the patient is bleeding, when the
+bleeding is controlled, and how far each vital has drifted —
+and ward totals (how many beds have a patient bleeding, how
+many beds are drifting, and the largest drift per vital),
+served on its own by `GET /hemorrhage` and carried in every
+WebSocket frame, and the run summary (`--summary`) reports
+the same totals from the last tick. One honest limitation,
+shared with anaphylaxis: the drift has no cap of its
+own — a very long bleed keeps drifting the patient
+until it ends, and only the plausible-envelope clamp on the
+reported reading bounds it, so a scenario with a long window
+should use a modest rate. See `scenarios/hemorrhage.json` for a
+runnable example: over a seeded 200-tick run bed 0
+bleeds from 5 s to 60 s, the `hemorrhage` alarm raises at
+5 s and clears at 60 s, the patient's systolic pressure falls
+0.4 mmHg a tick to -22.0 at 59 s — reading 88.3, with
+the NEWS2 systolic component at 3 — the diastolic pressure
+falls 0.3 mmHg a tick to -16.5 — reading 58.02 — the heart
+rate climbs 0.8 bpm a tick to +44.0 — reading 119.36 with
+the NEWS2 heart-rate component at 2 — and the respiratory
+rate climbs 0.2 a tick to +11.0 — reading 24.34 with the
+NEWS2 respiratory-rate component at 3, score 8 (high) — then
+all four recover 0.5 a tick once the bleeding is controlled,
+the respiratory-rate drift gone at 81 s, the diastolic drift
+at 92 s, the systolic drift at 103 s, and the heart rate back
+to zero at 147 s, while bed 1, not targeted, never drifts.
 
 ## Sepsis hooks
 
@@ -5763,3 +5868,16 @@ the hook totals.
   and hook totals in `GET /anaphylaxis`, every snapshot,
   WebSocket frame, and the run summary)
   — done in v0.101.0
+- Hemorrhage (a chaos event that starts a patient bleeding
+  for a window — the systolic and diastolic pressures fall,
+  the heart rate climbs to compensate, and the respiratory
+  rate climbs by configured rates per second, so the
+  hypotension, tachycardia, and tachypnea alarms, the NEWS2
+  score, trend alerts, and escalations all respond, and a
+  `hemorrhage` alarm raises until the bleeding is
+  controlled, with the drift recovering at a configured
+  rate once it is over; any patient can bleed, so the event
+  targets beds directly with no device flag to gate on; in
+  every snapshot, WebSocket frame, a `GET /hemorrhage`
+  endpoint, and the run summary)
+  — done in v0.102.0

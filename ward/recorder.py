@@ -164,6 +164,7 @@ def summarize(path):
     last_cardiac_arrest = None
     last_sepsis = None
     last_anaphylaxis = None
+    last_hemorrhage = None
     last_partition = None
     last_dropout = None
     last_stale = None
@@ -253,6 +254,8 @@ def summarize(path):
                 last_sepsis = obj["sepsis"]
             if isinstance(obj.get("anaphylaxis"), dict):
                 last_anaphylaxis = obj["anaphylaxis"]
+            if isinstance(obj.get("hemorrhage"), dict):
+                last_hemorrhage = obj["hemorrhage"]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
             if isinstance(obj.get("dropout"), dict):
@@ -1373,6 +1376,29 @@ def summarize(path):
                 ),
             }
             if last_anaphylaxis is not None
+            else None
+        ),
+        # Hemorrhage totals from the last tick: how many
+        # beds have a patient bleeding, how many are drifting,
+        # the largest drift per vital, and each drifting bed's
+        # drift — so a run's bleeds and their clinical cost
+        # are visible without replaying every tick.
+        "hemorrhage": (
+            {
+                "beds_affected": (
+                    last_hemorrhage["beds_affected"]
+                ),
+                "beds_drifting": (
+                    last_hemorrhage["beds_drifting"]
+                ),
+                "max_drift": last_hemorrhage["max_drift"],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_hemorrhage["beds"]
+                    if b["drifting"]
+                },
+            }
+            if last_hemorrhage is not None
             else None
         ),
     }

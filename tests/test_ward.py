@@ -14878,6 +14878,440 @@ class TestAnaphylaxis(unittest.TestCase):
         self.assertEqual(snaps, snaps2)
 
 
+class TestHemorrhage(unittest.TestCase):
+    # Hemorrhage: bed 0's patient starts bleeding at t=5
+    # for 55 s, so the patient deteriorates — their systolic
+    # pressure falls 0.4 mmHg a tick, their diastolic
+    # pressure falls 0.3 mmHg a tick, their heart rate
+    # climbs 0.8 bpm a tick to compensate, and their
+    # respiratory rate climbs 0.2 a tick while the bleeding
+    # runs, then all four recover 0.5 a tick once the
+    # bleeding is controlled — and a hemorrhage alarm raises
+    # until the bleeding stops. Bed 1, not targeted, is
+    # untouched.
+    HEMORRHAGE = {
+        "drift": {"heart_rate": 0.8, "resp_rate": 0.2,
+                  "systolic": -0.4, "diastolic": -0.3},
+        "recovery_rate": 0.5,
+    }
+
+    def _hemorrhage_ward(self):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "hemorrhage",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    hemorrhage=self.HEMORRHAGE,
+                )
+            ],
+            seed=42,
+        )
+
+    def test_hemorrhage_config_validation(self):
+        # A hemorrhage event needs a hemorrhage config.
+        with self.assertRaises(ValueError):
+            ChaosEvent("hemorrhage", at=0, duration=10, bed=0)
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "hemorrhage",
+                at=0,
+                duration=10,
+                bed=0,
+                hemorrhage="laceration",
+            )
+        # The drift map is required: unknown vitals and all-zero
+        # rates are rejected, like a sensor drift.
+        for bad_drift in (None, {}, {"heart_rate": 0}, {"wbc": 0.5}):
+            with self.assertRaises(ValueError):
+                ChaosEvent(
+                    "hemorrhage",
+                    at=0,
+                    duration=10,
+                    bed=0,
+                    hemorrhage={"drift": bad_drift},
+                )
+        # The recovery rate must be positive too.
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "hemorrhage",
+                at=0,
+                duration=10,
+                bed=0,
+                hemorrhage={
+                    "drift": {"heart_rate": 0.8},
+                    "recovery_rate": 0,
+                },
+            )
+        # Defaults: the recovery rate is the largest absolute
+        # drift rate unless told otherwise.
+        ev = ChaosEvent(
+            "hemorrhage",
+            at=0,
+            duration=10,
+            bed=0,
+            hemorrhage={"drift": {"heart_rate": 0.8, "systolic": -0.4}},
+        )
+        self.assertEqual(
+            ev.hemorrhage,
+            {
+                "drift": {"heart_rate": 0.8, "systolic": -0.4},
+                "recovery_rate": 0.8,
+            },
+        )
+        ev = ChaosEvent(
+            "hemorrhage",
+            at=0,
+            duration=10,
+            bed=0,
+            hemorrhage=self.HEMORRHAGE,
+        )
+        self.assertEqual(ev.hemorrhage, self.HEMORRHAGE)
+
+    def test_vitals_drift_while_bleeding(self):
+        ward = self._hemorrhage_ward()
+        snaps = [ward.tick() for _ in range(60)]
+        # Nothing drifts before the bleeding starts at t=5.
+        self.assertEqual(
+            snaps[3]["beds"][0]["hemorrhage_drift"], {}
+        )
+        # The drift ramps exactly: heart rate 0.8 bpm a tick
+        # up, respiratory rate 0.2 a tick up, systolic
+        # 0.4 mmHg a tick down, and diastolic 0.3 mmHg a tick
+        # down from t=5, so 44.0, 11.0, -22.0, and -16.5
+        # by t=59 — and the reported vitals carry it, while
+        # the control bed never drifts.
+        self.assertEqual(
+            snaps[4]["beds"][0]["hemorrhage_drift"],
+            {"heart_rate": 0.8, "resp_rate": 0.2,
+             "systolic": -0.4, "diastolic": -0.3},
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0]["hemorrhage_drift"],
+            {"heart_rate": 44.0, "resp_rate": 11.0,
+             "systolic": -22.0, "diastolic": -16.5},
+        )
+        # The falling pressure, the racing heart, the fast
+        # breathing, and the thinning diastolic all show in
+        # the reading.
+        self.assertEqual(snaps[58]["beds"][0]["heart_rate"], 119.36)
+        self.assertEqual(snaps[58]["beds"][0]["resp_rate"], 24.34)
+        self.assertEqual(snaps[58]["beds"][0]["systolic"], 88.3)
+        self.assertEqual(snaps[58]["beds"][0]["diastolic"], 58.02)
+        self.assertTrue(
+            all(
+                s["beds"][1]["hemorrhage_drift"] == {}
+                for s in snaps
+            )
+        )
+        # The drift is a real bleed: every NEWS2
+        # component the drift touches climbs with it, to a
+        # score of 8 (high) at t=59.
+        self.assertEqual(
+            snaps[58]["beds"][0]["news2"]["components"]["heart_rate"],
+            2,
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0]["news2"]["components"]["resp_rate"],
+            3,
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0]["news2"]["components"]["systolic"],
+            3,
+        )
+        self.assertEqual(snaps[58]["beds"][0]["news2"]["score"], 8)
+        # The per-bed detail: the bleeding window and the
+        # drift.
+        detail = snaps[29]["hemorrhage"]["beds"][0]
+        self.assertTrue(detail["hemorrhage_active"])
+        self.assertEqual(detail["hemorrhage_until"], 60.0)
+        self.assertEqual(
+            detail["drift"],
+            {"heart_rate": 20.8, "resp_rate": 5.2,
+             "systolic": -10.4, "diastolic": -7.8},
+        )
+        self.assertTrue(detail["drifting"])
+        summary = snaps[29]["hemorrhage"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"heart_rate": 20.8, "resp_rate": 5.2,
+             "systolic": -10.4, "diastolic": -7.8},
+        )
+
+    def test_hemorrhage_alarm(self):
+        ward = self._hemorrhage_ward()
+        snaps = [ward.tick() for _ in range(200)]
+        # The alarm raises the tick the bleeding starts
+        # and clears the tick it is controlled — the control
+        # bed never alarms.
+        self.assertNotIn(
+            "hemorrhage", snaps[3]["beds"][0]["alarms"]
+        )
+        self.assertIn(
+            "hemorrhage", snaps[4]["beds"][0]["alarms"]
+        )
+        self.assertIn(
+            "hemorrhage", snaps[58]["beds"][0]["alarms"]
+        )
+        self.assertNotIn(
+            "hemorrhage", snaps[59]["beds"][0]["alarms"]
+        )
+        self.assertTrue(
+            all(
+                "hemorrhage" not in s["beds"][1]["alarms"]
+                for s in snaps
+            )
+        )
+        history = list(ward.monitors[0].alarm_history)
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "hemorrhage"],
+            [{"alarm": "hemorrhage", "raised_t": 5.0,
+              "cleared_t": 60.0}],
+        )
+        # The drift itself trips the clinical alarms: the
+        # breathing rate climbs past 24, and the systolic
+        # pressure falls below 90.
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "tachypnea"][0],
+            {"alarm": "tachypnea", "raised_t": 46.0,
+             "cleared_t": 56.0},
+        )
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "hypotension"][0],
+            {"alarm": "hypotension", "raised_t": 58.0,
+             "cleared_t": 60.0},
+        )
+
+    def test_drift_recovers_after_bleeding_controlled(self):
+        ward = self._hemorrhage_ward()
+        snaps = [ward.tick() for _ in range(200)]
+        # The bleeding is controlled at t=60: all four drifts
+        # shrink 0.5 a tick from 44.0, 11.0, -22.0, and
+        # -16.5, so 43.5, 10.5, -21.5, and -16.0 at t=60,
+        # the respiratory-rate drift is gone at t=81, the
+        # diastolic drift at t=92, the systolic drift at
+        # t=103, and the heart-rate drift — the largest one —
+        # at t=147.
+        self.assertEqual(
+            snaps[59]["beds"][0]["hemorrhage_drift"],
+            {"heart_rate": 43.5, "resp_rate": 10.5,
+             "systolic": -21.5, "diastolic": -16.0},
+        )
+        self.assertEqual(
+            snaps[62]["beds"][0]["hemorrhage_drift"],
+            {"heart_rate": 42.0, "resp_rate": 9.0,
+             "systolic": -20.0, "diastolic": -14.5},
+        )
+        self.assertEqual(
+            snaps[86]["beds"][0]["hemorrhage_drift"],
+            {"heart_rate": 30.0, "systolic": -8.0,
+             "diastolic": -2.5},
+        )
+        self.assertEqual(
+            snaps[91]["beds"][0]["hemorrhage_drift"],
+            {"heart_rate": 27.5, "systolic": -5.5},
+        )
+        self.assertEqual(
+            snaps[102]["beds"][0]["hemorrhage_drift"],
+            {"heart_rate": 22.0},
+        )
+        self.assertEqual(
+            snaps[146]["beds"][0]["hemorrhage_drift"], {}
+        )
+        self.assertFalse(
+            snaps[146]["hemorrhage"]["beds"][0]["drifting"]
+        )
+        self.assertEqual(
+            snaps[146]["hemorrhage"]["beds_drifting"], 0
+        )
+        self.assertEqual(
+            snaps[146]["hemorrhage"]["max_drift"], {}
+        )
+
+    def test_drift_clears_on_new_admission(self):
+        ward = Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "hemorrhage",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    hemorrhage=self.HEMORRHAGE,
+                )
+            ],
+            seed=42,
+            cleaning_s=1.0,
+        )
+        for _ in range(30):
+            ward.tick()
+        m = ward.monitors[0]
+        self.assertEqual(
+            m.hemorrhage_drift,
+            {"heart_rate": 20.8, "resp_rate": 5.2,
+             "systolic": -10.4, "diastolic": -7.8},
+        )
+        # Discharged, cleaned, and re-admitted — the new patient
+        # starts with no drift, even though the bleeding
+        # is still running.
+        ward.discharge(0)
+        ward.tick()
+        ward.admit(0, profile="stable")
+        self.assertEqual(m.hemorrhage_drift, {})
+
+    def test_hemorrhage_summary_and_endpoint(self):
+        ward = self._hemorrhage_ward()
+        snaps = [ward.tick() for _ in range(40)]
+        summary = snaps[39]["hemorrhage"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"heart_rate": 28.8, "resp_rate": 7.2,
+             "systolic": -14.4, "diastolic": -10.8},
+        )
+        server, port = serve_in_thread(ward)
+        try:
+            status, body = get(port, "/hemorrhage")
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                json.loads(body)["beds"][0]["drift"],
+                {"heart_rate": 28.8, "resp_rate": 7.2,
+                 "systolic": -14.4, "diastolic": -10.8},
+            )
+            self.assertEqual(
+                json.loads(body)["beds_affected"], 1
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        # 503 while partitioned, like the other live endpoints.
+        partitioned = Ward(
+            beds=2,
+            chaos=[ChaosEvent("partition", at=1, duration=5)],
+            seed=4,
+        )
+        partitioned.tick()  # t=1: partitioned
+        server, port = serve_in_thread(partitioned)
+        try:
+            status, body = get(port, "/hemorrhage")
+            self.assertEqual(status, 503)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_websocket_carries_hemorrhage(self):
+        ward = self._hemorrhage_ward()
+        for _ in range(10):
+            ward.tick()  # t=10: the drift is 4.8 HR, 1.2 resp, -2.4 sys, -1.8 dia
+        server, port = serve_in_thread(ward)
+        try:
+            ws = WsClient(port)
+            try:
+                msg = json.loads(ws.read_until_opcode(1))
+                # The frame is the next tick, t=11, so the drift
+                # has grown one more step past the t=10 tick.
+                self.assertEqual(
+                    msg["hemorrhage"]["beds_affected"], 1
+                )
+                self.assertEqual(
+                    msg["hemorrhage"]["beds"][0]["drift"],
+                    {"heart_rate": 5.6, "resp_rate": 1.4,
+                     "systolic": -2.8, "diastolic": -2.1},
+                )
+                self.assertEqual(
+                    msg["beds"][0]["hemorrhage_drift"],
+                    {"heart_rate": 5.6, "resp_rate": 1.4,
+                     "systolic": -2.8, "diastolic": -2.1},
+                )
+            finally:
+                ws.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_summary_reports_hemorrhage(self):
+        ward = self._hemorrhage_ward()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        with Recorder(path, ward.beds, ward.rate_hz, seed=42) as rec:
+            ward.recorder = rec
+            for _ in range(40):
+                ward.tick()
+        summary = summarize(path)
+        self.assertEqual(
+            summary["hemorrhage"],
+            {
+                "beds_affected": 1,
+                "beds_drifting": 1,
+                "max_drift": {
+                    "heart_rate": 28.8,
+                    "resp_rate": 7.2,
+                    "systolic": -14.4,
+                    "diastolic": -10.8,
+                },
+                "beds": {
+                    "0": {
+                        "heart_rate": 28.8,
+                        "resp_rate": 7.2,
+                        "systolic": -14.4,
+                        "diastolic": -10.8,
+                    }
+                },
+            },
+        )
+
+    def test_scenario_file_loads_and_runs(self):
+        cfg = load_scenario("scenarios/hemorrhage.json")
+        self.assertEqual(len(cfg["chaos"]), 1)
+        self.assertEqual(cfg["chaos"][0].type, "hemorrhage")
+        self.assertEqual(cfg["chaos"][0].hemorrhage, self.HEMORRHAGE)
+        ward = build_ward(cfg, seed=42)
+        snaps = [ward.tick() for _ in range(200)]
+        # Bed 0 bleeds from t=5 to t=60 — the heart rate
+        # climbs 0.8 bpm a tick, the respiratory rate 0.2 a
+        # tick, the systolic pressure falls 0.4 mmHg a tick,
+        # and the diastolic pressure falls 0.3 mmHg a tick,
+        # to 44.0, 11.0, -22.0, and -16.5 at t=59, then all
+        # four recover 0.5 a tick once the bleeding is
+        # controlled and are back to zero by t=147, while
+        # bed 1, not targeted, never drifts.
+        self.assertEqual(
+            snaps[58]["hemorrhage"]["beds_affected"], 1
+        )
+        self.assertEqual(
+            snaps[58]["hemorrhage"]["beds_drifting"], 1
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0]["hemorrhage_drift"],
+            {"heart_rate": 44.0, "resp_rate": 11.0,
+             "systolic": -22.0, "diastolic": -16.5},
+        )
+        self.assertEqual(
+            snaps[58]["beds"][1]["hemorrhage_drift"], {}
+        )
+        self.assertEqual(
+            snaps[146]["beds"][0]["hemorrhage_drift"], {}
+        )
+        # The hemorrhage alarm raises at 5 s and clears at 60 s,
+        # when the bleeding is controlled.
+        self.assertEqual(
+            [a for a in ward.monitors[0].alarm_history
+             if a["alarm"] == "hemorrhage"],
+            [{"alarm": "hemorrhage", "raised_t": 5.0,
+              "cleared_t": 60.0}],
+        )
+        # Seeded, so a second run reproduces every tick.
+        ward2 = build_ward(cfg, seed=42)
+        snaps2 = [ward2.tick() for _ in range(200)]
+        self.assertEqual(snaps, snaps2)
+
+
 class TestSepsisHooks(unittest.TestCase):
     # Sepsis hooks: a patient's infection taking hold or the
     # patient stabilising again fires the ward's sepsis_hooks
