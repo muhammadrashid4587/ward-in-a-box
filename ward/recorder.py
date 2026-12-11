@@ -170,6 +170,7 @@ def summarize(path):
     last_smoke_inhalation = None
     last_opioid_overdose = None
     last_pulmonary_embolism = None
+    last_stroke = None
     last_partition = None
     last_dropout = None
     last_stale = None
@@ -273,6 +274,8 @@ def summarize(path):
                 last_pulmonary_embolism = obj[
                     "pulmonary_embolism"
                 ]
+            if isinstance(obj.get("stroke"), dict):
+                last_stroke = obj["stroke"]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
             if isinstance(obj.get("dropout"), dict):
@@ -1652,6 +1655,26 @@ def summarize(path):
                 ),
             }
             if last_pulmonary_embolism is not None
+            else None
+        ),
+        # Stroke totals from the last tick: how many
+        # beds have a patient having a stroke, how many
+        # are drifting, the largest drift per vital, and
+        # each drifting bed's drift — so a run's strokes
+        # and their clinical cost are visible without
+        # replaying every tick.
+        "stroke": (
+            {
+                "beds_affected": last_stroke["beds_affected"],
+                "beds_drifting": last_stroke["beds_drifting"],
+                "max_drift": last_stroke["max_drift"],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_stroke["beds"]
+                    if b["drifting"]
+                },
+            }
+            if last_stroke is not None
             else None
         ),
     }

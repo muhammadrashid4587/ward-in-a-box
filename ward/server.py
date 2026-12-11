@@ -230,6 +230,11 @@ def make_handler(ward):
                 self._send_json(
                     200, ward.pulmonary_embolism_summary()
                 )
+            elif path == "/stroke":
+                if ward.partitioned:
+                    self._send_json(503, {"error": "partitioned"})
+                    return
+                self._send_json(200, ward.stroke_summary())
             elif path == "/partition":
                 if ward.partitioned:
                     self._send_json(503, {"error": "partitioned"})
@@ -425,6 +430,7 @@ def make_handler(ward):
                         "pulmonary_embolism": (
                             ward.pulmonary_embolism_summary()
                         ),
+                        "stroke": ward.stroke_summary(),
                         "partition": ward.partition_summary(),
                         "dropout": ward.dropout_summary(),
                         "stale": ward.stale_summary(),

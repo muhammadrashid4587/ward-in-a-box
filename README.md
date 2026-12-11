@@ -34,7 +34,10 @@ a patient's breathing until their respiratory rate,
 saturation, heart rate, and blood pressure all fall, a
 pulmonary embolism that obstructs a patient's pulmonary
 arteries until their saturation and blood pressure fall
-while their breathing and heart rate climb, and
+while their breathing and heart rate climb, a stroke
+that blocks or bursts a cerebral vessel until their
+blood pressure climbs while their heart rate,
+breathing, and saturation fall, and
 lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
 CLI runs a scenario file.
@@ -561,6 +564,26 @@ python3 -m ward.cli scenarios/pulmonary-embolism.json --seed 42
 # logged, never fatal)
 python3 -m ward.cli scenarios/pulmonary-embolism-hooks.json --seed 42
 
+# Stroke: bed 0's patient has a stroke from 5 s to
+# 60 s — a stroke alarm raises at 5 s and clears at
+# 60 s, the systolic pressure climbs 1.0 mmHg a tick
+# to 55.0 by 59 s — reading 165.3, hypertension from
+# 46 s, though the NEWS2 systolic component stays 0 —
+# the diastolic climbs 0.5 a tick to 27.5 — reading
+# 102.02 — the heart rate falls 0.5 bpm a tick to
+# -27.5 — reading 47.86, bradycardia around the peak —
+# the respiratory rate falls 0.15 a tick to -8.25 —
+# reading 6.0, the plausible floor, NEWS2 component
+# 3 — and the saturation falls 0.12 a tick to -6.6 —
+# reading 89.57, NEWS2 component 3, low_spo2 at 58 s,
+# score 7 (high, red) — then all five recover 0.5 a
+# tick once the stroke is treated, the saturation
+# drift gone at 73 s, the respiratory-rate drift at
+# 76 s, the diastolic and heart-rate drifts at 114 s,
+# and the systolic back to zero at 169 s, while bed 1,
+# not targeted, is untouched
+python3 -m ward.cli scenarios/stroke.json --seed 42
+
 # Stale-reading hooks: bed 0's monitor freezes on its last
 # reading from 5 s to 35 s — every tick in the window repeats
 # the t=4 s reading, flagged stale, while bed 1 keeps ticking
@@ -852,6 +875,13 @@ python3 -m ward.cli scenarios/example.json --seed 42
   vital — plus the embolism event history and the
   pulmonary-embolism hook totals, as JSON
   (503 while partitioned)
+- `GET /stroke` — per-bed stroke state: whether the
+  patient is having a stroke, when the stroke is
+  treated, and how far each vital has drifted from
+  the stroke, plus ward totals — how many beds have a
+  patient having a stroke, how many beds are
+  drifting, and the largest drift per vital — as JSON
+  (503 while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -1047,7 +1077,8 @@ and the heat-exposure summary from `/heat-exposure`,
 and the smoke-inhalation summary from `/smoke-inhalation`,
 and the opioid-overdose summary from `/opioid-overdose`,
 and the pulmonary-embolism summary from
-`/pulmonary-embolism`,
+`/pulmonary-embolism`, and the stroke summary from
+`/stroke`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -1419,6 +1450,27 @@ Chaos types:
   the embolism is treated the drift recovers at
   `recovery_rate` per second, the patient stabilising
   on treatment. See Pulmonary embolism below.
+
+- `stroke` — a cerebral vessel blocks or bursts in a
+  patient's brain for `duration` seconds; needs
+  `"stroke"`, a map with `"drift"` (a map of vital to
+  drift rate per second, required — for example
+  `{"systolic": 1.0, "diastolic": 0.5,
+  "heart_rate": -0.5, "resp_rate": -0.15,
+  "spo2": -0.12}`), and `"recovery_rate"` (how fast
+  each vital's drift shrinks back per second once the
+  stroke is treated, default the largest absolute
+  drift rate). While the stroke lasts the patient
+  drifts: their true vitals move by the configured
+  rates per second, the alarms, the NEWS2 score, trend
+  alerts, and escalations all respond, and a `stroke`
+  alarm raises until the stroke is treated. Any
+  patient can have a stroke — there is no device to be
+  on, so no bed is exempt — and which patient is
+  affected is the event's target beds. Once the stroke
+  is treated the drift recovers at `recovery_rate`
+  per second, the patient stabilising on treatment.
+  See Stroke below.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -3896,6 +3948,88 @@ runnable example: over a seeded 65-tick run bed 0's
 embolism starts at 5 s and is treated at 60 s —
 POSTed to the configured webhook, with 2 hook
 deliveries invoked and 0 failed against a stub server.
+
+## Stroke
+
+A `stroke` chaos event blocks or bursts a cerebral
+vessel in a patient's brain for a window, so the
+patient deteriorates off a stable baseline:
+
+```json
+{"type": "stroke", "at": 5, "duration": 55,
+ "stroke": {"drift": {"systolic": 1.0,
+                      "diastolic": 0.5,
+                      "heart_rate": -0.5,
+                      "resp_rate": -0.15,
+                      "spo2": -0.12},
+            "recovery_rate": 0.5}}
+```
+
+Any patient can have a stroke: there is no device to
+be on, so no patient flag gates the event — which
+patient is affected is the event's target beds, and a
+bed the event does not target is untouched. While the
+stroke lasts, the patient's true vitals move by the
+configured `drift` rates per second — the systolic
+and diastolic pressures climb as the body drives blood
+toward the injured brain, the heart rate falls and the
+breathing slows and shallows as pressure inside the
+skull rises, and the saturation falls as the airway is
+less well protected — so the hypertension,
+bradycardia, and low-saturation alarms, the NEWS2
+score, trend alerts, and escalations all respond
+exactly as they would to a patient genuinely having a
+stroke, and a `stroke` alarm raises the tick the
+stroke starts and clears the tick it is treated. It is
+a real change, not a sensor error: the drift is added
+to the patient's walked vitals, like the
+pulmonary-embolism drift, and the reported reading is
+still clamped inside the plausible envelope. Once the
+stroke is treated the drift shrinks back toward zero
+at `recovery_rate` per second, the patient stabilising
+on treatment. The drift is cleared on a new admission,
+like the oxygen deficit — and a stroke still running
+starts drifting the new patient again from zero. Every
+reading carries its drift (`"stroke_drift"`), every
+snapshot carries a `"stroke"` object with the per-bed
+stroke state — whether the patient is having a stroke,
+when the stroke is treated, and how far each vital has
+drifted — and ward totals (how many beds have a
+patient having a stroke, how many beds are drifting,
+and the largest drift per vital), served on its own by
+`GET /stroke` and carried in every WebSocket frame,
+and the run summary (`--summary`) reports the same
+totals from the last tick. Two honest limitations,
+shared with pulmonary embolism: the drift has no cap
+of its own — a very long stroke keeps injuring the
+patient until it ends, and only the plausible-envelope
+clamp on the reported reading bounds it, so a scenario
+with a long window should use a modest rate — and
+NEWS2 is nearly blind to the climbing pressure, since
+it scores any systolic from 111 to 219 as 0, so the
+hypertension alarm carries that signal, not the score.
+See `scenarios/stroke.json` for a runnable example:
+over a seeded 200-tick run bed 0 has a stroke from 5 s
+to 60 s, the `stroke` alarm raises at 5 s and clears
+at 60 s, the patient's systolic pressure climbs 1.0
+mmHg a tick to 55.0 at 59 s — reading 165.3, with
+hypertension raised at 46 s and flickering until 93 s
+but the NEWS2 systolic component at 0 — the diastolic
+climbs 0.5 a tick to 27.5 — reading 102.02 — the heart
+rate falls 0.5 bpm a tick to -27.5 — reading 47.86
+with the NEWS2 heart-rate component at 1 and
+bradycardia around the peak — the respiratory rate
+falls 0.15 a tick to -8.25 — reading 6.0, the
+plausible floor, with the NEWS2 respiratory-rate
+component at 3 — and the saturation falls 0.12 a tick
+to -6.6 — reading 89.57 with the NEWS2 saturation
+component at 3 and low_spo2 at 58 s, score 7 (high,
+red) — then all five recover 0.5 a tick once the
+stroke is treated, the saturation drift gone at 73 s,
+the respiratory-rate drift at 76 s, the diastolic and
+heart-rate drifts at 114 s, and the systolic back to
+zero at 169 s, while bed 1, not targeted, never
+drifts.
 
 ## Sepsis hooks
 
@@ -7013,3 +7147,17 @@ the hook totals.
   totals in `GET /pulmonary-embolism`, every snapshot,
   WebSocket frame, and the run summary)
   — done in v0.113.0
+- Stroke (a chaos event that blocks or bursts a
+  cerebral vessel in a patient's brain for a window —
+  the systolic and diastolic pressures climb and the
+  heart rate, respiratory rate, and saturation fall by
+  configured rates per second, so the hypertension,
+  bradycardia, and low-saturation alarms, the NEWS2
+  score, trend alerts, and escalations all respond, and
+  a `stroke` alarm raises until the stroke is treated,
+  with the drift recovering at a configured rate once
+  it is over; any patient can have a stroke, so the
+  event targets beds directly with no device flag to
+  gate on; in every snapshot, WebSocket frame, a
+  `GET /stroke` endpoint, and the run summary)
+  — done in v0.114.0

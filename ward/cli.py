@@ -193,6 +193,7 @@ def load_scenario(path):
                     pulmonary_embolism=ev.get(
                         "pulmonary_embolism"
                     ),
+                    stroke=ev.get("stroke"),
                 )
             )
         except KeyError as e:

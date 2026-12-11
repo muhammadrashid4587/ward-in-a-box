@@ -58,6 +58,7 @@ from ward.chaos import (
     ChaosEvent,
     validate_opioid_overdose,
     validate_pulmonary_embolism,
+    validate_stroke,
 )
 from ward.cli import build_ward, load_scenario, main
 from ward.discharge import DischargePlanner
@@ -29955,6 +29956,466 @@ class TestNoDuplicateDefinitions(unittest.TestCase):
             validate_opioid_overdose(
                 {"drift": {"resp_rate": -0.15}, "recovery_rate": 0}
             )
+
+
+
+class TestStroke(unittest.TestCase):
+    # Stroke: bed 0's patient has a stroke at t=5 for
+    # 55 s, so a cerebral vessel blocks or bursts —
+    # their systolic pressure climbs 1.0 mmHg a tick,
+    # their diastolic climbs 0.5 a tick, their heart
+    # rate falls 0.5 bpm a tick, their respiratory rate
+    # falls 0.15 a tick, and their saturation falls
+    # 0.12 a tick while the stroke lasts, then all five
+    # recover 0.5 a tick once the stroke is treated —
+    # and a stroke alarm raises until it is. Bed 1, not
+    # targeted, is untouched.
+    STROKE = {
+        "drift": {"diastolic": 0.5, "heart_rate": -0.5,
+                  "resp_rate": -0.15, "spo2": -0.12,
+                  "systolic": 1.0},
+        "recovery_rate": 0.5,
+    }
+
+    def _stroke_ward(self):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "stroke",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    stroke=self.STROKE,
+                )
+            ],
+            seed=42,
+        )
+
+    def test_stroke_config_validation(self):
+        # A stroke event needs a stroke config.
+        with self.assertRaises(ValueError):
+            ChaosEvent("stroke", at=0, duration=10, bed=0)
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "stroke",
+                at=0,
+                duration=10,
+                bed=0,
+                stroke="big stroke",
+            )
+        with self.assertRaises(ValueError):
+            validate_stroke(None)
+        # The drift map is required: unknown vitals and
+        # all-zero rates are rejected, like a sensor drift.
+        for bad_drift in (None, {}, {"spo2": 0}, {"wbc": 0.5}):
+            with self.assertRaises(ValueError):
+                ChaosEvent(
+                    "stroke",
+                    at=0,
+                    duration=10,
+                    bed=0,
+                    stroke={"drift": bad_drift},
+                )
+        # The recovery rate must be positive too.
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "stroke",
+                at=0,
+                duration=10,
+                bed=0,
+                stroke={
+                    "drift": {"systolic": 1.0},
+                    "recovery_rate": 0,
+                },
+            )
+        # Defaults: the recovery rate is the largest
+        # absolute drift rate unless told otherwise.
+        ev = ChaosEvent(
+            "stroke",
+            at=0,
+            duration=10,
+            bed=0,
+            stroke={
+                "drift": {"systolic": 1.0, "spo2": -0.12}
+            },
+        )
+        self.assertEqual(
+            ev.stroke,
+            {
+                "drift": {"systolic": 1.0, "spo2": -0.12},
+                "recovery_rate": 1.0,
+            },
+        )
+        ev = ChaosEvent(
+            "stroke",
+            at=0,
+            duration=10,
+            bed=0,
+            stroke=self.STROKE,
+        )
+        self.assertEqual(ev.stroke, self.STROKE)
+
+    def test_vitals_drift_while_stroking(self):
+        ward = self._stroke_ward()
+        snaps = [ward.tick() for _ in range(60)]
+        # Nothing drifts before the stroke starts at t=5.
+        self.assertEqual(
+            snaps[3]["beds"][0]["stroke_drift"], {}
+        )
+        # The drift ramps exactly: systolic 1.0 mmHg a
+        # tick up, diastolic 0.5 up, heart rate 0.5 bpm
+        # down, respiratory rate 0.15 down, and
+        # saturation 0.12 down from t=5, so 55.0, 27.5,
+        # -27.5, -8.25, and -6.6 by t=59 — and the
+        # reported vitals carry it, while the control bed
+        # never drifts.
+        self.assertEqual(
+            snaps[4]["beds"][0]["stroke_drift"],
+            {"diastolic": 0.5, "heart_rate": -0.5,
+             "resp_rate": -0.15, "spo2": -0.12,
+             "systolic": 1.0},
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0]["stroke_drift"],
+            {"diastolic": 27.5, "heart_rate": -27.5,
+             "resp_rate": -8.25, "spo2": -6.6,
+             "systolic": 55.0},
+        )
+        # The climbing pressures, slowing heart and
+        # breathing, and falling saturation all show in
+        # the reading.
+        self.assertEqual(snaps[58]["beds"][0]["systolic"], 165.3)
+        self.assertEqual(
+            snaps[58]["beds"][0]["diastolic"], 102.02
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0]["heart_rate"], 47.86
+        )
+        self.assertEqual(snaps[58]["beds"][0]["resp_rate"], 6.0)
+        self.assertEqual(snaps[58]["beds"][0]["spo2"], 89.57)
+        self.assertTrue(
+            all(
+                s["beds"][1]["stroke_drift"] == {}
+                for s in snaps
+            )
+        )
+        # The drift is a real brain injury: the NEWS2
+        # components the drift touches move with it, to a
+        # score of 7 (high, red) at t=59 — the systolic
+        # component stays 0, because NEWS2 scores a
+        # systolic of 165.3 the same as a normal one.
+        self.assertEqual(
+            snaps[58]["beds"][0]["news2"]["components"]["resp_rate"],
+            3,
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0]["news2"]["components"]["spo2"],
+            3,
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0]["news2"]["components"]["systolic"],
+            0,
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0]["news2"]["components"]["heart_rate"],
+            1,
+        )
+        self.assertEqual(snaps[58]["beds"][0]["news2"]["score"], 7)
+        self.assertEqual(snaps[58]["beds"][0]["news2"]["risk"], "high")
+        self.assertTrue(snaps[58]["beds"][0]["news2"]["red_score"])
+        # The per-bed detail: the stroke window and drift.
+        detail = snaps[29]["stroke"]["beds"][0]
+        self.assertTrue(detail["stroke_active"])
+        self.assertEqual(detail["stroke_until"], 60.0)
+        self.assertEqual(
+            detail["drift"],
+            {"diastolic": 13.0, "heart_rate": -13.0,
+             "resp_rate": -3.9, "spo2": -3.12,
+             "systolic": 26.0},
+        )
+        self.assertTrue(detail["drifting"])
+        summary = snaps[29]["stroke"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"diastolic": 13.0, "heart_rate": -13.0,
+             "resp_rate": -3.9, "spo2": -3.12,
+             "systolic": 26.0},
+        )
+
+    def test_stroke_alarm(self):
+        ward = self._stroke_ward()
+        snaps = [ward.tick() for _ in range(200)]
+        # The alarm raises the tick the stroke starts
+        # and clears the tick it is treated — the control
+        # bed never alarms.
+        self.assertNotIn("stroke", snaps[3]["beds"][0]["alarms"])
+        self.assertIn("stroke", snaps[4]["beds"][0]["alarms"])
+        self.assertIn("stroke", snaps[58]["beds"][0]["alarms"])
+        self.assertNotIn("stroke", snaps[59]["beds"][0]["alarms"])
+        self.assertTrue(
+            all(
+                "stroke" not in s["beds"][1]["alarms"]
+                for s in snaps
+            )
+        )
+        history = list(ward.monitors[0].alarm_history)
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "stroke"],
+            [{"alarm": "stroke", "raised_t": 5.0,
+              "cleared_t": 60.0}],
+        )
+        # The drift itself trips the clinical alarms: the
+        # systolic pressure climbs past 160 at t=46 and
+        # the hypertension alarm flickers on and off
+        # until t=93, well past the treatment, while the
+        # falling heart rate and saturation trip
+        # bradycardia and low_spo2 around the peak.
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "hypertension"],
+            [{"alarm": "hypertension", "raised_t": 46.0,
+              "cleared_t": 70.0},
+             {"alarm": "hypertension", "raised_t": 71.0,
+              "cleared_t": 79.0},
+             {"alarm": "hypertension", "raised_t": 80.0,
+              "cleared_t": 93.0}],
+        )
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "bradycardia"],
+            [{"alarm": "bradycardia", "raised_t": 55.0,
+              "cleared_t": 57.0},
+             {"alarm": "bradycardia", "raised_t": 58.0,
+              "cleared_t": 60.0}],
+        )
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "low_spo2"],
+            [{"alarm": "low_spo2", "raised_t": 58.0,
+              "cleared_t": 60.0}],
+        )
+
+    def test_drift_recovers_after_treatment(self):
+        ward = self._stroke_ward()
+        snaps = [ward.tick() for _ in range(200)]
+        # The stroke is treated at t=60: all five drifts
+        # shrink 0.5 a tick from 55.0, 27.5, -27.5,
+        # -8.25, and -6.6, so 54.5, 27.0, -27.0, -7.75,
+        # and -6.1 at t=60, the saturation drift is gone
+        # at t=73, the respiratory-rate drift at t=76,
+        # the diastolic and heart-rate drifts at t=114,
+        # and the systolic drift — the largest one — at
+        # t=169.
+        self.assertEqual(
+            snaps[59]["beds"][0]["stroke_drift"],
+            {"diastolic": 27.0, "heart_rate": -27.0,
+             "resp_rate": -7.75, "spo2": -6.1,
+             "systolic": 54.5},
+        )
+        self.assertEqual(
+            snaps[72]["beds"][0]["stroke_drift"],
+            {"diastolic": 20.5, "heart_rate": -20.5,
+             "resp_rate": -1.25, "systolic": 48.0},
+        )
+        self.assertEqual(
+            snaps[75]["beds"][0]["stroke_drift"],
+            {"diastolic": 19.0, "heart_rate": -19.0,
+             "systolic": 46.5},
+        )
+        self.assertEqual(
+            snaps[113]["beds"][0]["stroke_drift"],
+            {"systolic": 27.5},
+        )
+        self.assertEqual(
+            snaps[168]["beds"][0]["stroke_drift"], {}
+        )
+        self.assertFalse(
+            snaps[168]["stroke"]["beds"][0]["drifting"]
+        )
+        self.assertEqual(snaps[168]["stroke"]["beds_drifting"], 0)
+        self.assertEqual(snaps[168]["stroke"]["max_drift"], {})
+
+    def test_drift_clears_on_new_admission(self):
+        ward = Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "stroke",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    stroke=self.STROKE,
+                )
+            ],
+            seed=42,
+            cleaning_s=1.0,
+        )
+        for _ in range(30):
+            ward.tick()
+        m = ward.monitors[0]
+        self.assertEqual(
+            m.stroke_drift,
+            {"diastolic": 13.0, "heart_rate": -13.0,
+             "resp_rate": -3.9, "spo2": -3.12,
+             "systolic": 26.0},
+        )
+        # Discharged, cleaned, and re-admitted — the new
+        # patient starts with no drift, even though the
+        # stroke window is still running.
+        ward.discharge(0)
+        ward.tick()
+        ward.admit(0, profile="stable")
+        self.assertEqual(m.stroke_drift, {})
+
+    def test_stroke_summary_and_endpoint(self):
+        ward = self._stroke_ward()
+        snaps = [ward.tick() for _ in range(40)]
+        summary = snaps[39]["stroke"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"diastolic": 18.0, "heart_rate": -18.0,
+             "resp_rate": -5.4, "spo2": -4.32,
+             "systolic": 36.0},
+        )
+        server, port = serve_in_thread(ward)
+        try:
+            status, body = get(port, "/stroke")
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                json.loads(body)["beds"][0]["drift"],
+                {"diastolic": 18.0, "heart_rate": -18.0,
+                 "resp_rate": -5.4, "spo2": -4.32,
+                 "systolic": 36.0},
+            )
+            self.assertEqual(
+                json.loads(body)["beds_affected"], 1
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        # 503 while partitioned, like the other live
+        # endpoints.
+        partitioned = Ward(
+            beds=2,
+            chaos=[ChaosEvent("partition", at=1, duration=5)],
+            seed=4,
+        )
+        partitioned.tick()  # t=1: partitioned
+        server, port = serve_in_thread(partitioned)
+        try:
+            status, body = get(port, "/stroke")
+            self.assertEqual(status, 503)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_websocket_carries_stroke(self):
+        ward = self._stroke_ward()
+        for _ in range(10):
+            ward.tick()  # t=10: drift 6.0 sys, 3.0 dia, -3.0 HR, -0.9 resp, -0.72 spo2
+        server, port = serve_in_thread(ward)
+        try:
+            ws = WsClient(port)
+            try:
+                msg = json.loads(ws.read_until_opcode(1))
+                # The frame is the next tick, t=11, so the
+                # drift has grown one more step past t=10.
+                self.assertEqual(
+                    msg["stroke"]["beds_affected"], 1
+                )
+                self.assertEqual(
+                    msg["stroke"]["beds"][0]["drift"],
+                    {"diastolic": 3.5, "heart_rate": -3.5,
+                     "resp_rate": -1.05, "spo2": -0.84,
+                     "systolic": 7.0},
+                )
+                self.assertEqual(
+                    msg["beds"][0]["stroke_drift"],
+                    {"diastolic": 3.5, "heart_rate": -3.5,
+                     "resp_rate": -1.05, "spo2": -0.84,
+                     "systolic": 7.0},
+                )
+            finally:
+                ws.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_summary_reports_stroke(self):
+        ward = self._stroke_ward()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        with Recorder(path, ward.beds, ward.rate_hz, seed=42) as rec:
+            ward.recorder = rec
+            for _ in range(40):
+                ward.tick()
+        summary = summarize(path)
+        self.assertEqual(
+            summary["stroke"],
+            {
+                "beds_affected": 1,
+                "beds_drifting": 1,
+                "max_drift": {
+                    "diastolic": 18.0,
+                    "heart_rate": -18.0,
+                    "resp_rate": -5.4,
+                    "spo2": -4.32,
+                    "systolic": 36.0,
+                },
+                "beds": {
+                    "0": {
+                        "diastolic": 18.0,
+                        "heart_rate": -18.0,
+                        "resp_rate": -5.4,
+                        "spo2": -4.32,
+                        "systolic": 36.0,
+                    }
+                },
+            },
+        )
+
+    def test_scenario_file_loads_and_runs(self):
+        cfg = load_scenario("scenarios/stroke.json")
+        self.assertEqual(len(cfg["chaos"]), 1)
+        self.assertEqual(cfg["chaos"][0].type, "stroke")
+        self.assertEqual(cfg["chaos"][0].stroke, self.STROKE)
+        ward = build_ward(cfg, seed=42)
+        snaps = [ward.tick() for _ in range(200)]
+        # Bed 0 has a stroke from t=5 to t=60 — the
+        # systolic climbs 1.0 mmHg a tick, the diastolic
+        # 0.5 a tick, the heart rate falls 0.5 bpm a
+        # tick, the respiratory rate 0.15 a tick, and the
+        # saturation 0.12 a tick, to 55.0, 27.5, -27.5,
+        # -8.25, and -6.6 at t=59, then all five recover
+        # 0.5 a tick after treatment and are back to zero
+        # by t=169, while bed 1, not targeted, never
+        # drifts.
+        self.assertEqual(snaps[58]["stroke"]["beds_affected"], 1)
+        self.assertEqual(snaps[58]["stroke"]["beds_drifting"], 1)
+        self.assertEqual(
+            snaps[58]["beds"][0]["stroke_drift"],
+            {"diastolic": 27.5, "heart_rate": -27.5,
+             "resp_rate": -8.25, "spo2": -6.6,
+             "systolic": 55.0},
+        )
+        self.assertEqual(snaps[58]["beds"][1]["stroke_drift"], {})
+        self.assertEqual(snaps[168]["beds"][0]["stroke_drift"], {})
+        # The stroke alarm raises at 5 s and clears at
+        # 60 s, when the stroke is treated.
+        self.assertEqual(
+            [a for a in ward.monitors[0].alarm_history
+             if a["alarm"] == "stroke"],
+            [{"alarm": "stroke", "raised_t": 5.0,
+              "cleared_t": 60.0}],
+        )
+        # Seeded, so a second run reproduces every tick.
+        ward2 = build_ward(cfg, seed=42)
+        snaps2 = [ward2.tick() for _ in range(200)]
+        self.assertEqual(snaps, snaps2)
+
 
 
 if __name__ == "__main__":
