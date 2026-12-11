@@ -478,6 +478,12 @@ python3 -m ward.cli scenarios/cold-exposure-hooks.json --seed 42
 # while bed 1, not targeted, is untouched
 python3 -m ward.cli scenarios/heat-exposure.json --seed 42
 
+# Heat-exposure hooks: the same ward, with the exposure
+# starting at 5 s and the patient being cooled at 60 s also
+# POSTed to a webhook (here a placeholder URL — point it at
+# your own endpoint; a dead endpoint is logged, never fatal)
+python3 -m ward.cli scenarios/heat-exposure-hooks.json --seed 42
+
 # Stale-reading hooks: bed 0's monitor freezes on its last
 # reading from 5 s to 35 s — every tick in the window repeats
 # the t=4 s reading, flagged stale, while bed 1 keeps ticking
@@ -739,7 +745,8 @@ python3 -m ward.cli scenarios/example.json --seed 42
   patient is cooled, and how far each vital has drifted
   from the heat, plus ward totals — how many beds have a
   patient exposed, how many beds are drifting, and the
-  largest drift per vital — as JSON
+  largest drift per vital — plus the exposure event
+  history and the heat-exposure hook totals, as JSON
   (503 while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
@@ -1239,7 +1246,9 @@ Chaos types:
   patient is affected is the event's target beds. Once the
   patient is cooled the drift recovers at `recovery_rate`
   per second, the patient stabilising on treatment. See
-  Heat exposure below.
+  Heat exposure below; see Heat-exposure hooks below for the
+  webhook hooks that fire when an exposure starts and when
+  the patient is cooled.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -3252,6 +3261,64 @@ tick once the patient is cooled, the temperature drift
 gone at 66 s, the respiratory-rate drift at 81 s, the
 systolic drift at 125 s, and the heart rate back to zero
 at 169 s, while bed 1, not targeted, never drifts.
+
+## Heat-exposure hooks
+
+A patient left exposed to the heat is the moment a ward
+most needs the outside world to hear about it — and the
+moment someone needs to bring cooling, because the
+patient is overheating now and will keep drifting until
+they are cooled. A ward that wants the outside world to
+hear about that moment — a dashboard, a pager, the team
+with the cooling — configures heat-exposure
+hooks, the same channels as the NEWS2 hooks (webhook
+and/or in-process callback), on the same best-effort,
+never-fatal terms:
+
+```json
+{"heat_exposure_hooks": {"webhook_url": "http://127.0.0.1:18099/hooks"}}
+```
+
+Two events fire. `heat_exposure_started` fires once, in
+the tick a patient is left exposed to the heat, with the
+heat-exposure window (`"at"`, `"ends"`, `"duration"`), the
+beds it covers — a heat-exposure window is per-bed, so
+only the beds the event targets — and the heat-exposure
+config, its drift rates and its recovery rate, so a hook
+knows how fast the overheating patient will drift and
+recover. `heat_exposure_ended` fires once, in the tick
+the patient is cooled, with the same window and config.
+A patient exposed for fifty-five ticks fires once, not
+fifty-five times, and a second heat-exposure window
+fires again — the start and end are per event, not per
+run. An in-process callback gets the same payloads in
+the tick the event fires (Python API only — a scenario
+file cannot hold a callable), so scenario code can page
+the team directly. Each event records whether the hook
+was invoked (`"hook_invoked"`, False with no hooks) and
+any synchronous error (`"hook_errors"`), and the
+heat-exposure summary carries the current state
+(`"beds_affected"`, `"beds_drifting"`, `"max_drift"`,
+per-bed `"heat_exposure_active"`,
+`"heat_exposure_until"`, and `"drift"`), the event
+totals (`"event_count"`, the full `"events"` history) and
+the ward heat-exposure-hook totals
+(`"heat_exposure_hooks"`: whether any hook is configured,
+how many deliveries were invoked, how many failed, how
+many retries were spent, and how many deliveries
+eventually landed) — in `GET /heat-exposure`, every
+snapshot and WebSocket frame, and the run summary
+(`--summary`). The same retry rules as the NEWS2 hooks
+apply — a failed webhook POST is retried with backoff up
+to `"max_retries"` times, and the event records
+`"hook_retries"` and `"hook_final_status"` alongside
+`"hook_invoked"`. Hooks are off by default, so a ward
+with none configured behaves exactly as before. See
+`scenarios/heat-exposure-hooks.json` for a runnable
+example: over a seeded 65-tick run bed 0's exposure
+starts at 5 s and the patient is cooled at 60 s —
+POSTed to the configured webhook, with 2 hook deliveries
+invoked and 0 failed against a stub server.
 
 ## Sepsis hooks
 
@@ -6272,3 +6339,14 @@ the hook totals.
   on; in every snapshot, WebSocket frame, a
   `GET /heat-exposure` endpoint, and the run summary)
   — done in v0.106.0
+- Heat-exposure hooks (when a patient is left exposed to
+  the heat or the patient is cooled, the ward POSTs a
+  `heat_exposure_started` / `heat_exposure_ended` event to
+  a configured webhook and/or in-process callback, on the
+  same best-effort, never-fatal terms as the other chaos
+  hooks — with the heat-exposure window, the beds it
+  covers, and the heat-exposure drift and recovery config;
+  the event history and hook totals in
+  `GET /heat-exposure`, every snapshot, WebSocket frame,
+  and the run summary)
+  — done in v0.107.0
