@@ -78,14 +78,17 @@ exposure starting or ending — fires the ward's
 ``heat_exposure_hooks``; a patient
 breathing smoke or reaching clean air — a smoke
 inhalation starting or ending — fires the ward's
-``smoke_inhalation_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+``smoke_inhalation_hooks``; a patient
+overdosing on opioids or the overdose being reversed —
+an opioid overdose starting or ending — fires the ward's
+``opioid_overdose_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All thirty share
+All thirty-one share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -546,6 +549,19 @@ def validate_smoke_inhalation_hooks(value):
     )
 
 
+def validate_opioid_overdose_hooks(value):
+    """Normalize an opioid-overdose hook config (see
+    :func:`_validate_hooks`).
+
+    Fires when an opioid overdose starts or ends — when
+    a patient overdoses on opioids and when the overdose
+    is reversed — rather than when a NEWS2 event fires.
+    """
+    return _validate_hooks(
+        value, "opioid-overdose", "opioid_overdose_hooks"
+    )
+
+
 def validate_alarm_storm_hooks(value):
     """Normalize an alarm-storm hook config (see
     :func:`_validate_hooks`).
@@ -574,8 +590,8 @@ class AlertHooks:
     ``"cardiac-arrest"``, ``"staff-shortage"``, ``"partition"``,
     ``"dropout"``, ``"stale"``, ``"sepsis"``,
     ``"anaphylaxis"``, ``"hemorrhage"``, ``"cold-exposure"``,
-    ``"heat-exposure"``, ``"smoke-inhalation"``, or
-    ``"alarm-storm"``); it changes
+    ``"heat-exposure"``, ``"smoke-inhalation"``,
+    ``"opioid-overdose"``, or ``"alarm-storm"``); it changes
     nothing about delivery.
     """
 

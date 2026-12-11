@@ -28,6 +28,7 @@ from .alert_hooks import (
     validate_cold_exposure_hooks,
     validate_heat_exposure_hooks,
     validate_smoke_inhalation_hooks,
+    validate_opioid_overdose_hooks,
     validate_staff_shortage_hooks,
     validate_stale_hooks,
     validate_trend_alert_hooks,
@@ -602,6 +603,24 @@ def load_scenario(path):
             raise ValueError(
                 "smoke_inhalation_hooks: %s" % e
             )
+    opioid_overdose_hooks = None
+    if "opioid_overdose_hooks" in data:
+        if not isinstance(
+            data["opioid_overdose_hooks"], dict
+        ):
+            raise ValueError(
+                "opioid_overdose_hooks must be an object"
+            )
+        try:
+            opioid_overdose_hooks = (
+                validate_opioid_overdose_hooks(
+                    data["opioid_overdose_hooks"]
+                )
+            )
+        except ValueError as e:
+            raise ValueError(
+                "opioid_overdose_hooks: %s" % e
+            )
     staff_shortage_hooks = None
     if "staff_shortage_hooks" in data:
         if not isinstance(data["staff_shortage_hooks"], dict):
@@ -704,6 +723,7 @@ def load_scenario(path):
         "cold_exposure_hooks": cold_exposure_hooks,
         "heat_exposure_hooks": heat_exposure_hooks,
         "smoke_inhalation_hooks": smoke_inhalation_hooks,
+        "opioid_overdose_hooks": opioid_overdose_hooks,
         "staff_shortage_hooks": staff_shortage_hooks,
         "partition_hooks": partition_hooks,
         "dropout_hooks": dropout_hooks,
@@ -772,6 +792,9 @@ def build_ward(cfg, seed=None, recorder=None):
         heat_exposure_hooks=cfg.get("heat_exposure_hooks"),
         smoke_inhalation_hooks=cfg.get(
             "smoke_inhalation_hooks"
+        ),
+        opioid_overdose_hooks=cfg.get(
+            "opioid_overdose_hooks"
         ),
         staff_shortage_hooks=cfg.get(
             "staff_shortage_hooks"

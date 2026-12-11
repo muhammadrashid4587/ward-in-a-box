@@ -1,0 +1,1 @@
+{"beds":2,"chaos":[{"at":5,"bed":0,"duration":55,"opioid_overdose":{"drift":{"heart_rate":-0.5,"resp_rate":-0.15,"spo2":-0.15,"systolic":-0.4},"recovery_rate":0.25},"type":"opioid_overdose"}],"host":"127.0.0.1","opioid_overdose_hooks":{"webhook_url":"http://127.0.0.1:18099/hooks"},"patients":[{"bed":0,"profile":"stable"},{"bed":1,"profile":"stable"}],"port":8080,"rate_hz":1.0}
