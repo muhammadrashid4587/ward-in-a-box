@@ -166,6 +166,7 @@ def summarize(path):
     last_anaphylaxis = None
     last_hemorrhage = None
     last_cold_exposure = None
+    last_heat_exposure = None
     last_partition = None
     last_dropout = None
     last_stale = None
@@ -259,6 +260,8 @@ def summarize(path):
                 last_hemorrhage = obj["hemorrhage"]
             if isinstance(obj.get("cold_exposure"), dict):
                 last_cold_exposure = obj["cold_exposure"]
+            if isinstance(obj.get("heat_exposure"), dict):
+                last_heat_exposure = obj["heat_exposure"]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
             if isinstance(obj.get("dropout"), dict):
@@ -1464,6 +1467,30 @@ def summarize(path):
                 ),
             }
             if last_cold_exposure is not None
+            else None
+        ),
+        # Heat-exposure totals from the last tick: how many
+        # beds have a patient exposed to the heat, how many
+        # are drifting, the largest drift per vital, and each
+        # drifting bed's drift — so a run's heat exposures
+        # and their clinical cost are visible without
+        # replaying every tick.
+        "heat_exposure": (
+            {
+                "beds_affected": (
+                    last_heat_exposure["beds_affected"]
+                ),
+                "beds_drifting": (
+                    last_heat_exposure["beds_drifting"]
+                ),
+                "max_drift": last_heat_exposure["max_drift"],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_heat_exposure["beds"]
+                    if b["drifting"]
+                },
+            }
+            if last_heat_exposure is not None
             else None
         ),
     }

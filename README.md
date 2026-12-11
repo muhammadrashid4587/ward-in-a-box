@@ -24,8 +24,10 @@ falling and their breathing rate climbing while their blood
 pressure collapses, hemorrhage that bleeds a patient until
 their blood pressure falls and their heart races to
 compensate, cold exposure that cools a patient until their
-temperature, heart rate, and breathing all fall,
-and
+temperature, heart rate, and breathing all fall, heat
+exposure that overheats a patient until their temperature,
+heart rate, and breathing all climb while their blood
+pressure falls, and
 lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
 CLI runs a scenario file.
@@ -459,6 +461,23 @@ python3 -m ward.cli scenarios/cold-exposure.json --seed 42
 # your own endpoint; a dead endpoint is logged, never fatal)
 python3 -m ward.cli scenarios/cold-exposure-hooks.json --seed 42
 
+# Heat exposure: bed 0's patient is left exposed to the heat
+# from 5 s to 60 s — a heat_exposure alarm raises at 5 s and
+# clears at 60 s, the patient's temperature climbs 0.03 C a
+# tick to 1.65 by 59 s — reading 38.52, with the NEWS2
+# temperature component at 1 and the fever alarm raised at
+# 59 s — the heart rate climbs 0.5 bpm a tick to 27.5 —
+# reading 102.86 with the NEWS2 heart-rate component at 1 —
+# the respiratory rate climbs 0.1 a tick to 5.5 — reading
+# 18.84 — and the systolic pressure falls 0.3 mmHg a tick
+# to -16.5 — reading 93.8 with the NEWS2 systolic component
+# at 2, score 4 — then all four recover 0.25 a tick once
+# the patient is cooled, the temperature drift gone at
+# 66 s, the respiratory-rate drift at 81 s, the systolic
+# drift at 125 s, and the heart rate back to zero at 169 s,
+# while bed 1, not targeted, is untouched
+python3 -m ward.cli scenarios/heat-exposure.json --seed 42
+
 # Stale-reading hooks: bed 0's monitor freezes on its last
 # reading from 5 s to 35 s — every tick in the window repeats
 # the t=4 s reading, flagged stale, while bed 1 keeps ticking
@@ -715,6 +734,13 @@ python3 -m ward.cli scenarios/example.json --seed 42
   the largest drift per vital — plus the exposure event
   history and the cold-exposure hook totals, as JSON
   (503 while partitioned)
+- `GET /heat-exposure` — per-bed heat-exposure state:
+  whether the patient is exposed to the heat, when the
+  patient is cooled, and how far each vital has drifted
+  from the heat, plus ward totals — how many beds have a
+  patient exposed, how many beds are drifting, and the
+  largest drift per vital — as JSON
+  (503 while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -906,6 +932,7 @@ and the cardiac-arrest summary from `/cardiac-arrest`,
 and the anaphylaxis summary from `/anaphylaxis`,
 and the hemorrhage summary from `/hemorrhage`,
 and the cold-exposure summary from `/cold-exposure`,
+and the heat-exposure summary from `/heat-exposure`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -1195,6 +1222,24 @@ Chaos types:
   exposure below; see Cold-exposure hooks below for the
   webhook hooks that fire when an exposure starts and when
   the patient is rewarmed.
+- `heat_exposure` — a patient is left exposed to the heat
+  for `duration` seconds; needs `"heat_exposure"`, a map
+  with `"drift"` (a map of vital to drift rate per second,
+  required — for example `{"temperature": 0.03,
+  "heart_rate": 0.5, "resp_rate": 0.1, "systolic": -0.3}`),
+  and `"recovery_rate"` (how fast each vital's drift
+  shrinks back per second once the patient is cooled,
+  default the largest absolute drift rate). While the
+  exposure runs the patient drifts: their true vitals move
+  by the configured rates per second, the alarms, the
+  NEWS2 score, trend alerts, and escalations all respond,
+  and a `heat_exposure` alarm raises until the patient is
+  cooled. Any patient can be left in the heat — there is
+  no device to be on, so no bed is exempt — and which
+  patient is affected is the event's target beds. Once the
+  patient is cooled the drift recovers at `recovery_rate`
+  per second, the patient stabilising on treatment. See
+  Heat exposure below.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -3140,6 +3185,73 @@ example: over a seeded 65-tick run bed 0's exposure
 starts at 5 s and the patient is rewarmed at 60 s —
 POSTed to the configured webhook, with 2 hook deliveries
 invoked and 0 failed against a stub server.
+
+## Heat exposure
+
+A `heat_exposure` chaos event leaves a patient exposed to
+the heat for a window — a failed cooling system, a long
+wait in a hot transfer corridor, a heatwave ward — so the
+patient overheats off a stable baseline toward
+hyperthermia:
+
+```json
+{"type": "heat_exposure", "at": 5, "duration": 55,
+ "heat_exposure": {"drift": {"heart_rate": 0.5, "resp_rate": 0.1,
+                             "systolic": -0.3, "temperature": 0.03},
+                   "recovery_rate": 0.25}}
+```
+
+Any patient can be left in the heat: there is no device to
+be on, so no patient flag gates the event — which patient
+is affected is the event's target beds, and a bed the
+event does not target is untouched. While the exposure
+runs, the patient's true vitals move by the configured
+`drift` rates per second — the temperature climbs, and the
+heart rate and respiratory rate climb with it while the
+systolic pressure falls as the patient overheats — so the
+fever and hypotension alarms, the NEWS2 score, trend
+alerts, and escalations all respond exactly as they would
+to a patient genuinely overheating, and a `heat_exposure`
+alarm raises the tick the exposure starts and clears the
+tick the patient is cooled. It is a real change, not a
+sensor error: the drift is added to the patient's walked
+vitals, like the cold-exposure drift, and the reported
+reading is still clamped inside the plausible envelope.
+Once the patient is cooled the drift shrinks back toward
+zero at `recovery_rate` per second, the patient
+stabilising on treatment. The drift is cleared on a new
+admission, like the oxygen deficit — and an exposure still
+running starts drifting the new patient again from zero.
+Every reading carries its drift (`"heat_exposure_drift"`),
+every snapshot carries a `"heat_exposure"` object with the
+per-bed heat-exposure state — whether the patient is
+exposed, when the patient is cooled, and how far each
+vital has drifted — and ward totals (how many beds have a
+patient exposed, how many beds are drifting, and the
+largest drift per vital), served on its own by
+`GET /heat-exposure` and carried in every WebSocket frame,
+and the run summary (`--summary`) reports the same totals
+from the last tick. One honest limitation, shared with
+cold exposure: the drift has no cap of its own — a very
+long exposure keeps overheating the patient until it ends,
+and only the plausible-envelope clamp on the reported
+reading bounds it, so a scenario with a long window should
+use a modest rate. See `scenarios/heat-exposure.json` for
+a runnable example: over a seeded 200-tick run bed 0 is
+exposed from 5 s to 60 s, the `heat_exposure` alarm raises
+at 5 s and clears at 60 s, the patient's temperature
+climbs 0.03 C a tick to 1.65 at 59 s — reading 38.52, with
+the NEWS2 temperature component at 1 and the fever alarm
+raised at 59 s — the heart rate climbs 0.5 bpm a tick to
+27.5 — reading 102.86 with the NEWS2 heart-rate component
+at 1 — the respiratory rate climbs 0.1 a tick to 5.5 —
+reading 18.84 — and the systolic pressure falls 0.3 mmHg a
+tick to -16.5 — reading 93.8 with the NEWS2 systolic
+component at 2, score 4 — then all four recover 0.25 a
+tick once the patient is cooled, the temperature drift
+gone at 66 s, the respiratory-rate drift at 81 s, the
+systolic drift at 125 s, and the heart rate back to zero
+at 169 s, while bed 1, not targeted, never drifts.
 
 ## Sepsis hooks
 
@@ -6147,3 +6259,16 @@ the hook totals.
   `GET /cold-exposure`, every snapshot, WebSocket frame,
   and the run summary)
   — done in v0.105.0
+- Heat exposure (a chaos event that leaves a patient
+  exposed to the heat for a window — the temperature, heart
+  rate, and respiratory rate climb and the systolic
+  pressure falls by configured rates per second, so the
+  fever and hypotension alarms, the NEWS2 score, trend
+  alerts, and escalations all respond, and a
+  `heat_exposure` alarm raises until the patient is cooled,
+  with the drift recovering at a configured rate once it
+  is over; any patient can be left in the heat, so the
+  event targets beds directly with no device flag to gate
+  on; in every snapshot, WebSocket frame, a
+  `GET /heat-exposure` endpoint, and the run summary)
+  — done in v0.106.0

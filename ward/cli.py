@@ -183,6 +183,7 @@ def load_scenario(path):
                     anaphylaxis=ev.get("anaphylaxis"),
                     hemorrhage=ev.get("hemorrhage"),
                     cold_exposure=ev.get("cold_exposure"),
+                    heat_exposure=ev.get("heat_exposure"),
                 )
             )
         except KeyError as e:

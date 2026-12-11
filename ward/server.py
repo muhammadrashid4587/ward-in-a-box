@@ -202,6 +202,13 @@ def make_handler(ward):
                 self._send_json(
                     200, ward.cold_exposure_summary()
                 )
+            elif path == "/heat-exposure":
+                if ward.partitioned:
+                    self._send_json(503, {"error": "partitioned"})
+                    return
+                self._send_json(
+                    200, ward.heat_exposure_summary()
+                )
             elif path == "/partition":
                 if ward.partitioned:
                     self._send_json(503, {"error": "partitioned"})
@@ -384,6 +391,9 @@ def make_handler(ward):
                         "hemorrhage": ward.hemorrhage_summary(),
                         "cold_exposure": (
                             ward.cold_exposure_summary()
+                        ),
+                        "heat_exposure": (
+                            ward.heat_exposure_summary()
                         ),
                         "partition": ward.partition_summary(),
                         "dropout": ward.dropout_summary(),
