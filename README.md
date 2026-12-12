@@ -67,6 +67,10 @@ and their saturation slips, cardiogenic shock that
 fails a patient's heart as a pump until their blood
 pressure, saturation, and temperature fall while
 their heart rate and breathing climb to compensate,
+pericardial tamponade that compresses a patient's
+heart until their blood pressure, saturation, and
+temperature fall while their heart rate and
+breathing climb to compensate,
 and lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
 CLI runs a scenario file.
@@ -863,6 +867,27 @@ python3 -m ward.cli scenarios/cardiogenic-shock.json --seed 42
 # a dead endpoint is logged, never fatal)
 python3 -m ward.cli scenarios/cardiogenic-shock-hooks.json --seed 42
 
+# Pericardial tamponade: bed 0's patient is in
+# pericardial tamponade from 5 s to 60 s — a
+# pericardial_tamponade alarm raises at 5 s and
+# clears at 60 s, the systolic falls 0.65 a tick
+# to -35.75 by 59 s — reading 74.55, hypotension
+# first from 40 s — the heart rate climbs 0.7 bpm
+# a tick to 38.5 — reading 113.86 — the
+# respiratory rate climbs 0.25 a tick to 13.75 —
+# reading 27.09, tachypnea first from 38 s — the
+# saturation falls 0.09 a tick to -4.95 — reading
+# 91.22 — and the temperature falls 0.01 a tick
+# to -0.55 — reading 36.32, score 10 (high) —
+# then all five recover 0.55 a tick once
+# pericardiocentesis drains the sac, the
+# temperature drift gone at 60 s, the saturation
+# drift at 68 s, the respiratory-rate drift at
+# 84 s, the systolic at 124 s, and the heart rate
+# back to zero at 129 s, while bed 1, not
+# targeted, is untouched
+python3 -m ward.cli scenarios/pericardial-tamponade.json --seed 42
+
 # Stale-reading hooks: bed 0's monitor freezes on its last
 # reading from 5 s to 35 s — every tick in the window repeats
 # the t=4 s reading, flagged stale, while bed 1 keeps ticking
@@ -1256,6 +1281,16 @@ python3 -m ward.cli scenarios/example.json --seed 42
   cardiogenic-shock event history and the
   cardiogenic-shock hook totals, as JSON
   (503 while partitioned)
+- `GET /pericardial-tamponade` — per-bed
+  pericardial-tamponade state: whether the
+  patient is in pericardial tamponade, when
+  pericardiocentesis ends the window,
+  and how far each vital has drifted from the
+  tamponade, plus ward totals — how many beds
+  have a patient in pericardial tamponade, how
+  many beds are drifting, and the
+  largest drift per vital — as JSON
+  (503 while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -1464,7 +1499,9 @@ malignant-hyperthermia summary from
 summary from `/tension-pneumothorax`, the
 adrenal-crisis summary from `/adrenal-crisis`, the
 cardiogenic-shock summary from
-`/cardiogenic-shock`,
+`/cardiogenic-shock`, the
+pericardial-tamponade summary from
+`/pericardial-tamponade`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -2065,6 +2102,30 @@ Chaos types:
   treated the drift recovers at `recovery_rate` per
   second, the patient stabilising on treatment. See
   Cardiogenic shock below.
+
+- `pericardial_tamponade` — a patient is in
+  pericardial tamponade for `duration` seconds;
+  needs `"pericardial_tamponade"`, a map with
+  `"drift"` (a map of vital to drift rate per
+  second, required — for example
+  `{"heart_rate": 0.7, "resp_rate": 0.25,
+  "systolic": -0.65, "spo2": -0.09,
+  "temperature": -0.01}`), and `"recovery_rate"`
+  (how fast each vital's drift shrinks back per
+  second once pericardiocentesis drains the sac,
+  default the largest absolute drift rate). While
+  the tamponade lasts the patient drifts: their
+  true vitals move by the configured rates per
+  second, the alarms, the NEWS2 score, trend
+  alerts, and escalations all respond, and a
+  `pericardial_tamponade` alarm raises until it
+  is drained. Any patient can develop pericardial
+  tamponade — there is no device to be on, so no
+  bed is exempt — and which patient is affected
+  is the event's target beds. Once the sac is
+  drained the drift recovers at `recovery_rate`
+  per second, the patient stabilising on
+  treatment. See Pericardial tamponade below.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -5994,6 +6055,99 @@ at 60 s — POSTed to the configured webhook, with 2
 hook deliveries invoked and 0 failed against a stub
 server.
 
+## Pericardial tamponade
+
+A `pericardial_tamponade` chaos event puts a
+patient in pericardial tamponade for a window, so
+the patient deteriorates off a stable baseline:
+
+```json
+{"type": "pericardial_tamponade", "at": 5,
+ "duration": 55,
+ "pericardial_tamponade":
+   {"drift": {"heart_rate": 0.7,
+              "resp_rate": 0.25,
+              "systolic": -0.65,
+              "spo2": -0.09,
+              "temperature": -0.01},
+    "recovery_rate": 0.55}}
+```
+
+Any patient can develop pericardial tamponade:
+there is no device to be on, so no patient flag
+gates the event — which patient is affected is
+the event's target beds, and a bed the event does
+not target is untouched. While the tamponade
+lasts, the patient's true vitals move by the
+configured `drift` rates per second — fluid in
+the pericardial sac compresses the heart and
+stops it filling, so the systolic pressure falls
+as stroke volume drops, the heart rate and
+respiratory rate climb to compensate, the
+saturation falls as output fails, and the
+temperature falls as the peripheries shut down —
+so the hypotension and tachypnea alarms, the
+NEWS2 score, trend alerts, and escalations all
+respond exactly as they would to a patient
+genuinely in pericardial tamponade, and a
+`pericardial_tamponade` alarm raises the tick it
+starts and clears the tick pericardiocentesis
+drains the sac. It is a real change, not a sensor
+error: the drift is added to the patient's walked
+vitals, like the cardiogenic-shock drift, and the
+reported reading is still clamped inside the
+plausible envelope. Once pericardiocentesis
+drains the sac the drift shrinks back toward zero
+at `recovery_rate` per second, the patient
+stabilising on treatment. The drift is cleared on
+a new admission, like the oxygen deficit — and a
+tamponade still running starts drifting the new
+patient again from zero. Every reading carries
+its drift (`"pericardial_tamponade_drift"`), every
+snapshot carries a `"pericardial_tamponade"`
+object with the per-bed state — whether the
+patient is in pericardial tamponade, when
+pericardiocentesis ends the window, and how far
+each vital has drifted — and ward totals (how
+many beds have a patient in pericardial
+tamponade, how many beds are drifting, and the
+largest drift per vital), served on its own by
+`GET /pericardial-tamponade` and carried in every
+WebSocket frame, and the run summary
+(`--summary`) reports the same totals from the
+last tick. Two honest limitations, shared with
+cardiogenic shock: the drift has no cap of its
+own — a very long tamponade keeps deteriorating
+the patient until it ends, and only the
+plausible-envelope clamp on the reported reading
+bounds it, so a scenario with a long window
+should use a modest rate — and there is no
+stroke-volume or pericardial-pressure vital of
+its own, so the tamponade is visible only through
+the drift and the `pericardial_tamponade` alarm,
+not a filling number. See
+`scenarios/pericardial-tamponade.json` for a
+runnable example: over a seeded 220-tick run bed
+0's patient is in pericardial tamponade from 5 s
+to 60 s, the `pericardial_tamponade` alarm raises
+at 5 s and clears at 60 s, the systolic falls
+0.65 a tick to -35.75 at 59 s — reading 74.55,
+with hypotension first raised at 40 s and the
+NEWS2 systolic component at 3 — the heart rate
+climbs 0.7 bpm a tick to 38.5 — reading 113.86 —
+the respiratory rate climbs 0.25 a tick to 13.75
+— reading 27.09, with tachypnea first raised at
+38 s — the saturation falls 0.09 a tick to -4.95
+— reading 91.22 — and the temperature falls
+0.01 a tick to -0.55 — reading 36.32, score 10
+(high) — then all five recover 0.55 a tick once
+pericardiocentesis drains the sac, the
+temperature drift gone at 60 s, the saturation
+drift at 68 s, the respiratory-rate drift at
+84 s, the systolic at 124 s, and the heart rate
+back to zero at 129 s, while bed 1, not targeted,
+never drifts.
+
 ## Hyperkalemia hooks
 
 A patient's serum potassium climbing is the moment
@@ -9466,3 +9620,20 @@ the hook totals.
   totals in `GET /cardiogenic-shock`, every
   snapshot, WebSocket frame, and the run summary)
   — done in v0.133.0
+- Pericardial tamponade (a chaos event that puts
+  a patient in pericardial tamponade for a
+  window — the systolic pressure, saturation, and
+  temperature fall, and the heart rate and
+  respiratory rate climb to compensate by
+  configured rates per second, so the hypotension
+  and tachypnea alarms, the NEWS2 score, trend
+  alerts, and escalations all respond, and a
+  `pericardial_tamponade` alarm raises until
+  pericardiocentesis drains the sac, with the
+  drift recovering at a configured rate once it
+  is over; any patient can develop it, so the
+  event targets beds directly with no device flag
+  to gate on; in every snapshot, WebSocket frame,
+  a `GET /pericardial-tamponade` endpoint, and the
+  run summary)
+  — done in v0.134.0

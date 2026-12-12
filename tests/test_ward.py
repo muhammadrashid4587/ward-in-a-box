@@ -78,6 +78,7 @@ from ward.chaos import (
     validate_tension_pneumothorax,
     validate_adrenal_crisis,
     validate_cardiogenic_shock,
+    validate_pericardial_tamponade,
 )
 from ward.cli import build_ward, load_scenario, main
 from ward.discharge import DischargePlanner
@@ -37889,3 +37890,483 @@ class TestCardiogenicShockHooks(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+class TestPericardialTamponade(unittest.TestCase):
+    # Pericardial tamponade: bed 0's patient is in
+    # pericardial tamponade from t=5 for 55 s — their
+    # systolic falls 0.65 mmHg a tick as fluid in the
+    # pericardial sac stops the heart filling, their
+    # heart rate climbs 0.7 bpm a tick and their
+    # respiratory rate 0.25 a tick to compensate,
+    # their saturation falls 0.09 a tick as output
+    # fails and their temperature falls 0.01 a tick
+    # as the peripheries shut down while it lasts,
+    # then all five recover 0.55 a tick once
+    # pericardiocentesis drains the sac — and a
+    # pericardial_tamponade alarm raises until it
+    # does. Bed 1, not targeted, is untouched.
+    PERICARDIAL_TAMPONADE = {
+        "drift": {"heart_rate": 0.7, "resp_rate": 0.25,
+                  "spo2": -0.09, "systolic": -0.65,
+                  "temperature": -0.01},
+        "recovery_rate": 0.55,
+    }
+
+    def _pericardial_tamponade_ward(self):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "pericardial_tamponade",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    pericardial_tamponade=(
+                        self.PERICARDIAL_TAMPONADE
+                    ),
+                )
+            ],
+            seed=42,
+        )
+
+    def test_pericardial_tamponade_config_validation(self):
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "pericardial_tamponade", at=0, duration=10,
+                bed=0,
+            )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "pericardial_tamponade", at=0, duration=10,
+                bed=0, pericardial_tamponade="compressed",
+            )
+        with self.assertRaises(ValueError):
+            validate_pericardial_tamponade(None)
+        for bad_drift in (None, {}, {"spo2": 0},
+                          {"stroke_volume": 1.0}):
+            with self.assertRaises(ValueError):
+                ChaosEvent(
+                    "pericardial_tamponade", at=0,
+                    duration=10, bed=0,
+                    pericardial_tamponade={
+                        "drift": bad_drift
+                    },
+                )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "pericardial_tamponade", at=0, duration=10,
+                bed=0,
+                pericardial_tamponade={
+                    "drift": {"systolic": -0.65},
+                    "recovery_rate": 0,
+                },
+            )
+        ev = ChaosEvent(
+            "pericardial_tamponade", at=0, duration=10,
+            bed=0,
+            pericardial_tamponade={
+                "drift": {"heart_rate": 0.7,
+                          "systolic": -0.65}
+            },
+        )
+        self.assertEqual(
+            ev.pericardial_tamponade,
+            {
+                "drift": {"heart_rate": 0.7,
+                          "systolic": -0.65},
+                "recovery_rate": 0.7,
+            },
+        )
+        ev = ChaosEvent(
+            "pericardial_tamponade", at=0, duration=10,
+            bed=0,
+            pericardial_tamponade=(
+                self.PERICARDIAL_TAMPONADE
+            ),
+        )
+        self.assertEqual(
+            ev.pericardial_tamponade,
+            self.PERICARDIAL_TAMPONADE,
+        )
+
+    def test_vitals_drift_while_in_pericardial_tamponade(self):
+        ward = self._pericardial_tamponade_ward()
+        snaps = [ward.tick() for _ in range(60)]
+        self.assertEqual(
+            snaps[3]["beds"][0][
+                "pericardial_tamponade_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            snaps[4]["beds"][0][
+                "pericardial_tamponade_drift"
+            ],
+            {"heart_rate": 0.7, "resp_rate": 0.25,
+             "spo2": -0.09, "systolic": -0.65,
+             "temperature": -0.01},
+        )
+        # 55 ticks of drift by t=59.
+        self.assertEqual(
+            snaps[58]["beds"][0][
+                "pericardial_tamponade_drift"
+            ],
+            {"heart_rate": 38.5, "resp_rate": 13.75,
+             "spo2": -4.95, "systolic": -35.75,
+             "temperature": -0.55},
+        )
+        self.assertEqual(snaps[58]["beds"][0]["heart_rate"],
+                         113.86)
+        self.assertEqual(snaps[58]["beds"][0]["resp_rate"],
+                         27.09)
+        self.assertEqual(snaps[58]["beds"][0]["spo2"], 91.22)
+        self.assertEqual(snaps[58]["beds"][0]["systolic"],
+                         74.55)
+        self.assertEqual(
+            snaps[58]["beds"][0]["temperature"], 36.32
+        )
+        self.assertTrue(
+            all(
+                s["beds"][1][
+                    "pericardial_tamponade_drift"
+                ] == {}
+                for s in snaps
+            )
+        )
+        # NEWS2 at t=59: resp 3, systolic 3, spo2 2,
+        # heart rate 2 — score 10, high, red.
+        news2 = snaps[58]["beds"][0]["news2"]
+        self.assertEqual(news2["components"]["resp_rate"], 3)
+        self.assertEqual(news2["components"]["spo2"], 2)
+        self.assertEqual(news2["components"]["systolic"], 3)
+        self.assertEqual(news2["components"]["heart_rate"], 2)
+        self.assertEqual(
+            news2["components"]["temperature"], 0
+        )
+        self.assertEqual(news2["score"], 10)
+        self.assertEqual(news2["risk"], "high")
+        self.assertTrue(news2["red_score"])
+        detail = snaps[29]["pericardial_tamponade"]["beds"][0]
+        self.assertTrue(
+            detail["pericardial_tamponade_active"]
+        )
+        self.assertEqual(
+            detail["pericardial_tamponade_until"], 60.0
+        )
+        self.assertEqual(
+            detail["drift"],
+            {"heart_rate": 18.2, "resp_rate": 6.5,
+             "spo2": -2.34, "systolic": -16.9,
+             "temperature": -0.26},
+        )
+        self.assertTrue(detail["drifting"])
+        summary = snaps[29]["pericardial_tamponade"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(summary["max_drift"], detail["drift"])
+
+    def test_pericardial_tamponade_alarm(self):
+        ward = self._pericardial_tamponade_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertNotIn(
+            "pericardial_tamponade",
+            snaps[3]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "pericardial_tamponade",
+            snaps[4]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "pericardial_tamponade",
+            snaps[58]["beds"][0]["alarms"],
+        )
+        self.assertNotIn(
+            "pericardial_tamponade",
+            snaps[59]["beds"][0]["alarms"],
+        )
+        self.assertTrue(
+            all(
+                "pericardial_tamponade"
+                not in s["beds"][1]["alarms"]
+                for s in snaps
+            )
+        )
+        history = list(ward.monitors[0].alarm_history)
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "pericardial_tamponade"],
+            [{"alarm": "pericardial_tamponade",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
+        # The lost filling trips tachypnea and
+        # hypotension as the pressure falls.
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "hypotension"],
+            [{"alarm": "hypotension", "raised_t": 40.0,
+              "cleared_t": 43.0},
+             {"alarm": "hypotension", "raised_t": 50.0,
+              "cleared_t": 75.0},
+             {"alarm": "hypotension", "raised_t": 77.0,
+              "cleared_t": 78.0}],
+        )
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "tachypnea"],
+            [{"alarm": "tachypnea", "raised_t": 38.0,
+              "cleared_t": 40.0},
+             {"alarm": "tachypnea", "raised_t": 42.0,
+              "cleared_t": 63.0},
+             {"alarm": "tachypnea", "raised_t": 64.0,
+              "cleared_t": 68.0}],
+        )
+
+    def test_drift_recovers_after_sac_drained(self):
+        ward = self._pericardial_tamponade_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        # Sac drained at t=60: all five shrink 0.55
+        # a tick; temperature gone at t=60, spo2 at
+        # t=68, resp_rate at t=84, systolic at t=124,
+        # and heart_rate — the largest — at t=129.
+        self.assertEqual(
+            snaps[59]["beds"][0][
+                "pericardial_tamponade_drift"
+            ],
+            {"heart_rate": 37.95, "resp_rate": 13.2,
+             "spo2": -4.4, "systolic": -35.2},
+        )
+        self.assertEqual(
+            snaps[60]["beds"][0][
+                "pericardial_tamponade_drift"
+            ],
+            {"heart_rate": 37.4, "resp_rate": 12.65,
+             "spo2": -3.85, "systolic": -34.65},
+        )
+        self.assertEqual(
+            snaps[67]["beds"][0][
+                "pericardial_tamponade_drift"
+            ],
+            {"heart_rate": 33.55, "resp_rate": 8.8,
+             "systolic": -30.8},
+        )
+        self.assertEqual(
+            snaps[83]["beds"][0][
+                "pericardial_tamponade_drift"
+            ],
+            {"heart_rate": 24.75, "systolic": -22.0},
+        )
+        self.assertEqual(
+            snaps[123]["beds"][0][
+                "pericardial_tamponade_drift"
+            ],
+            {"heart_rate": 2.75},
+        )
+        self.assertEqual(
+            snaps[128]["beds"][0][
+                "pericardial_tamponade_drift"
+            ],
+            {},
+        )
+        self.assertFalse(
+            snaps[128]["pericardial_tamponade"]["beds"][0][
+                "drifting"
+            ]
+        )
+        self.assertEqual(
+            snaps[128]["pericardial_tamponade"][
+                "beds_drifting"
+            ],
+            0,
+        )
+        self.assertEqual(
+            snaps[128]["pericardial_tamponade"]["max_drift"],
+            {},
+        )
+
+    def test_drift_clears_on_new_admission(self):
+        ward = Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "pericardial_tamponade", at=5,
+                    duration=55, bed=0,
+                    pericardial_tamponade=(
+                        self.PERICARDIAL_TAMPONADE
+                    ),
+                )
+            ],
+            seed=42,
+            cleaning_s=1.0,
+        )
+        for _ in range(30):
+            ward.tick()
+        m = ward.monitors[0]
+        self.assertEqual(
+            m.pericardial_tamponade_drift,
+            {"heart_rate": 18.2, "resp_rate": 6.5,
+             "spo2": -2.34, "systolic": -16.9,
+             "temperature": -0.26},
+        )
+        ward.discharge(0)
+        ward.tick()
+        ward.admit(0, profile="stable")
+        self.assertEqual(m.pericardial_tamponade_drift, {})
+
+    def test_pericardial_tamponade_summary_and_endpoint(self):
+        ward = self._pericardial_tamponade_ward()
+        snaps = [ward.tick() for _ in range(40)]
+        summary = snaps[39]["pericardial_tamponade"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"heart_rate": 25.2, "resp_rate": 9.0,
+             "spo2": -3.24, "systolic": -23.4,
+             "temperature": -0.36},
+        )
+        server, port = serve_in_thread(ward)
+        try:
+            status, body = get(
+                port, "/pericardial-tamponade"
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                json.loads(body)["beds"][0]["drift"],
+                summary["max_drift"],
+            )
+            self.assertEqual(
+                json.loads(body)["beds_affected"], 1
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        partitioned = Ward(
+            beds=2,
+            chaos=[ChaosEvent("partition", at=1, duration=5)],
+            seed=4,
+        )
+        partitioned.tick()
+        server, port = serve_in_thread(partitioned)
+        try:
+            status, body = get(
+                port, "/pericardial-tamponade"
+            )
+            self.assertEqual(status, 503)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_websocket_carries_pericardial_tamponade(self):
+        ward = self._pericardial_tamponade_ward()
+        for _ in range(10):
+            ward.tick()  # t=10
+        server, port = serve_in_thread(ward)
+        try:
+            ws = WsClient(port)
+            try:
+                msg = json.loads(ws.read_until_opcode(1))
+                # Next tick t=11: one more drift step.
+                self.assertEqual(
+                    msg["pericardial_tamponade"][
+                        "beds_affected"
+                    ],
+                    1,
+                )
+                expected = {"heart_rate": 4.9,
+                            "resp_rate": 1.75,
+                            "spo2": -0.63,
+                            "systolic": -4.55,
+                            "temperature": -0.07}
+                self.assertEqual(
+                    msg["pericardial_tamponade"]["beds"][0][
+                        "drift"
+                    ],
+                    expected,
+                )
+                self.assertEqual(
+                    msg["beds"][0][
+                        "pericardial_tamponade_drift"
+                    ],
+                    expected,
+                )
+            finally:
+                ws.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_summary_reports_pericardial_tamponade(self):
+        ward = self._pericardial_tamponade_ward()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        with Recorder(path, ward.beds, ward.rate_hz,
+                      seed=42) as rec:
+            ward.recorder = rec
+            for _ in range(40):
+                ward.tick()
+        summary = summarize(path)
+        drift = {"heart_rate": 25.2, "resp_rate": 9.0,
+                 "spo2": -3.24, "systolic": -23.4,
+                 "temperature": -0.36}
+        self.assertEqual(
+            summary["pericardial_tamponade"],
+            {
+                "beds_affected": 1,
+                "beds_drifting": 1,
+                "max_drift": drift,
+                "beds": {"0": drift},
+            },
+        )
+
+    def test_scenario_file_loads_and_runs(self):
+        cfg = load_scenario(
+            "scenarios/pericardial-tamponade.json"
+        )
+        self.assertEqual(len(cfg["chaos"]), 1)
+        self.assertEqual(cfg["chaos"][0].type,
+                         "pericardial_tamponade")
+        self.assertEqual(
+            cfg["chaos"][0].pericardial_tamponade,
+            self.PERICARDIAL_TAMPONADE,
+        )
+        ward = build_ward(cfg, seed=42)
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertEqual(
+            snaps[58]["pericardial_tamponade"][
+                "beds_affected"
+            ],
+            1,
+        )
+        self.assertEqual(
+            snaps[58]["pericardial_tamponade"][
+                "beds_drifting"
+            ],
+            1,
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0][
+                "pericardial_tamponade_drift"
+            ],
+            {"heart_rate": 38.5, "resp_rate": 13.75,
+             "spo2": -4.95, "systolic": -35.75,
+             "temperature": -0.55},
+        )
+        self.assertEqual(
+            snaps[58]["beds"][1][
+                "pericardial_tamponade_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            snaps[128]["beds"][0][
+                "pericardial_tamponade_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            [a for a in ward.monitors[0].alarm_history
+             if a["alarm"] == "pericardial_tamponade"],
+            [{"alarm": "pericardial_tamponade",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )

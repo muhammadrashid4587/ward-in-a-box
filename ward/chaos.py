@@ -9,12 +9,13 @@ hypoglycemia, hyperkalemia,
 status epilepticus, diabetic ketoacidosis,
 thyroid storm, malignant hyperthermia,
 tension pneumothorax, adrenal crisis,
-cardiogenic shock."""
+cardiogenic shock,
+pericardial tamponade."""
 
 from .staffing import ROLES
 from .vitals import NORMAL, PLAUSIBLE
 
-VALID_TYPES = ("dropout", "alarm_storm", "stale", "partition", "discharge", "stockout", "sensor_drift", "staff_shortage", "bed_blocker", "oxygen_outage", "power_outage", "network_outage", "medication_stockout", "pump_failure", "lab_delay", "ventilator_failure", "dialysis_failure", "cardiac_arrest", "sepsis", "anaphylaxis", "hemorrhage", "cold_exposure", "heat_exposure", "smoke_inhalation", "opioid_overdose", "pulmonary_embolism", "stroke", "hypoglycemia", "hyperkalemia", "status_epilepticus", "diabetic_ketoacidosis", "thyroid_storm", "malignant_hyperthermia", "tension_pneumothorax", "adrenal_crisis", "cardiogenic_shock")
+VALID_TYPES = ("dropout", "alarm_storm", "stale", "partition", "discharge", "stockout", "sensor_drift", "staff_shortage", "bed_blocker", "oxygen_outage", "power_outage", "network_outage", "medication_stockout", "pump_failure", "lab_delay", "ventilator_failure", "dialysis_failure", "cardiac_arrest", "sepsis", "anaphylaxis", "hemorrhage", "cold_exposure", "heat_exposure", "smoke_inhalation", "opioid_overdose", "pulmonary_embolism", "stroke", "hypoglycemia", "hyperkalemia", "status_epilepticus", "diabetic_ketoacidosis", "thyroid_storm", "malignant_hyperthermia", "tension_pneumothorax", "adrenal_crisis", "cardiogenic_shock", "pericardial_tamponade")
 
 # Default readings a monitor buffers locally while the network is
 # down, per bed, before the oldest drops off — ten minutes at
@@ -1045,6 +1046,58 @@ def validate_cardiogenic_shock(cardiogenic_shock):
 
 
 
+def validate_pericardial_tamponade(pericardial_tamponade):
+    """A pericardial-tamponade config: ``{"drift": ..., "recovery_rate": ...}``.
+
+    ``drift`` is required: a map of vital to drift rate per
+    second (see :func:`validate_drift`) — how fast the
+    patient's true vitals move once fluid in the
+    pericardial sac compresses the heart and stops it
+    filling: the systolic pressure falls as stroke
+    volume drops, the heart rate and respiratory rate
+    climb to compensate, the saturation falls as output
+    fails, and the temperature falls as the peripheries
+    shut down. ``recovery_rate`` is how fast each
+    vital's drift shrinks back toward zero per second
+    once pericardiocentesis drains the sac and the
+    heart can fill again — (default the largest
+    absolute drift rate) — a positive finite number. A
+    config with no drift does nothing at all, so it is
+    rejected. Which patient is affected is not part of
+    the config: any patient can develop pericardial
+    tamponade, so the event targets beds directly, with
+    no device flag to gate on — unlike a ventilator or
+    dialysis failure, there is no machine to be on.
+    """
+    if not isinstance(pericardial_tamponade, dict):
+        raise ValueError(
+            "pericardial_tamponade needs a "
+            "pericardial_tamponade config, got %r"
+            % (pericardial_tamponade,)
+        )
+    drift = validate_drift(pericardial_tamponade.get("drift"))
+    recovery_rate = pericardial_tamponade.get(
+        "recovery_rate", max(abs(r) for r in drift.values())
+    )
+    if (
+        not isinstance(recovery_rate, (int, float))
+        or isinstance(recovery_rate, bool)
+        or recovery_rate != recovery_rate
+        or recovery_rate in (float("inf"), float("-inf"))
+        or recovery_rate <= 0
+    ):
+        raise ValueError(
+            "pericardial_tamponade: recovery_rate must be a "
+            "positive finite number, got %r"
+            % (recovery_rate,)
+        )
+    return {
+        "drift": drift,
+        "recovery_rate": float(recovery_rate),
+    }
+
+
+
 def validate_lab_delay(lab):
     """A lab-delay config: ``{"name": ..., "delay_s": ...}``.
 
@@ -1885,9 +1938,31 @@ class ChaosEvent:
     drift shrinks back toward zero at
     ``recovery_rate`` per second, the patient
     stabilising on treatment.
+    ``pericardial_tamponade`` needs
+    ``pericardial_tamponade`` (see
+    :func:`validate_pericardial_tamponade`): fluid in
+    the pericardial sac compresses the heart and stops
+    it filling for the window — so the systolic
+    pressure falls, the heart rate and respiratory
+    rate climb to compensate, the saturation falls as
+    output fails, and the temperature falls as the
+    peripheries shut down: their true
+    vitals move by the configured ``drift`` rates
+    per second while the tamponade lasts, so the
+    alarms, the NEWS2 score, trend alerts, and
+    escalations all respond exactly as they would
+    to a patient genuinely in pericardial tamponade,
+    and a ``pericardial_tamponade`` alarm raises while
+    it is present. Any patient can develop it — there
+    is no device to be on, so no bed is exempt — and
+    which patient is affected is the event's target
+    beds, not a patient flag. Once pericardiocentesis
+    drains the sac the drift shrinks back toward zero
+    at ``recovery_rate`` per second, the patient
+    stabilising on treatment.
     """
 
-    def __init__(self, type, at, duration=None, bed=None, beds=None, med=None, drift=None, shortage=None, reason=None, oxygen=None, power=None, network=None, medication=None, pump=None, lab=None, ventilator=None, dialysis=None, cardiac_arrest=None, sepsis=None, anaphylaxis=None, hemorrhage=None, cold_exposure=None, heat_exposure=None, smoke_inhalation=None, opioid_overdose=None, pulmonary_embolism=None, stroke=None, hypoglycemia=None, hyperkalemia=None, status_epilepticus=None, diabetic_ketoacidosis=None, thyroid_storm=None, malignant_hyperthermia=None, tension_pneumothorax=None, adrenal_crisis=None, cardiogenic_shock=None):
+    def __init__(self, type, at, duration=None, bed=None, beds=None, med=None, drift=None, shortage=None, reason=None, oxygen=None, power=None, network=None, medication=None, pump=None, lab=None, ventilator=None, dialysis=None, cardiac_arrest=None, sepsis=None, anaphylaxis=None, hemorrhage=None, cold_exposure=None, heat_exposure=None, smoke_inhalation=None, opioid_overdose=None, pulmonary_embolism=None, stroke=None, hypoglycemia=None, hyperkalemia=None, status_epilepticus=None, diabetic_ketoacidosis=None, thyroid_storm=None, malignant_hyperthermia=None, tension_pneumothorax=None, adrenal_crisis=None, cardiogenic_shock=None, pericardial_tamponade=None):
         if type not in VALID_TYPES:
             raise ValueError("unknown chaos type: %r" % type)
         if type == "stockout":
@@ -1968,6 +2043,12 @@ class ChaosEvent:
                     cardiogenic_shock
                 )
             )
+        if type == "pericardial_tamponade":
+            pericardial_tamponade = (
+                validate_pericardial_tamponade(
+                    pericardial_tamponade
+                )
+            )
         if type == "sensor_drift":
             drift = validate_drift(drift)
         if type == "staff_shortage":
@@ -2024,6 +2105,7 @@ class ChaosEvent:
         self.tension_pneumothorax = tension_pneumothorax
         self.adrenal_crisis = adrenal_crisis
         self.cardiogenic_shock = cardiogenic_shock
+        self.pericardial_tamponade = pericardial_tamponade
 
     @property
     def end(self):
@@ -3487,6 +3569,27 @@ class ChaosEngine:
                     m.cardiogenic_shock_until = ev.end
                     m.cardiogenic_shock_cfg = (
                         ev.cardiogenic_shock
+                    )
+            elif ev.type == "pericardial_tamponade":
+                # Fluid in the pericardial sac
+                # compresses the heart and stops it
+                # filling for the window.
+                # The monitor holds the
+                # pericardial-tamponade end and the
+                # config; the drift itself grows and
+                # recovers in the monitor tick (see
+                # Monitor._step_pericardial_tamponade),
+                # with no device to gate on — any patient
+                # can develop it, so every targeted bed
+                # drifts. An overlapping event only
+                # extends the window and refreshes the
+                # config, like the cardiogenic shock
+                # above.
+                for b in ev.targets(ward):
+                    m = ward.monitors[b]
+                    m.pericardial_tamponade_until = ev.end
+                    m.pericardial_tamponade_cfg = (
+                        ev.pericardial_tamponade
                     )
             elif ev.type == "dropout":
                 for b in ev.targets(ward):

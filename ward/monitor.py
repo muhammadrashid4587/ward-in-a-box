@@ -728,6 +728,35 @@ class Monitor:
         self.cardiogenic_shock_until = None
         self.cardiogenic_shock_cfg = None
         self.cardiogenic_shock_drift = {}
+        # Pericardial tamponade: fluid in the
+        # pericardial sac compresses the heart and
+        # stops it filling until
+        # ``pericardial_tamponade_until`` (elapsed
+        # seconds), with ``pericardial_tamponade_cfg``
+        # carrying the drift rates and the recovery
+        # rate. While it lasts the patient's true
+        # vitals drift by the configured rates — the
+        # systolic pressure falling as stroke volume
+        # drops, the heart rate and respiratory rate
+        # climbing to compensate, the saturation
+        # falling as output fails, the temperature
+        # falling as the peripheries shut down — a real
+        # filling failure, not a sensor error — held in
+        # ``pericardial_tamponade_drift`` per vital, in
+        # that vital's own units. Once
+        # pericardiocentesis drains the sac the drift
+        # shrinks back toward zero at the recovery
+        # rate, the patient stabilising on treatment.
+        # Only vitals with a non-zero drift are listed.
+        # The drift feeds the alarms and the NEWS2 score
+        # exactly like the cardiogenic-shock drift
+        # does, and it is cleared on a new admission.
+        # There is no device to gate on — any patient
+        # can develop it — so it drifts whoever the
+        # event targets.
+        self.pericardial_tamponade_until = None
+        self.pericardial_tamponade_cfg = None
+        self.pericardial_tamponade_drift = {}
         self.seq = 0
         # False until the ward admits this bed (scenario timeline); an
         # unadmitted bed emits no readings at all.
@@ -1750,6 +1779,36 @@ class Monitor:
             ),
         }
 
+    def pericardial_tamponade_detail(self, now):
+        """Per-bed pericardial-tamponade state as plain JSON data.
+
+        ``pericardial_tamponade_active`` is True while a
+        patient is in pericardial tamponade, with when
+        pericardiocentesis ends the window; ``drift`` is
+        how far each vital has moved from the patient's
+        walked vitals from the tamponade, and
+        ``drifting`` is True while any vital is off —
+        including after the sac is drained, while the
+        patient is still stabilising.
+        """
+        active = (
+            self.pericardial_tamponade_until is not None
+            and now < self.pericardial_tamponade_until
+        )
+        return {
+            "bed": self.bed_id,
+            "admitted": self.admitted,
+            "pericardial_tamponade_active": active,
+            "pericardial_tamponade_until": (
+                self.pericardial_tamponade_until
+                if active else None
+            ),
+            "drift": dict(self.pericardial_tamponade_drift),
+            "drifting": bool(
+                self.pericardial_tamponade_drift
+            ),
+        }
+
     def stale_detail(self, now):
         """Per-bed stale-reading state as plain JSON data.
 
@@ -2057,6 +2116,7 @@ class Monitor:
         self.tension_pneumothorax_drift = {}
         self.adrenal_crisis_drift = {}
         self.cardiogenic_shock_drift = {}
+        self.pericardial_tamponade_drift = {}
         self.power_went_dark = False
         self.power_dark_ticks = 0
         # A new admission starts with an empty network backlog:
@@ -3260,6 +3320,63 @@ class Monitor:
                         vital
                     ] = round(drift + step, 3)
 
+    def _step_pericardial_tamponade(self, now, dt=1.0):
+        """Grow or recover the pericardial-tamponade drift.
+
+        Any patient can develop pericardial tamponade
+        when fluid in the pericardial sac compresses
+        the heart and stops it filling, so there is no
+        device to gate on: while it lasts, each
+        configured vital drifts by its rate per second —
+        a real filling failure, not a sensor error, so
+        the alarms and the NEWS2 score see it exactly
+        like a patient genuinely in pericardial
+        tamponade. Once pericardiocentesis drains the
+        sac the drift shrinks by the event's
+        ``recovery_rate`` per second until the patient
+        is back to their walked vitals. The drift is
+        pure arithmetic on dt — no RNG — so a seeded
+        run reproduces it exactly.
+        """
+        if self.pericardial_tamponade_cfg is None:
+            return
+        cfg = self.pericardial_tamponade_cfg
+        active = (
+            self.pericardial_tamponade_until is not None
+            and now < self.pericardial_tamponade_until
+        )
+        if active:
+            for vital, rate in cfg["drift"].items():
+                self.pericardial_tamponade_drift[vital] = (
+                    round(
+                        self.pericardial_tamponade_drift.get(
+                            vital, 0.0
+                        )
+                        + rate * dt,
+                        3,
+                    )
+                )
+        elif self.pericardial_tamponade_drift:
+            step = cfg["recovery_rate"] * dt
+            for vital in list(
+                self.pericardial_tamponade_drift
+            ):
+                drift = self.pericardial_tamponade_drift[
+                    vital
+                ]
+                if abs(drift) <= step:
+                    self.pericardial_tamponade_drift.pop(
+                        vital, None
+                    )
+                elif drift > 0:
+                    self.pericardial_tamponade_drift[
+                        vital
+                    ] = round(drift - step, 3)
+                else:
+                    self.pericardial_tamponade_drift[
+                        vital
+                    ] = round(drift + step, 3)
+
     def reported_signs(self):
         """The vitals as the sensor reports them: true vitals
         plus the accumulated drift bias, clamped inside the
@@ -3320,7 +3437,9 @@ class Monitor:
         adrenal-crisis drift the same way. A patient in
         cardiogenic shock reports the walked vitals
         plus the cardiogenic-shock drift the same
-        way."""
+        way. A patient in pericardial tamponade
+        reports the walked vitals plus the
+        pericardial-tamponade drift the same way."""
         out = {}
         for key, value in self.signs.items():
             lo, hi = PLAUSIBLE[key]
@@ -3356,6 +3475,9 @@ class Monitor:
                 key, 0.0
             )
             v += self.cardiogenic_shock_drift.get(
+                key, 0.0
+            )
+            v += self.pericardial_tamponade_drift.get(
                 key, 0.0
             )
             if key == "spo2" and self.oxygen_deficit > 0:
@@ -3680,6 +3802,14 @@ class Monitor:
         # fast. Any patient can develop it.
         self._step_cardiogenic_shock(now, dt)
 
+        # Pericardial tamponade takes hold before the
+        # reading is built, so this tick's reading,
+        # alarms, and NEWS2 score already carry the
+        # drift — and a patient drained by
+        # pericardiocentesis climbs back just as fast.
+        # Any patient can develop it.
+        self._step_pericardial_tamponade(now, dt)
+
         # Consciousness moves before the reading is built, so this
         # tick's reading, score, and snapshot already carry the new
         # level — a change is visible in the same tick it happens.
@@ -3768,6 +3898,9 @@ class Monitor:
             ),
             "cardiogenic_shock_drift": dict(
                 self.cardiogenic_shock_drift
+            ),
+            "pericardial_tamponade_drift": dict(
+                self.pericardial_tamponade_drift
             ),
             "labs_pending": self.labs.pending,
             **reported,
@@ -4046,6 +4179,21 @@ class Monitor:
             # tachypnea alarms on their own).
             reading["alarms"] = reading["alarms"] + [
                 "cardiogenic_shock"
+            ]
+        if (
+            self.pericardial_tamponade_until is not None
+            and now < self.pericardial_tamponade_until
+        ):
+            # Pericardial tamponade raises an alarm
+            # until pericardiocentesis drains the sac —
+            # the tamponade itself, not the drift it
+            # causes (the falling systolic pressure and
+            # saturation and climbing heart and
+            # respiratory rates trip the separate
+            # hypotension, low_spo2, tachycardia, and
+            # tachypnea alarms on their own).
+            reading["alarms"] = reading["alarms"] + [
+                "pericardial_tamponade"
             ]
         # NEWS2 early-warning score for this tick's vitals. The
         # score is a parallel track to the alarm list: it never

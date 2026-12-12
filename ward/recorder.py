@@ -180,6 +180,7 @@ def summarize(path):
     last_tension_pneumothorax = None
     last_adrenal_crisis = None
     last_cardiogenic_shock = None
+    last_pericardial_tamponade = None
     last_partition = None
     last_dropout = None
     last_stale = None
@@ -328,6 +329,12 @@ def summarize(path):
             ):
                 last_cardiogenic_shock = obj[
                     "cardiogenic_shock"
+                ]
+            if isinstance(
+                obj.get("pericardial_tamponade"), dict
+            ):
+                last_pericardial_tamponade = obj[
+                    "pericardial_tamponade"
                 ]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
@@ -2173,6 +2180,39 @@ def summarize(path):
                 ),
             }
             if last_cardiogenic_shock is not None
+            else None
+        ),
+        # Pericardial-tamponade totals from the last
+        # tick: how many beds have a patient in
+        # pericardial tamponade, how many are drifting,
+        # the largest drift per vital, and each
+        # drifting bed's drift — so a run's pericardial
+        # tamponade and its clinical cost are visible
+        # without replaying every tick.
+        "pericardial_tamponade": (
+            {
+                "beds_affected": (
+                    last_pericardial_tamponade[
+                        "beds_affected"
+                    ]
+                ),
+                "beds_drifting": (
+                    last_pericardial_tamponade[
+                        "beds_drifting"
+                    ]
+                ),
+                "max_drift": last_pericardial_tamponade[
+                    "max_drift"
+                ],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_pericardial_tamponade[
+                        "beds"
+                    ]
+                    if b["drifting"]
+                },
+            }
+            if last_pericardial_tamponade is not None
             else None
         ),
     }
