@@ -2131,9 +2131,13 @@ def summarize(path):
         # how many beds have a patient in cardiogenic
         # shock, how many are drifting, the largest
         # drift per vital, and each drifting bed's
-        # drift — so a run's cardiogenic shock and its
-        # clinical cost are visible without replaying
-        # every tick.
+        # drift — plus how many cardiogenic-shock
+        # hook events fired this run, and whether the
+        # cardiogenic-shock hooks are configured and
+        # how many hook deliveries were invoked, failed,
+        # retried, and delivered — so a run's
+        # cardiogenic shock and its clinical cost are
+        # visible without replaying every tick.
         "cardiogenic_shock": (
             {
                 "beds_affected": (
@@ -2150,6 +2154,23 @@ def summarize(path):
                     for b in last_cardiogenic_shock["beds"]
                     if b["drifting"]
                 },
+                "event_count": (
+                    last_cardiogenic_shock.get(
+                        "event_count", 0
+                    )
+                ),
+                "cardiogenic_shock_hooks": (
+                    last_cardiogenic_shock.get(
+                        "cardiogenic_shock_hooks",
+                        {
+                            "configured": False,
+                            "invoked": 0,
+                            "failed": 0,
+                            "retries": 0,
+                            "delivered": 0,
+                        },
+                    )
+                ),
             }
             if last_cardiogenic_shock is not None
             else None

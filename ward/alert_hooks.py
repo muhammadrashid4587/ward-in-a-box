@@ -113,14 +113,18 @@ starting or ending — fires the ward's
 cortisol deficiency tipping into crisis or stress-dose
 hydrocortisone and fluids treating it — an adrenal
 crisis starting or ending — fires the ward's
-``adrenal_crisis_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+``adrenal_crisis_hooks``; a patient's heart
+failing as a pump or inotrope support and
+reperfusion stabilising it — a cardiogenic
+shock starting or ending — fires the ward's
+``cardiogenic_shock_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All forty-one share
+All forty-two share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -731,6 +735,21 @@ def validate_adrenal_crisis_hooks(value):
     return _validate_hooks(
         value, "adrenal_crisis",
         "adrenal_crisis_hooks",
+    )
+
+
+def validate_cardiogenic_shock_hooks(value):
+    """Normalize a cardiogenic-shock hook config (see
+    :func:`_validate_hooks`).
+
+    Fires when a cardiogenic shock starts or ends —
+    when a patient goes into cardiogenic shock and
+    when inotrope support and reperfusion stabilise
+    the pump — rather than when a NEWS2 event fires.
+    """
+    return _validate_hooks(
+        value, "cardiogenic_shock",
+        "cardiogenic_shock_hooks",
     )
 
 

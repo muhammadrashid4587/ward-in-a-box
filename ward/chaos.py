@@ -2267,6 +2267,14 @@ class ChaosEngine:
         # event, so it fires again.
         self._adrenal_crisis_started = set()
         self._adrenal_crisis_ended = set()
+        # Cardiogenic-shock events fire their start
+        # hook once, on the first tick inside the
+        # window, and their end hook once, on the first
+        # tick after it — a second cardiogenic
+        # shock window on the same beds is a new
+        # event, so it fires again.
+        self._cardiogenic_shock_started = set()
+        self._cardiogenic_shock_ended = set()
 
     def stockouts(self, ward, now):
         """Active pharmacy stockouts: ``{bed_id: {med, ...}}``.
@@ -2914,6 +2922,30 @@ class ChaosEngine:
                 ):
                     self._adrenal_crisis_ended.add(id(ev))
                     ward._adrenal_crisis_ended(ev, now)
+            # Cardiogenic shock: the start hook fires
+            # once, on the first tick inside the window,
+            # and the end hook once, on the first tick
+            # after it — so scenario code hears the
+            # cardiogenic shock start and inotrope
+            # support and reperfusion stabilising
+            # the pump exactly once per event, even
+            # across a run that ticks past the end. The
+            # check runs before the active gate below,
+            # so an end is caught on the tick the window
+            # closes. A cardiogenic-shock window is
+            # per-bed, so the payload names the beds the
+            # event covers, not the whole ward.
+            if ev.type == "cardiogenic_shock":
+                if ev.active(now):
+                    if id(ev) not in self._cardiogenic_shock_started:
+                        self._cardiogenic_shock_started.add(id(ev))
+                        ward._cardiogenic_shock_started(ev, now)
+                elif (
+                    id(ev) in self._cardiogenic_shock_started
+                    and id(ev) not in self._cardiogenic_shock_ended
+                ):
+                    self._cardiogenic_shock_ended.add(id(ev))
+                    ward._cardiogenic_shock_ended(ev, now)
             # Staff shortage: the start hook fires once, on the
             # first tick inside the window, and the end hook
             # once, on the first tick after it — so scenario

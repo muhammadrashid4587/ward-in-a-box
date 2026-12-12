@@ -39,6 +39,7 @@ from .alert_hooks import (
     validate_malignant_hyperthermia_hooks,
     validate_tension_pneumothorax_hooks,
     validate_adrenal_crisis_hooks,
+    validate_cardiogenic_shock_hooks,
     validate_staff_shortage_hooks,
     validate_stale_hooks,
     validate_trend_alert_hooks,
@@ -818,6 +819,24 @@ def load_scenario(path):
             raise ValueError(
                 "adrenal_crisis_hooks: %s" % e
             )
+    cardiogenic_shock_hooks = None
+    if "cardiogenic_shock_hooks" in data:
+        if not isinstance(
+            data["cardiogenic_shock_hooks"], dict
+        ):
+            raise ValueError(
+                "cardiogenic_shock_hooks must be an object"
+            )
+        try:
+            cardiogenic_shock_hooks = (
+                validate_cardiogenic_shock_hooks(
+                    data["cardiogenic_shock_hooks"]
+                )
+            )
+        except ValueError as e:
+            raise ValueError(
+                "cardiogenic_shock_hooks: %s" % e
+            )
     staff_shortage_hooks = None
     if "staff_shortage_hooks" in data:
         if not isinstance(data["staff_shortage_hooks"], dict):
@@ -931,6 +950,7 @@ def load_scenario(path):
         "malignant_hyperthermia_hooks": malignant_hyperthermia_hooks,
         "tension_pneumothorax_hooks": tension_pneumothorax_hooks,
         "adrenal_crisis_hooks": adrenal_crisis_hooks,
+        "cardiogenic_shock_hooks": cardiogenic_shock_hooks,
         "staff_shortage_hooks": staff_shortage_hooks,
         "partition_hooks": partition_hooks,
         "dropout_hooks": dropout_hooks,
@@ -1030,6 +1050,9 @@ def build_ward(cfg, seed=None, recorder=None):
         ),
         adrenal_crisis_hooks=cfg.get(
             "adrenal_crisis_hooks"
+        ),
+        cardiogenic_shock_hooks=cfg.get(
+            "cardiogenic_shock_hooks"
         ),
         staff_shortage_hooks=cfg.get(
             "staff_shortage_hooks"

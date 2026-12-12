@@ -55,6 +55,7 @@ from ward.alert_hooks import (
     validate_malignant_hyperthermia_hooks,
     validate_tension_pneumothorax_hooks,
     validate_adrenal_crisis_hooks,
+    validate_cardiogenic_shock_hooks,
     validate_staff_shortage_hooks,
     validate_stale_hooks,
     validate_trend_alert_hooks,
@@ -37446,6 +37447,12 @@ class TestCardiogenicShock(unittest.TestCase):
                 "beds_drifting": 1,
                 "max_drift": drift,
                 "beds": {"0": drift},
+                "event_count": 1,
+                "cardiogenic_shock_hooks": {
+                    "configured": False, "invoked": 0,
+                    "failed": 0, "retries": 0,
+                    "delivered": 0,
+                },
             },
         )
 
@@ -37484,3 +37491,401 @@ class TestCardiogenicShock(unittest.TestCase):
             [{"alarm": "cardiogenic_shock",
               "raised_t": 5.0, "cleared_t": 60.0}],
         )
+
+
+class TestCardiogenicShockHooks(unittest.TestCase):
+    # Cardiogenic-shock hooks: a patient
+    # going into cardiogenic shock or inotrope
+    # support and reperfusion stabilising the
+    # pump fires the ward's
+    # cardiogenic_shock_hooks, the same
+    # webhook/callback machinery as the NEWS2 hooks,
+    # so something outside the ward hears a patient
+    # go into cardiogenic shock and stabilise
+    # once the pump is stabilised. A callback can
+    # use the start to page the team: the patient is
+    # in cardiogenic shock now, and they will keep
+    # drifting until it is treated.
+    CARDIOGENIC_SHOCK = {
+        "drift": {"heart_rate": 0.6, "resp_rate": 0.22,
+                  "spo2": -0.08, "systolic": -0.5,
+                  "temperature": -0.015},
+        "recovery_rate": 0.5,
+    }
+
+    def _cardiogenic_shock_hook_ward(self, hooks=None):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "cardiogenic_shock",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    cardiogenic_shock=(
+                        self.CARDIOGENIC_SHOCK
+                    ),
+                )
+            ],
+            seed=42,
+            cardiogenic_shock_hooks=hooks,
+        )
+
+    def test_validate_cardiogenic_shock_hooks(self):
+        hooks = validate_cardiogenic_shock_hooks(None)
+        self.assertIsInstance(hooks, TrendAlertHooks)
+        self.assertFalse(hooks.configured)
+        self.assertEqual(hooks.kind, "cardiogenic_shock")
+        custom = validate_cardiogenic_shock_hooks(
+            {"webhook_url": "https://example.invalid/hooks",
+             "timeout_s": 2}
+        )
+        self.assertTrue(custom.configured)
+        self.assertEqual(custom.kind, "cardiogenic_shock")
+        self.assertEqual(custom.timeout_s, 2.0)
+        seen = []
+        append = seen.append
+        cb = validate_cardiogenic_shock_hooks(
+            {"callback": append}
+        )
+        self.assertTrue(cb.configured)
+        self.assertIs(cb.callback, append)
+        with self.assertRaises(ValueError):
+            validate_cardiogenic_shock_hooks(
+                {"webhook_url": "ftp://x/hooks"}
+            )
+        with self.assertRaises(ValueError):
+            validate_cardiogenic_shock_hooks(
+                {"callback": "not callable"}
+            )
+        with self.assertRaises(ValueError):
+            validate_cardiogenic_shock_hooks(
+                {"timeout_s": 0}
+            )
+        with self.assertRaises(ValueError):
+            validate_cardiogenic_shock_hooks(
+                {"url": "http://x/hooks"}
+            )
+        with self.assertRaises(ValueError):
+            validate_cardiogenic_shock_hooks(
+                "http://x/hooks"
+            )
+
+    def test_hooks_off_by_default(self):
+        # No hooks configured: the patient still
+        # goes into cardiogenic shock and the pump is
+        # still stabilised,
+        # and each event is recorded with no hook
+        # invoked.
+        ward = self._cardiogenic_shock_hook_ward()
+        self.assertFalse(
+            ward.cardiogenic_shock_hooks.configured
+        )
+        for _ in range(65):
+            ward.tick()
+        summary = ward.cardiogenic_shock_summary()
+        self.assertEqual(summary["event_count"], 2)
+        self.assertEqual(
+            [(e["event"], e["t"]) for e in summary["events"]],
+            [
+                ("cardiogenic_shock_started", 5.0),
+                ("cardiogenic_shock_ended", 60.0),
+            ],
+        )
+        for event in summary["events"]:
+            self.assertFalse(event["hook_invoked"])
+            self.assertEqual(event["hook_errors"], [])
+            self.assertEqual(event["hook_retries"], 0)
+            self.assertEqual(
+                event["hook_final_status"], "not_invoked"
+            )
+        self.assertEqual(
+            summary["cardiogenic_shock_hooks"],
+            {"configured": False, "invoked": 0, "failed": 0,
+             "retries": 0, "delivered": 0},
+        )
+        self.assertEqual(
+            ward.snapshot()["cardiogenic_shock"][
+                "event_count"
+            ],
+            2,
+        )
+
+    def test_callback_hook_fires_for_start_and_end(self):
+        seen = []
+        ward = self._cardiogenic_shock_hook_ward(
+            {"callback": seen.append}
+        )
+        self.assertTrue(
+            ward.cardiogenic_shock_hooks.configured
+        )
+        snap = None
+        for _ in range(65):
+            snap = ward.tick()
+        # Two events over the run: the cardiogenic
+        # shock starts at 5 s and is treated
+        # at 60 s. The vitals
+        # drift every tick in between, but the event
+        # fires once on start and once on end, not once
+        # a tick.
+        self.assertEqual(
+            [(p["event"], p["t"]) for p in seen],
+            [
+                ("cardiogenic_shock_started", 5.0),
+                ("cardiogenic_shock_ended", 60.0),
+            ],
+        )
+        start, end = seen
+        self.assertEqual(
+            {k: v for k, v in start.items()
+             if k not in ("hook_retries", "hook_final_status")},
+            {
+                "event": "cardiogenic_shock_started",
+                "t": 5.0,
+                "at": 5.0,
+                "ends": 60.0,
+                "duration": 55,
+                "beds": [0],
+                "cardiogenic_shock": (
+                    self.CARDIOGENIC_SHOCK
+                ),
+            },
+        )
+        self.assertEqual(
+            end["event"], "cardiogenic_shock_ended"
+        )
+        self.assertEqual(end["t"], 60.0)
+        self.assertEqual(end["beds"], [0])
+        self.assertEqual(
+            end["cardiogenic_shock"],
+            self.CARDIOGENIC_SHOCK,
+        )
+        summary = ward.cardiogenic_shock_summary()
+        self.assertEqual(summary["event_count"], 2)
+        for event in summary["events"]:
+            self.assertTrue(event["hook_invoked"])
+            self.assertEqual(event["hook_errors"], [])
+            self.assertEqual(
+                event["hook_final_status"], "delivered"
+            )
+        self.assertEqual(
+            summary["cardiogenic_shock_hooks"],
+            {"configured": True, "invoked": 2, "failed": 0,
+             "retries": 0, "delivered": 2},
+        )
+        # The cardiogenic shock really ran: at the
+        # end of the run the patient is stabilising
+        # and no bed is still in cardiogenic shock.
+        self.assertEqual(summary["beds_affected"], 0)
+        self.assertFalse(
+            snap["cardiogenic_shock"]["beds"][0][
+                "cardiogenic_shock_active"
+            ]
+        )
+
+    def test_start_and_end_fire_again_for_a_second_window(self):
+        seen = []
+        ward = Ward(
+            beds=1,
+            profiles=["stable"],
+            chaos=[
+                ChaosEvent(
+                    "cardiogenic_shock", at=5,
+                    duration=10, bed=0,
+                    cardiogenic_shock=(
+                        self.CARDIOGENIC_SHOCK
+                    ),
+                ),
+                ChaosEvent(
+                    "cardiogenic_shock", at=30,
+                    duration=10, bed=0,
+                    cardiogenic_shock=(
+                        self.CARDIOGENIC_SHOCK
+                    ),
+                ),
+            ],
+            seed=42,
+            cardiogenic_shock_hooks={
+                "callback": seen.append
+            },
+        )
+        for _ in range(45):
+            ward.tick()
+        self.assertEqual(
+            [(p["event"], p["t"]) for p in seen],
+            [
+                ("cardiogenic_shock_started", 5.0),
+                ("cardiogenic_shock_ended", 15.0),
+                ("cardiogenic_shock_started", 30.0),
+                ("cardiogenic_shock_ended", 40.0),
+            ],
+        )
+        self.assertEqual(
+            ward.cardiogenic_shock_summary()[
+                "cardiogenic_shock_hooks"
+            ],
+            {"configured": True, "invoked": 4, "failed": 0,
+             "retries": 0, "delivered": 4},
+        )
+
+    def test_callback_failure_is_not_fatal(self):
+        def boom(payload):
+            raise ValueError("cardiology team is down")
+
+        ward = self._cardiogenic_shock_hook_ward(
+            {"callback": boom}
+        )
+        for _ in range(5):
+            ward.tick()  # t=5: window opens, hook raises
+        snap = ward.tick()  # t=6: tick still completes
+        self.assertIn(
+            "cardiogenic_shock", snap["beds"][0]["alarms"]
+        )
+        event = ward.cardiogenic_shock_summary()[
+            "events"
+        ][0]
+        self.assertEqual(
+            event["event"], "cardiogenic_shock_started"
+        )
+        self.assertTrue(event["hook_invoked"])
+        self.assertEqual(
+            event["hook_errors"], ["cardiology team is down"]
+        )
+        self.assertEqual(event["hook_final_status"], "failed")
+        summary = ward.cardiogenic_shock_summary()[
+            "cardiogenic_shock_hooks"
+        ]
+        self.assertEqual(summary["invoked"], 1)
+        self.assertEqual(summary["failed"], 1)
+
+    def test_webhook_posts_to_stub_server(self):
+        server, port, received = capture_server()
+        try:
+            ward = self._cardiogenic_shock_hook_ward(
+                {"webhook_url":
+                 "http://127.0.0.1:%d/hooks" % port}
+            )
+            for _ in range(65):
+                ward.tick()
+            self.assertTrue(
+                ward.cardiogenic_shock_hooks.wait(timeout=5)
+            )
+            self.assertEqual(len(received), 2)
+            payloads = sorted(
+                (json.loads(r[2]) for r in received),
+                key=lambda p: p["t"],
+            )
+            self.assertEqual(
+                [(p["event"], p["t"]) for p in payloads],
+                [
+                    ("cardiogenic_shock_started", 5.0),
+                    ("cardiogenic_shock_ended", 60.0),
+                ],
+            )
+            path, content_type, body = received[0]
+            self.assertEqual(path, "/hooks")
+            self.assertEqual(content_type, "application/json")
+            start = payloads[0]
+            self.assertEqual(start["beds"], [0])
+            self.assertEqual(
+                start["cardiogenic_shock"],
+                self.CARDIOGENIC_SHOCK,
+            )
+            summary = ward.cardiogenic_shock_summary()
+            self.assertEqual(
+                summary["cardiogenic_shock_hooks"],
+                {"configured": True, "invoked": 2,
+                 "failed": 0, "retries": 0, "delivered": 2},
+            )
+            # GET endpoint carries the same totals.
+            http_server, http_port = serve_in_thread(ward)
+            try:
+                status, body = get(
+                    http_port, "/cardiogenic-shock"
+                )
+                self.assertEqual(status, 200)
+                payload = json.loads(body)
+                self.assertEqual(payload["event_count"], 2)
+                self.assertEqual(
+                    payload["cardiogenic_shock_hooks"],
+                    summary["cardiogenic_shock_hooks"],
+                )
+            finally:
+                http_server.shutdown()
+                http_server.server_close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_scenario_cardiogenic_shock_hooks(self):
+        cfg = load_scenario(
+            os.path.join(
+                HERE, "..", "scenarios",
+                "cardiogenic-shock-hooks.json",
+            )
+        )
+        self.assertTrue(
+            cfg["cardiogenic_shock_hooks"].configured
+        )
+        server, port, received = capture_server()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        try:
+            cfg["cardiogenic_shock_hooks"] = (
+                validate_cardiogenic_shock_hooks(
+                    {"webhook_url":
+                     "http://127.0.0.1:%d/hooks" % port}
+                )
+            )
+            ward = build_ward(cfg, seed=42)
+            with Recorder(
+                path, ward.beds, ward.rate_hz, seed=42
+            ) as rec:
+                ward.recorder = rec
+                for _ in range(65):
+                    snap = ward.tick()
+            self.assertTrue(
+                ward.cardiogenic_shock_hooks.wait(timeout=5)
+            )
+            self.assertEqual(len(received), 2)
+            payloads = sorted(
+                (json.loads(r[2]) for r in received),
+                key=lambda p: p["t"],
+            )
+            self.assertEqual(
+                [(p["event"], p["t"], p.get("bed"))
+                 for p in payloads],
+                [
+                    ("cardiogenic_shock_started", 5.0, None),
+                    ("cardiogenic_shock_ended", 60.0, None),
+                ],
+            )
+            for event in snap["cardiogenic_shock"][
+                "events"
+            ]:
+                self.assertTrue(event["hook_invoked"])
+            summary = ward.cardiogenic_shock_summary()
+            self.assertEqual(summary["event_count"], 2)
+            self.assertEqual(
+                summary["cardiogenic_shock_hooks"],
+                {"configured": True, "invoked": 2,
+                 "failed": 0, "retries": 0, "delivered": 2},
+            )
+            run = summarize(path)
+            self.assertEqual(
+                run["cardiogenic_shock"]["event_count"], 2
+            )
+            self.assertTrue(
+                run["cardiogenic_shock"][
+                    "cardiogenic_shock_hooks"
+                ]["configured"]
+            )
+            self.assertEqual(
+                run["cardiogenic_shock"][
+                    "cardiogenic_shock_hooks"
+                ]["invoked"],
+                2,
+            )
+        finally:
+            server.shutdown()
+            server.server_close()

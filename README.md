@@ -855,6 +855,14 @@ python3 -m ward.cli scenarios/adrenal-crisis-hooks.json --seed 42
 # not targeted, is untouched
 python3 -m ward.cli scenarios/cardiogenic-shock.json --seed 42
 
+# Cardiogenic-shock hooks: the same ward, with
+# the cardiogenic shock starting at 5 s and inotrope
+# support and reperfusion stabilising the pump
+# at 60 s also POSTed to a webhook (here a
+# placeholder URL — point it at your own endpoint;
+# a dead endpoint is logged, never fatal)
+python3 -m ward.cli scenarios/cardiogenic-shock-hooks.json --seed 42
+
 # Stale-reading hooks: bed 0's monitor freezes on its last
 # reading from 5 s to 35 s — every tick in the window repeats
 # the t=4 s reading, flagged stale, while bed 1 keeps ticking
@@ -1244,7 +1252,9 @@ python3 -m ward.cli scenarios/example.json --seed 42
   shock, plus ward totals — how many beds have a
   patient in cardiogenic shock, how many
   beds are drifting, and the
-  largest drift per vital — as JSON
+  largest drift per vital — plus the
+  cardiogenic-shock event history and the
+  cardiogenic-shock hook totals, as JSON
   (503 while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
@@ -5916,6 +5926,74 @@ drift at 68 s, the respiratory-rate drift at
 zero at 125 s, while bed 1, not targeted, never
 drifts.
 
+## Cardiogenic-shock hooks
+
+A patient going into cardiogenic shock is the
+moment a ward most needs the outside world to hear
+about it — and the moment someone needs to start
+inotrope support and reperfusion, because the
+patient is deteriorating now and will keep drifting
+until the pump is stabilised. A ward that wants the
+outside world to hear about that moment — a
+dashboard, a pager, the team treating the shock —
+configures cardiogenic-shock hooks, the same
+channels as the NEWS2 hooks (webhook and/or
+in-process callback), on the same best-effort,
+never-fatal terms:
+
+```json
+{"cardiogenic_shock_hooks": {"webhook_url": "http://127.0.0.1:18099/hooks"}}
+```
+
+Two events fire. `cardiogenic_shock_started`
+fires once, in the tick a patient goes into
+cardiogenic shock, with the cardiogenic-shock
+window (`"at"`, `"ends"`, `"duration"`), the beds
+it covers — a cardiogenic-shock window is per-bed,
+so only the beds the event targets — and the
+cardiogenic-shock config, its drift rates and its
+recovery rate, so a hook knows how fast the patient
+will drift and recover. `cardiogenic_shock_ended`
+fires once, in the tick inotrope support and
+reperfusion stabilise the pump, with the same
+window and config. A patient in cardiogenic
+shock for fifty-five ticks fires once, not
+fifty-five times, and a second cardiogenic-shock
+window fires again — the start and end are per
+event, not per run. An in-process callback gets the
+same payloads in the tick the event fires (Python
+API only — a scenario file cannot hold a callable),
+so scenario code can page the team directly. Each
+event records whether the hook was invoked
+(`"hook_invoked"`, False with no hooks) and any
+synchronous error (`"hook_errors"`), and the
+cardiogenic-shock summary carries the current
+state (`"beds_affected"`, `"beds_drifting"`,
+`"max_drift"`, per-bed
+`"cardiogenic_shock_active"`,
+`"cardiogenic_shock_until"`, and `"drift"`), the
+event totals (`"event_count"`, the full `"events"`
+history) and the ward cardiogenic-shock-hook
+totals (`"cardiogenic_shock_hooks"`: whether any
+hook is configured, how many deliveries were
+invoked, how many failed, how many retries were
+spent, and how many deliveries eventually landed) —
+in `GET /cardiogenic-shock`, every snapshot and
+WebSocket frame, and the run summary (`--summary`).
+The same retry rules as the NEWS2 hooks apply — a
+failed webhook POST is retried with backoff up to
+`"max_retries"` times, and the event records
+`"hook_retries"` and `"hook_final_status"` alongside
+`"hook_invoked"`. Hooks are off by default, so a
+ward with none configured behaves exactly as before.
+See `scenarios/cardiogenic-shock-hooks.json` for
+a runnable example: over a seeded 65-tick run bed
+0's cardiogenic shock starts at 5 s and inotrope
+support and reperfusion stabilise the pump
+at 60 s — POSTed to the configured webhook, with 2
+hook deliveries invoked and 0 failed against a stub
+server.
+
 ## Hyperkalemia hooks
 
 A patient's serum potassium climbing is the moment
@@ -9374,3 +9452,17 @@ the hook totals.
   `GET /cardiogenic-shock` endpoint, and the
   run summary)
   — done in v0.132.0
+- Cardiogenic-shock hooks (when a patient
+  goes into cardiogenic shock or inotrope
+  support and reperfusion stabilise the
+  pump, the ward POSTs a
+  `cardiogenic_shock_started` /
+  `cardiogenic_shock_ended` event to a configured
+  webhook and/or in-process callback, on the same
+  best-effort, never-fatal terms as the other chaos
+  hooks — with the cardiogenic-shock window, the
+  beds it covers, and the cardiogenic-shock drift
+  and recovery config; the event history and hook
+  totals in `GET /cardiogenic-shock`, every
+  snapshot, WebSocket frame, and the run summary)
+  — done in v0.133.0
