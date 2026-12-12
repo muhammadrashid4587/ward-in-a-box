@@ -1850,9 +1850,14 @@ def summarize(path):
         # tick: how many beds have a patient in
         # ketoacidosis, how many are drifting, the
         # largest drift per vital, and each drifting
-        # bed's drift — so a run's ketoacidosis and its
-        # clinical cost are visible without replaying
-        # every tick.
+        # bed's drift — plus how many
+        # diabetic-ketoacidosis hook events fired this
+        # run, and whether the
+        # diabetic-ketoacidosis hooks are configured
+        # and how many hook deliveries were invoked,
+        # failed, retried, and delivered — so a run's
+        # ketoacidosis and its clinical cost are
+        # visible without replaying every tick.
         "diabetic_ketoacidosis": (
             {
                 "beds_affected": (
@@ -1875,6 +1880,23 @@ def summarize(path):
                     ]
                     if b["drifting"]
                 },
+                "event_count": (
+                    last_diabetic_ketoacidosis.get(
+                        "event_count", 0
+                    )
+                ),
+                "diabetic_ketoacidosis_hooks": (
+                    last_diabetic_ketoacidosis.get(
+                        "diabetic_ketoacidosis_hooks",
+                        {
+                            "configured": False,
+                            "invoked": 0,
+                            "failed": 0,
+                            "retries": 0,
+                            "delivered": 0,
+                        },
+                    )
+                ),
             }
             if last_diabetic_ketoacidosis is not None
             else None

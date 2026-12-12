@@ -1829,6 +1829,14 @@ class ChaosEngine:
         # new event, so it fires again.
         self._status_epilepticus_started = set()
         self._status_epilepticus_ended = set()
+        # Diabetic-ketoacidosis events fire their start
+        # hook once, on the first tick inside the
+        # window, and their end hook once, on the
+        # first tick after it — a second diabetic
+        # ketoacidosis window on the same beds is a
+        # new event, so it fires again.
+        self._diabetic_ketoacidosis_started = set()
+        self._diabetic_ketoacidosis_ended = set()
 
     def stockouts(self, ward, now):
         """Active pharmacy stockouts: ``{bed_id: {med, ...}}``.
@@ -2358,6 +2366,29 @@ class ChaosEngine:
                 ):
                     self._status_epilepticus_ended.add(id(ev))
                     ward._status_epilepticus_ended(ev, now)
+            # Diabetic ketoacidosis: the start hook fires
+            # once, on the first tick inside the window,
+            # and the end hook once, on the first tick
+            # after it — so scenario code hears the
+            # ketoacidosis start and the anion gap
+            # closing exactly once per event, even
+            # across a run that ticks past the end. The
+            # check runs before the active gate below,
+            # so an end is caught on the tick the window
+            # closes. A diabetic-ketoacidosis window is
+            # per-bed, so the payload names the beds the
+            # event covers, not the whole ward.
+            if ev.type == "diabetic_ketoacidosis":
+                if ev.active(now):
+                    if id(ev) not in self._diabetic_ketoacidosis_started:
+                        self._diabetic_ketoacidosis_started.add(id(ev))
+                        ward._diabetic_ketoacidosis_started(ev, now)
+                elif (
+                    id(ev) in self._diabetic_ketoacidosis_started
+                    and id(ev) not in self._diabetic_ketoacidosis_ended
+                ):
+                    self._diabetic_ketoacidosis_ended.add(id(ev))
+                    ward._diabetic_ketoacidosis_ended(ev, now)
             # Staff shortage: the start hook fires once, on the
             # first tick inside the window, and the end hook
             # once, on the first tick after it — so scenario

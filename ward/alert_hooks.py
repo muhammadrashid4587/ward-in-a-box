@@ -95,14 +95,17 @@ serum potassium climbing or potassium being treated
 ward's ``hyperkalemia_hooks``; a patient's seizure
 that will not stop or the seizure being stopped — a
 status epilepticus starting or ending — fires the
-ward's ``status_epilepticus_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+ward's ``status_epilepticus_hooks``; a patient's
+ketoacidosis taking hold or the anion gap closing —
+a diabetic ketoacidosis starting or ending — fires
+the ward's ``diabetic_ketoacidosis_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All thirty-six share
+All thirty-seven share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -637,6 +640,21 @@ def validate_status_epilepticus_hooks(value):
     """
     return _validate_hooks(
         value, "status_epilepticus", "status_epilepticus_hooks"
+    )
+
+
+def validate_diabetic_ketoacidosis_hooks(value):
+    """Normalize a diabetic-ketoacidosis hook config (see
+    :func:`_validate_hooks`).
+
+    Fires when a diabetic ketoacidosis starts or ends —
+    when a patient goes into ketoacidosis and when
+    fluids and insulin close the anion gap — rather
+    than when a NEWS2 event fires.
+    """
+    return _validate_hooks(
+        value, "diabetic_ketoacidosis",
+        "diabetic_ketoacidosis_hooks",
     )
 
 
