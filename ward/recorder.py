@@ -173,6 +173,7 @@ def summarize(path):
     last_stroke = None
     last_hypoglycemia = None
     last_hyperkalemia = None
+    last_status_epilepticus = None
     last_partition = None
     last_dropout = None
     last_stale = None
@@ -282,6 +283,12 @@ def summarize(path):
                 last_hypoglycemia = obj["hypoglycemia"]
             if isinstance(obj.get("hyperkalemia"), dict):
                 last_hyperkalemia = obj["hyperkalemia"]
+            if isinstance(
+                obj.get("status_epilepticus"), dict
+            ):
+                last_status_epilepticus = obj[
+                    "status_epilepticus"
+                ]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
             if isinstance(obj.get("dropout"), dict):
@@ -1784,6 +1791,32 @@ def summarize(path):
                 ),
             }
             if last_hyperkalemia is not None
+            else None
+        ),
+        # Status-epilepticus totals from the last tick:
+        # how many beds have a seizing patient, how many
+        # are drifting, the largest drift per vital, and
+        # each drifting bed's drift — so a run's status
+        # epilepticus and its clinical cost are visible
+        # without replaying every tick.
+        "status_epilepticus": (
+            {
+                "beds_affected": last_status_epilepticus[
+                    "beds_affected"
+                ],
+                "beds_drifting": last_status_epilepticus[
+                    "beds_drifting"
+                ],
+                "max_drift": last_status_epilepticus[
+                    "max_drift"
+                ],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_status_epilepticus["beds"]
+                    if b["drifting"]
+                },
+            }
+            if last_status_epilepticus is not None
             else None
         ),
     }

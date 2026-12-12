@@ -5,12 +5,13 @@ stockouts, infusion pump failures, lab-result delays, ventilator failures,
 dialysis failures, cardiac arrests, sepsis deterioration, anaphylaxis,
 hemorrhage, cold exposure, heat exposure, smoke inhalation,
 opioid overdose, pulmonary embolism, stroke,
-hypoglycemia, hyperkalemia."""
+hypoglycemia, hyperkalemia,
+status epilepticus."""
 
 from .staffing import ROLES
 from .vitals import NORMAL, PLAUSIBLE
 
-VALID_TYPES = ("dropout", "alarm_storm", "stale", "partition", "discharge", "stockout", "sensor_drift", "staff_shortage", "bed_blocker", "oxygen_outage", "power_outage", "network_outage", "medication_stockout", "pump_failure", "lab_delay", "ventilator_failure", "dialysis_failure", "cardiac_arrest", "sepsis", "anaphylaxis", "hemorrhage", "cold_exposure", "heat_exposure", "smoke_inhalation", "opioid_overdose", "pulmonary_embolism", "stroke", "hypoglycemia", "hyperkalemia")
+VALID_TYPES = ("dropout", "alarm_storm", "stale", "partition", "discharge", "stockout", "sensor_drift", "staff_shortage", "bed_blocker", "oxygen_outage", "power_outage", "network_outage", "medication_stockout", "pump_failure", "lab_delay", "ventilator_failure", "dialysis_failure", "cardiac_arrest", "sepsis", "anaphylaxis", "hemorrhage", "cold_exposure", "heat_exposure", "smoke_inhalation", "opioid_overdose", "pulmonary_embolism", "stroke", "hypoglycemia", "hyperkalemia", "status_epilepticus")
 
 # Default readings a monitor buffers locally while the network is
 # down, per bed, before the oldest drops off — ten minutes at
@@ -677,6 +678,56 @@ def validate_hyperkalemia(hyperkalemia):
         raise ValueError(
             "hyperkalemia: recovery_rate must be a positive "
             "finite number, got %r" % (recovery_rate,)
+        )
+    return {
+        "drift": drift,
+        "recovery_rate": float(recovery_rate),
+    }
+
+
+
+def validate_status_epilepticus(status_epilepticus):
+    """A status-epilepticus config: ``{"drift": ..., "recovery_rate": ...}``.
+
+    ``drift`` is required: a map of vital to drift rate per
+    second (see :func:`validate_drift`) — how fast the
+    patient's true vitals move once a seizure will not
+    stop: the heart rate, respiratory rate, systolic
+    pressure, and temperature climb with the sustained
+    muscle activity and sympathetic surge, while the
+    saturation falls as breathing is impaired.
+    ``recovery_rate`` is how fast each vital's drift
+    shrinks back toward zero per second once the seizure
+    is stopped — benzodiazepine or levetiracetam given,
+    the patient stabilising — (default the largest
+    absolute drift rate) — a positive finite number. A
+    config with no drift does nothing at all, so it is
+    rejected. Which patient is affected is not part of
+    the config: any patient can seize, so the event
+    targets beds directly, with no device flag to gate
+    on — unlike a ventilator or dialysis failure, there
+    is no machine to be on.
+    """
+    if not isinstance(status_epilepticus, dict):
+        raise ValueError(
+            "status_epilepticus needs a status_epilepticus "
+            "config, got %r" % (status_epilepticus,)
+        )
+    drift = validate_drift(status_epilepticus.get("drift"))
+    recovery_rate = status_epilepticus.get(
+        "recovery_rate", max(abs(r) for r in drift.values())
+    )
+    if (
+        not isinstance(recovery_rate, (int, float))
+        or isinstance(recovery_rate, bool)
+        or recovery_rate != recovery_rate
+        or recovery_rate in (float("inf"), float("-inf"))
+        or recovery_rate <= 0
+    ):
+        raise ValueError(
+            "status_epilepticus: recovery_rate must be a "
+            "positive finite number, got %r"
+            % (recovery_rate,)
         )
     return {
         "drift": drift,
@@ -1379,9 +1430,26 @@ class ChaosEvent:
     the drift shrinks back toward zero at
     ``recovery_rate`` per second, the patient
     stabilising on treatment.
+    ``status_epilepticus`` needs ``status_epilepticus``
+    (see :func:`validate_status_epilepticus`): the
+    patient's seizure will not stop for the window — so
+    their heart rate, systolic pressure, breathing, and
+    temperature all climb while their saturation falls:
+    their true vitals move by the configured ``drift``
+    rates per second while the status epilepticus lasts,
+    so the alarms, the NEWS2 score, trend alerts, and
+    escalations all respond exactly as they would to a
+    patient genuinely seizing, and a
+    ``status_epilepticus`` alarm raises while it is
+    present. Any patient can seize — there is no device
+    to be on, so no bed is exempt — and which patient is
+    affected is the event's target beds, not a patient
+    flag. Once the seizure is stopped the drift shrinks
+    back toward zero at ``recovery_rate`` per second,
+    the patient stabilising on treatment.
     """
 
-    def __init__(self, type, at, duration=None, bed=None, beds=None, med=None, drift=None, shortage=None, reason=None, oxygen=None, power=None, network=None, medication=None, pump=None, lab=None, ventilator=None, dialysis=None, cardiac_arrest=None, sepsis=None, anaphylaxis=None, hemorrhage=None, cold_exposure=None, heat_exposure=None, smoke_inhalation=None, opioid_overdose=None, pulmonary_embolism=None, stroke=None, hypoglycemia=None, hyperkalemia=None):
+    def __init__(self, type, at, duration=None, bed=None, beds=None, med=None, drift=None, shortage=None, reason=None, oxygen=None, power=None, network=None, medication=None, pump=None, lab=None, ventilator=None, dialysis=None, cardiac_arrest=None, sepsis=None, anaphylaxis=None, hemorrhage=None, cold_exposure=None, heat_exposure=None, smoke_inhalation=None, opioid_overdose=None, pulmonary_embolism=None, stroke=None, hypoglycemia=None, hyperkalemia=None, status_epilepticus=None):
         if type not in VALID_TYPES:
             raise ValueError("unknown chaos type: %r" % type)
         if type == "stockout":
@@ -1424,6 +1492,10 @@ class ChaosEvent:
             hypoglycemia = validate_hypoglycemia(hypoglycemia)
         if type == "hyperkalemia":
             hyperkalemia = validate_hyperkalemia(hyperkalemia)
+        if type == "status_epilepticus":
+            status_epilepticus = validate_status_epilepticus(
+                status_epilepticus
+            )
         if type == "sensor_drift":
             drift = validate_drift(drift)
         if type == "staff_shortage":
@@ -1473,6 +1545,7 @@ class ChaosEvent:
         self.stroke = stroke
         self.hypoglycemia = hypoglycemia
         self.hyperkalemia = hyperkalemia
+        self.status_epilepticus = status_epilepticus
 
     @property
     def end(self):
@@ -2584,6 +2657,24 @@ class ChaosEngine:
                     m = ward.monitors[b]
                     m.hyperkalemia_until = ev.end
                     m.hyperkalemia_cfg = ev.hyperkalemia
+            elif ev.type == "status_epilepticus":
+                # The patient's seizure will not stop for
+                # the window. The monitor holds the
+                # status-epilepticus end and the config;
+                # the drift itself grows and recovers in
+                # the monitor tick (see
+                # Monitor._step_status_epilepticus), with
+                # no device to gate on — any patient can
+                # seize, so every targeted bed drifts. An
+                # overlapping event only extends the
+                # window and refreshes the config, like
+                # the hyperkalemia above.
+                for b in ev.targets(ward):
+                    m = ward.monitors[b]
+                    m.status_epilepticus_until = ev.end
+                    m.status_epilepticus_cfg = (
+                        ev.status_epilepticus
+                    )
             elif ev.type == "dropout":
                 for b in ev.targets(ward):
                     ward.monitors[b].offline_until = ev.end

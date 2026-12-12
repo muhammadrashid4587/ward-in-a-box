@@ -249,6 +249,13 @@ def make_handler(ward):
                 self._send_json(
                     200, ward.hyperkalemia_summary()
                 )
+            elif path == "/status-epilepticus":
+                if ward.partitioned:
+                    self._send_json(503, {"error": "partitioned"})
+                    return
+                self._send_json(
+                    200, ward.status_epilepticus_summary()
+                )
             elif path == "/partition":
                 if ward.partitioned:
                     self._send_json(503, {"error": "partitioned"})
@@ -450,6 +457,9 @@ def make_handler(ward):
                         ),
                         "hyperkalemia": (
                             ward.hyperkalemia_summary()
+                        ),
+                        "status_epilepticus": (
+                            ward.status_epilepticus_summary()
                         ),
                         "partition": ward.partition_summary(),
                         "dropout": ward.dropout_summary(),

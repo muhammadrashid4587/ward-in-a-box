@@ -555,6 +555,27 @@ class Monitor:
         self.hyperkalemia_until = None
         self.hyperkalemia_cfg = None
         self.hyperkalemia_drift = {}
+        # Status epilepticus: the patient's seizure will
+        # not stop until ``status_epilepticus_until``
+        # (elapsed seconds), with
+        # ``status_epilepticus_cfg`` carrying the drift
+        # rates and the recovery rate. While it lasts the
+        # patient's true vitals drift by the configured
+        # rates — a real neurological emergency, not a
+        # sensor error — held in
+        # ``status_epilepticus_drift`` per vital, in that
+        # vital's own units. Once the seizure is stopped
+        # the drift shrinks back toward zero at the
+        # recovery rate, the patient stabilising on
+        # treatment. Only vitals with a non-zero drift
+        # are listed. The drift feeds the alarms and the
+        # NEWS2 score exactly like the hyperkalemia drift
+        # does, and it is cleared on a new admission.
+        # There is no device to gate on — any patient can
+        # seize — so it drifts whoever the event targets.
+        self.status_epilepticus_until = None
+        self.status_epilepticus_cfg = None
+        self.status_epilepticus_drift = {}
         self.seq = 0
         # False until the ward admits this bed (scenario timeline); an
         # unadmitted bed emits no readings at all.
@@ -1369,6 +1390,34 @@ class Monitor:
             "drifting": bool(self.hyperkalemia_drift),
         }
 
+    def status_epilepticus_detail(self, now):
+        """Per-bed status-epilepticus state as plain JSON data.
+
+        ``status_epilepticus_active`` is True while a
+        patient is seizing, with when stopping the
+        seizure ends the window; ``drift`` is how far
+        each vital has moved from the patient's walked
+        vitals from the status epilepticus, and
+        ``drifting`` is True while any vital is off —
+        including after the seizure stops, while the
+        patient is still stabilising.
+        """
+        active = (
+            self.status_epilepticus_until is not None
+            and now < self.status_epilepticus_until
+        )
+        return {
+            "bed": self.bed_id,
+            "admitted": self.admitted,
+            "status_epilepticus_active": active,
+            "status_epilepticus_until": (
+                self.status_epilepticus_until
+                if active else None
+            ),
+            "drift": dict(self.status_epilepticus_drift),
+            "drifting": bool(self.status_epilepticus_drift),
+        }
+
     def stale_detail(self, now):
         """Per-bed stale-reading state as plain JSON data.
 
@@ -1669,6 +1718,7 @@ class Monitor:
         self.stroke_drift = {}
         self.hypoglycemia_drift = {}
         self.hyperkalemia_drift = {}
+        self.status_epilepticus_drift = {}
         self.power_went_dark = False
         self.power_dark_ticks = 0
         # A new admission starts with an empty network backlog:
@@ -2495,6 +2545,54 @@ class Monitor:
                         drift + step, 3
                     )
 
+    def _step_status_epilepticus(self, now, dt=1.0):
+        """Grow or recover the status-epilepticus drift.
+
+        Any patient can seize, so there is no device to
+        gate on: while it lasts, each configured vital
+        drifts by its rate per second — a real
+        neurological emergency, not a sensor error, so
+        the alarms and the NEWS2 score see it exactly
+        like a patient genuinely seizing would. Once the
+        seizure is stopped the drift shrinks by the
+        event's ``recovery_rate`` per second until the
+        patient is back to their walked vitals. The
+        drift is pure arithmetic on dt — no RNG — so a
+        seeded run reproduces it exactly.
+        """
+        if self.status_epilepticus_cfg is None:
+            return
+        cfg = self.status_epilepticus_cfg
+        active = (
+            self.status_epilepticus_until is not None
+            and now < self.status_epilepticus_until
+        )
+        if active:
+            for vital, rate in cfg["drift"].items():
+                self.status_epilepticus_drift[vital] = round(
+                    self.status_epilepticus_drift.get(
+                        vital, 0.0
+                    )
+                    + rate * dt,
+                    3,
+                )
+        elif self.status_epilepticus_drift:
+            step = cfg["recovery_rate"] * dt
+            for vital in list(self.status_epilepticus_drift):
+                drift = self.status_epilepticus_drift[vital]
+                if abs(drift) <= step:
+                    self.status_epilepticus_drift.pop(
+                        vital, None
+                    )
+                elif drift > 0:
+                    self.status_epilepticus_drift[vital] = (
+                        round(drift - step, 3)
+                    )
+                else:
+                    self.status_epilepticus_drift[vital] = (
+                        round(drift + step, 3)
+                    )
+
     def reported_signs(self):
         """The vitals as the sensor reports them: true vitals
         plus the accumulated drift bias, clamped inside the
@@ -2539,6 +2637,8 @@ class Monitor:
         vitals plus the hypoglycemia drift the same
         way. A hyperkalemic patient reports the walked
         vitals plus the hyperkalemia drift the same
+        way. A seizing patient reports the walked vitals
+        plus the status-epilepticus drift the same
         way."""
         out = {}
         for key, value in self.signs.items():
@@ -2560,6 +2660,7 @@ class Monitor:
             v += self.stroke_drift.get(key, 0.0)
             v += self.hypoglycemia_drift.get(key, 0.0)
             v += self.hyperkalemia_drift.get(key, 0.0)
+            v += self.status_epilepticus_drift.get(key, 0.0)
             if key == "spo2" and self.oxygen_deficit > 0:
                 floor = (
                     self.oxygen_outage_cfg["floor"]
@@ -2824,6 +2925,14 @@ class Monitor:
         # can become hyperkalemic.
         self._step_hyperkalemia(now, dt)
 
+        # Status epilepticus seizes the patient before
+        # the reading is built, so this tick's reading,
+        # alarms, and NEWS2 score already carry the
+        # drift — and a patient whose seizure is stopped
+        # climbs back just as fast. Any patient can
+        # seize.
+        self._step_status_epilepticus(now, dt)
+
         # Consciousness moves before the reading is built, so this
         # tick's reading, score, and snapshot already carry the new
         # level — a change is visible in the same tick it happens.
@@ -2891,6 +3000,9 @@ class Monitor:
             ),
             "hyperkalemia_drift": dict(
                 self.hyperkalemia_drift
+            ),
+            "status_epilepticus_drift": dict(
+                self.status_epilepticus_drift
             ),
             "labs_pending": self.labs.pending,
             **reported,
@@ -3069,6 +3181,19 @@ class Monitor:
             # on their own).
             reading["alarms"] = reading["alarms"] + [
                 "hyperkalemia"
+            ]
+        if (
+            self.status_epilepticus_until is not None
+            and now < self.status_epilepticus_until
+        ):
+            # Status epilepticus raises an alarm until
+            # the seizure is stopped — the seizure
+            # itself, not the drift it causes (the
+            # climbing heart rate and pressure trip the
+            # separate tachycardia and hypertension
+            # alarms on their own).
+            reading["alarms"] = reading["alarms"] + [
+                "status_epilepticus"
             ]
         # NEWS2 early-warning score for this tick's vitals. The
         # score is a parallel track to the alarm list: it never

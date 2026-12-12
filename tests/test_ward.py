@@ -64,6 +64,7 @@ from ward.chaos import (
     validate_stroke,
     validate_hypoglycemia,
     validate_hyperkalemia,
+    validate_status_epilepticus,
 )
 from ward.cli import build_ward, load_scenario, main
 from ward.discharge import DischargePlanner
@@ -32248,6 +32249,393 @@ class TestHyperkalemiaHooks(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+
+class TestStatusEpilepticus(unittest.TestCase):
+    # Status epilepticus: bed 0's patient's seizure will
+    # not stop from t=5 for 55 s — their heart rate
+    # climbs 0.8 bpm a tick, their respiratory rate
+    # climbs 0.2 a tick, their systolic climbs 0.6 mmHg
+    # a tick, their temperature climbs 0.02 a tick, and
+    # their saturation falls 0.08 a tick while it lasts,
+    # then all five recover 0.5 a tick once the seizure
+    # is stopped — and a status_epilepticus alarm raises
+    # until it is. Bed 1, not targeted, is untouched.
+    STATUS_EPILEPTICUS = {
+        "drift": {"heart_rate": 0.8, "resp_rate": 0.2,
+                  "spo2": -0.08, "systolic": 0.6,
+                  "temperature": 0.02},
+        "recovery_rate": 0.5,
+    }
+
+    def _status_epilepticus_ward(self):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "status_epilepticus",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    status_epilepticus=(
+                        self.STATUS_EPILEPTICUS
+                    ),
+                )
+            ],
+            seed=42,
+        )
+
+    def test_status_epilepticus_config_validation(self):
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "status_epilepticus", at=0, duration=10, bed=0
+            )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "status_epilepticus", at=0, duration=10, bed=0,
+                status_epilepticus="seizing",
+            )
+        with self.assertRaises(ValueError):
+            validate_status_epilepticus(None)
+        for bad_drift in (None, {}, {"spo2": 0},
+                          {"seizure": 1.0}):
+            with self.assertRaises(ValueError):
+                ChaosEvent(
+                    "status_epilepticus", at=0, duration=10,
+                    bed=0,
+                    status_epilepticus={"drift": bad_drift},
+                )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "status_epilepticus", at=0, duration=10, bed=0,
+                status_epilepticus={
+                    "drift": {"heart_rate": 0.8},
+                    "recovery_rate": 0,
+                },
+            )
+        ev = ChaosEvent(
+            "status_epilepticus", at=0, duration=10, bed=0,
+            status_epilepticus={
+                "drift": {"heart_rate": 0.8, "spo2": -0.08}
+            },
+        )
+        self.assertEqual(
+            ev.status_epilepticus,
+            {
+                "drift": {"heart_rate": 0.8, "spo2": -0.08},
+                "recovery_rate": 0.8,
+            },
+        )
+        ev = ChaosEvent(
+            "status_epilepticus", at=0, duration=10, bed=0,
+            status_epilepticus=self.STATUS_EPILEPTICUS,
+        )
+        self.assertEqual(
+            ev.status_epilepticus, self.STATUS_EPILEPTICUS
+        )
+
+    def test_vitals_drift_while_seizing(self):
+        ward = self._status_epilepticus_ward()
+        snaps = [ward.tick() for _ in range(60)]
+        self.assertEqual(
+            snaps[3]["beds"][0]["status_epilepticus_drift"],
+            {},
+        )
+        self.assertEqual(
+            snaps[4]["beds"][0]["status_epilepticus_drift"],
+            {"heart_rate": 0.8, "resp_rate": 0.2,
+             "spo2": -0.08, "systolic": 0.6,
+             "temperature": 0.02},
+        )
+        # 55 ticks of drift by t=59.
+        self.assertEqual(
+            snaps[58]["beds"][0]["status_epilepticus_drift"],
+            {"heart_rate": 44.0, "resp_rate": 11.0,
+             "spo2": -4.4, "systolic": 33.0,
+             "temperature": 1.1},
+        )
+        self.assertEqual(snaps[58]["beds"][0]["heart_rate"],
+                         119.36)
+        self.assertEqual(snaps[58]["beds"][0]["resp_rate"],
+                         24.34)
+        self.assertEqual(snaps[58]["beds"][0]["spo2"], 91.77)
+        self.assertEqual(snaps[58]["beds"][0]["systolic"],
+                         143.3)
+        self.assertEqual(
+            snaps[58]["beds"][0]["temperature"], 37.97
+        )
+        self.assertTrue(
+            all(
+                s["beds"][1]["status_epilepticus_drift"] == {}
+                for s in snaps
+            )
+        )
+        # NEWS2 at t=59: resp 3, spo2 2, heart rate 2 —
+        # score 7, high, red.
+        news2 = snaps[58]["beds"][0]["news2"]
+        self.assertEqual(news2["components"]["resp_rate"], 3)
+        self.assertEqual(news2["components"]["spo2"], 2)
+        self.assertEqual(news2["components"]["systolic"], 0)
+        self.assertEqual(news2["components"]["heart_rate"], 2)
+        self.assertEqual(news2["components"]["temperature"], 0)
+        self.assertEqual(news2["score"], 7)
+        self.assertEqual(news2["risk"], "high")
+        self.assertTrue(news2["red_score"])
+        detail = snaps[29]["status_epilepticus"]["beds"][0]
+        self.assertTrue(detail["status_epilepticus_active"])
+        self.assertEqual(
+            detail["status_epilepticus_until"], 60.0
+        )
+        self.assertEqual(
+            detail["drift"],
+            {"heart_rate": 20.8, "resp_rate": 5.2,
+             "spo2": -2.08, "systolic": 15.6,
+             "temperature": 0.52},
+        )
+        self.assertTrue(detail["drifting"])
+        summary = snaps[29]["status_epilepticus"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(summary["max_drift"], detail["drift"])
+
+    def test_status_epilepticus_alarm(self):
+        ward = self._status_epilepticus_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertNotIn(
+            "status_epilepticus", snaps[3]["beds"][0]["alarms"]
+        )
+        self.assertIn(
+            "status_epilepticus", snaps[4]["beds"][0]["alarms"]
+        )
+        self.assertIn(
+            "status_epilepticus", snaps[58]["beds"][0]["alarms"]
+        )
+        self.assertNotIn(
+            "status_epilepticus", snaps[59]["beds"][0]["alarms"]
+        )
+        self.assertTrue(
+            all(
+                "status_epilepticus" not in s["beds"][1]["alarms"]
+                for s in snaps
+            )
+        )
+        history = list(ward.monitors[0].alarm_history)
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "status_epilepticus"],
+            [{"alarm": "status_epilepticus", "raised_t": 5.0,
+              "cleared_t": 60.0}],
+        )
+        # The climbing breathing trips tachypnea.
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "tachypnea"][0],
+            {"alarm": "tachypnea", "raised_t": 46.0,
+             "cleared_t": 56.0},
+        )
+
+    def test_drift_recovers_after_seizure_stops(self):
+        ward = self._status_epilepticus_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        # Seizure stopped at t=60: all five shrink 0.5 a
+        # tick; temperature gone at t=62, spo2 at t=68,
+        # resp_rate at t=81, systolic at t=125, and
+        # heart_rate — the largest — at t=147.
+        self.assertEqual(
+            snaps[59]["beds"][0]["status_epilepticus_drift"],
+            {"heart_rate": 43.5, "resp_rate": 10.5,
+             "spo2": -3.9, "systolic": 32.5,
+             "temperature": 0.6},
+        )
+        self.assertEqual(
+            snaps[64]["beds"][0]["status_epilepticus_drift"],
+            {"heart_rate": 41.0, "resp_rate": 8.0,
+             "spo2": -1.4, "systolic": 30.0},
+        )
+        self.assertEqual(
+            snaps[80]["beds"][0]["status_epilepticus_drift"],
+            {"heart_rate": 33.0, "systolic": 22.0},
+        )
+        self.assertEqual(
+            snaps[124]["beds"][0]["status_epilepticus_drift"],
+            {"heart_rate": 11.0},
+        )
+        self.assertEqual(
+            snaps[146]["beds"][0]["status_epilepticus_drift"],
+            {},
+        )
+        self.assertFalse(
+            snaps[146]["status_epilepticus"]["beds"][0][
+                "drifting"
+            ]
+        )
+        self.assertEqual(
+            snaps[146]["status_epilepticus"]["beds_drifting"], 0
+        )
+        self.assertEqual(
+            snaps[146]["status_epilepticus"]["max_drift"], {}
+        )
+
+    def test_drift_clears_on_new_admission(self):
+        ward = Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "status_epilepticus", at=5, duration=55,
+                    bed=0,
+                    status_epilepticus=(
+                        self.STATUS_EPILEPTICUS
+                    ),
+                )
+            ],
+            seed=42,
+            cleaning_s=1.0,
+        )
+        for _ in range(30):
+            ward.tick()
+        m = ward.monitors[0]
+        self.assertEqual(
+            m.status_epilepticus_drift,
+            {"heart_rate": 20.8, "resp_rate": 5.2,
+             "spo2": -2.08, "systolic": 15.6,
+             "temperature": 0.52},
+        )
+        ward.discharge(0)
+        ward.tick()
+        ward.admit(0, profile="stable")
+        self.assertEqual(m.status_epilepticus_drift, {})
+
+    def test_status_epilepticus_summary_and_endpoint(self):
+        ward = self._status_epilepticus_ward()
+        snaps = [ward.tick() for _ in range(40)]
+        summary = snaps[39]["status_epilepticus"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"heart_rate": 28.8, "resp_rate": 7.2,
+             "spo2": -2.88, "systolic": 21.6,
+             "temperature": 0.72},
+        )
+        server, port = serve_in_thread(ward)
+        try:
+            status, body = get(port, "/status-epilepticus")
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                json.loads(body)["beds"][0]["drift"],
+                summary["max_drift"],
+            )
+            self.assertEqual(
+                json.loads(body)["beds_affected"], 1
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        partitioned = Ward(
+            beds=2,
+            chaos=[ChaosEvent("partition", at=1, duration=5)],
+            seed=4,
+        )
+        partitioned.tick()
+        server, port = serve_in_thread(partitioned)
+        try:
+            status, body = get(port, "/status-epilepticus")
+            self.assertEqual(status, 503)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_websocket_carries_status_epilepticus(self):
+        ward = self._status_epilepticus_ward()
+        for _ in range(10):
+            ward.tick()  # t=10
+        server, port = serve_in_thread(ward)
+        try:
+            ws = WsClient(port)
+            try:
+                msg = json.loads(ws.read_until_opcode(1))
+                # Next tick t=11: one more drift step.
+                self.assertEqual(
+                    msg["status_epilepticus"]["beds_affected"], 1
+                )
+                expected = {"heart_rate": 5.6, "resp_rate": 1.4,
+                            "spo2": -0.56, "systolic": 4.2,
+                            "temperature": 0.14}
+                self.assertEqual(
+                    msg["status_epilepticus"]["beds"][0]["drift"],
+                    expected,
+                )
+                self.assertEqual(
+                    msg["beds"][0]["status_epilepticus_drift"],
+                    expected,
+                )
+            finally:
+                ws.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_summary_reports_status_epilepticus(self):
+        ward = self._status_epilepticus_ward()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        with Recorder(path, ward.beds, ward.rate_hz,
+                      seed=42) as rec:
+            ward.recorder = rec
+            for _ in range(40):
+                ward.tick()
+        summary = summarize(path)
+        drift = {"heart_rate": 28.8, "resp_rate": 7.2,
+                 "spo2": -2.88, "systolic": 21.6,
+                 "temperature": 0.72}
+        self.assertEqual(
+            summary["status_epilepticus"],
+            {
+                "beds_affected": 1,
+                "beds_drifting": 1,
+                "max_drift": drift,
+                "beds": {"0": drift},
+            },
+        )
+
+    def test_scenario_file_loads_and_runs(self):
+        cfg = load_scenario("scenarios/status-epilepticus.json")
+        self.assertEqual(len(cfg["chaos"]), 1)
+        self.assertEqual(cfg["chaos"][0].type,
+                         "status_epilepticus")
+        self.assertEqual(
+            cfg["chaos"][0].status_epilepticus,
+            self.STATUS_EPILEPTICUS,
+        )
+        ward = build_ward(cfg, seed=42)
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertEqual(
+            snaps[58]["status_epilepticus"]["beds_affected"], 1
+        )
+        self.assertEqual(
+            snaps[58]["status_epilepticus"]["beds_drifting"], 1
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0]["status_epilepticus_drift"],
+            {"heart_rate": 44.0, "resp_rate": 11.0,
+             "spo2": -4.4, "systolic": 33.0,
+             "temperature": 1.1},
+        )
+        self.assertEqual(
+            snaps[58]["beds"][1]["status_epilepticus_drift"], {}
+        )
+        self.assertEqual(
+            snaps[146]["beds"][0]["status_epilepticus_drift"],
+            {},
+        )
+        self.assertEqual(
+            [a for a in ward.monitors[0].alarm_history
+             if a["alarm"] == "status_epilepticus"],
+            [{"alarm": "status_epilepticus", "raised_t": 5.0,
+              "cleared_t": 60.0}],
+        )
 
 
 if __name__ == "__main__":

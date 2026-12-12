@@ -43,8 +43,11 @@ rate, breathing, and blood pressure climb while their
 temperature and saturation fall, hyperkalemia that
 climbs a patient's serum potassium until their heart
 rate, blood pressure, breathing, saturation, and
-temperature all fall as cardiac conduction slows, and
-lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
+temperature all fall as cardiac conduction slows,
+status epilepticus that keeps a patient's seizure
+going until their heart rate, blood pressure,
+breathing, and temperature all climb while their
+saturation falls, and lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
 CLI runs a scenario file.
 
@@ -642,6 +645,24 @@ python3 -m ward.cli scenarios/hypoglycemia-hooks.json --seed 42
 # targeted, is untouched
 python3 -m ward.cli scenarios/hyperkalemia.json --seed 42
 
+# Status epilepticus: bed 0's patient's seizure will
+# not stop from 5 s to 60 s — a status_epilepticus
+# alarm raises at 5 s and clears at 60 s, the heart
+# rate climbs 0.8 bpm a tick to 44.0 by 59 s — reading
+# 119.36 — the respiratory rate climbs 0.2 a tick to
+# 11.0 — reading 24.34, tachypnea from 46 s, NEWS2
+# component 3 — the systolic climbs 0.6 a tick to
+# 33.0 — reading 143.3 — the temperature climbs 0.02
+# a tick to 1.1 — reading 37.97 — and the saturation
+# falls 0.08 a tick to -4.4 — reading 91.77, score 7
+# (high, red) — then all five recover 0.5 a tick once
+# the seizure is stopped, the temperature drift gone
+# at 62 s, the saturation drift at 68 s, the
+# respiratory-rate drift at 81 s, the systolic at
+# 125 s, and the heart rate back to zero at 147 s,
+# while bed 1, not targeted, is untouched
+python3 -m ward.cli scenarios/status-epilepticus.json --seed 42
+
 # Hyperkalemia hooks: the same ward, with the
 # potassium climb starting at 5 s and potassium
 # being treated at 60 s also POSTed to a webhook
@@ -965,6 +986,14 @@ python3 -m ward.cli scenarios/example.json --seed 42
   vital — plus the hyperkalemia event history and
   the hyperkalemia hook totals, as JSON
   (503 while partitioned)
+- `GET /status-epilepticus` — per-bed
+  status-epilepticus state: whether the patient is
+  seizing, when stopping the seizure ends the window,
+  and how far each vital has drifted from the status
+  epilepticus, plus ward totals — how many beds have
+  a seizing patient, how many beds are drifting, and
+  the largest drift per vital — as JSON
+  (503 while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -1163,7 +1192,8 @@ and the pulmonary-embolism summary from
 `/pulmonary-embolism`, and the stroke summary from
 `/stroke`, and the hypoglycemia summary from
 `/hypoglycemia`, and the hyperkalemia summary from
-`/hyperkalemia`,
+`/hyperkalemia`, and the status-epilepticus summary
+from `/status-epilepticus`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -1598,6 +1628,28 @@ Chaos types:
   beds. Once potassium is treated the drift recovers
   at `recovery_rate` per second, the patient
   stabilising on treatment. See Hyperkalemia below.
+
+- `status_epilepticus` — a patient's seizure will not
+  stop for `duration` seconds; needs
+  `"status_epilepticus"`, a map with `"drift"` (a map
+  of vital to drift rate per second, required — for
+  example `{"heart_rate": 0.8, "resp_rate": 0.2,
+  "systolic": 0.6, "temperature": 0.02,
+  "spo2": -0.08}`), and `"recovery_rate"` (how fast
+  each vital's drift shrinks back per second once the
+  seizure is stopped, default the largest absolute
+  drift rate). While the status epilepticus lasts the
+  patient drifts: their true vitals move by the
+  configured rates per second, the alarms, the NEWS2
+  score, trend alerts, and escalations all respond,
+  and a `status_epilepticus` alarm raises until the
+  seizure is stopped. Any patient can seize — there
+  is no device to be on, so no bed is exempt — and
+  which patient is affected is the event's target
+  beds. Once the seizure is stopped the drift
+  recovers at `recovery_rate` per second, the patient
+  stabilising on treatment. See Status epilepticus
+  below.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -4445,6 +4497,87 @@ gone at 61 s, the saturation drift at 65 s, the
 respiratory-rate drift at 70 s, the systolic at
 103 s, and the heart rate back to zero at 125 s,
 while bed 1, not targeted, never drifts.
+
+## Status epilepticus
+
+A `status_epilepticus` chaos event keeps a patient's
+seizure going for a window, so the patient
+deteriorates off a stable baseline:
+
+```json
+{"type": "status_epilepticus", "at": 5, "duration": 55,
+ "status_epilepticus": {"drift": {"heart_rate": 0.8,
+                                  "resp_rate": 0.2,
+                                  "systolic": 0.6,
+                                  "temperature": 0.02,
+                                  "spo2": -0.08},
+                        "recovery_rate": 0.5}}
+```
+
+Any patient can seize: there is no device to be on,
+so no patient flag gates the event — which patient
+is affected is the event's target beds, and a bed
+the event does not target is untouched. While the
+status epilepticus lasts, the patient's true vitals
+move by the configured `drift` rates per second —
+the heart rate, systolic pressure, breathing, and
+temperature climb with the sustained muscle activity
+and sympathetic surge, while the saturation falls as
+breathing is impaired — so the tachypnea alarm, the
+NEWS2 score, trend alerts, and escalations all
+respond exactly as they would to a patient genuinely
+seizing, and a `status_epilepticus` alarm raises the
+tick it starts and clears the tick the seizure is
+stopped. It is a real change, not a sensor error:
+the drift is added to the patient's walked vitals,
+like the hyperkalemia drift, and the reported
+reading is still clamped inside the plausible
+envelope. Once the seizure is stopped the drift
+shrinks back toward zero at `recovery_rate` per
+second, the patient stabilising on treatment. The
+drift is cleared on a new admission, like the oxygen
+deficit — and status epilepticus still running
+starts drifting the new patient again from zero.
+Every reading carries its drift
+(`"status_epilepticus_drift"`), every snapshot
+carries a `"status_epilepticus"` object with the
+per-bed state — whether the patient is seizing, when
+stopping the seizure ends the window, and how far
+each vital has drifted — and ward totals (how many
+beds have a seizing patient, how many beds are
+drifting, and the largest drift per vital), served
+on its own by `GET /status-epilepticus` and carried
+in every WebSocket frame, and the run summary
+(`--summary`) reports the same totals from the last
+tick. Two honest limitations, shared with
+hyperkalemia: the drift has no cap of its own — a
+very long status epilepticus keeps deteriorating the
+patient until it ends, and only the
+plausible-envelope clamp on the reported reading
+bounds it, so a scenario with a long window should
+use a modest rate — and there is no EEG or seizure
+vital of its own, so the seizure is visible only
+through the drift and the `status_epilepticus`
+alarm, not a seizure-activity number. See
+`scenarios/status-epilepticus.json` for a runnable
+example: over a seeded 220-tick run bed 0's patient
+is seizing from 5 s to 60 s, the
+`status_epilepticus` alarm raises at 5 s and clears
+at 60 s, the heart rate climbs 0.8 bpm a tick to
+44.0 at 59 s — reading 119.36 — the respiratory
+rate climbs 0.2 a tick to 11.0 — reading 24.34, with
+tachypnea raised at 46 s and the NEWS2
+respiratory-rate component at 3 — the systolic
+climbs 0.6 a tick to 33.0 — reading 143.3 — the
+temperature climbs 0.02 a tick to 1.1 — reading
+37.97 — and the saturation falls 0.08 a tick to
+-4.4 — reading 91.77, score 7 (high, red) — then
+all five recover 0.5 a tick once the seizure is
+stopped, the temperature drift gone at 62 s, the
+saturation drift at 68 s, the respiratory-rate
+drift at 81 s, the systolic at 125 s, and the heart
+rate back to zero at 147 s, while bed 1, not
+targeted, never drifts.
 
 ## Hyperkalemia hooks
 
@@ -7705,3 +7838,18 @@ the hook totals.
   totals in `GET /hyperkalemia`, every snapshot,
   WebSocket frame, and the run summary)
   — done in v0.119.0
+- Status epilepticus (a chaos event that keeps a
+  patient's seizure going for a window — the heart
+  rate, respiratory rate, systolic pressure, and
+  temperature climb while the saturation falls by
+  configured rates per second, so the tachypnea
+  alarm, the NEWS2 score, trend alerts, and
+  escalations all respond, and a
+  `status_epilepticus` alarm raises until the seizure
+  is stopped, with the drift recovering at a
+  configured rate once it is over; any patient can
+  seize, so the event targets beds directly with no
+  device flag to gate on; in every snapshot,
+  WebSocket frame, a `GET /status-epilepticus`
+  endpoint, and the run summary)
+  — done in v0.120.0
