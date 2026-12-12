@@ -642,6 +642,13 @@ python3 -m ward.cli scenarios/hypoglycemia-hooks.json --seed 42
 # targeted, is untouched
 python3 -m ward.cli scenarios/hyperkalemia.json --seed 42
 
+# Hyperkalemia hooks: the same ward, with the
+# potassium climb starting at 5 s and potassium
+# being treated at 60 s also POSTed to a webhook
+# (here a placeholder URL — point it at your own
+# endpoint; a dead endpoint is logged, never fatal)
+python3 -m ward.cli scenarios/hyperkalemia-hooks.json --seed 42
+
 # Stale-reading hooks: bed 0's monitor freezes on its last
 # reading from 5 s to 35 s — every tick in the window repeats
 # the t=4 s reading, flagged stale, while bed 1 keeps ticking
@@ -955,7 +962,9 @@ python3 -m ward.cli scenarios/example.json --seed 42
   has drifted from the hyperkalemia, plus ward totals
   — how many beds have a hyperkalemic patient, how
   many beds are drifting, and the largest drift per
-  vital, as JSON (503 while partitioned)
+  vital — plus the hyperkalemia event history and
+  the hyperkalemia hook totals, as JSON
+  (503 while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -4437,6 +4446,71 @@ respiratory-rate drift at 70 s, the systolic at
 103 s, and the heart rate back to zero at 125 s,
 while bed 1, not targeted, never drifts.
 
+## Hyperkalemia hooks
+
+A patient's serum potassium climbing is the moment
+a ward most needs the outside world to hear about
+it — and the moment someone needs to treat the
+potassium, because the patient's cardiac
+conduction is slowing now and will keep drifting
+until they do. A ward that wants the outside world
+to hear about that moment — a dashboard, a pager,
+the team treating the potassium — configures
+hyperkalemia hooks, the same channels as the NEWS2
+hooks (webhook and/or in-process callback), on the
+same best-effort, never-fatal terms:
+
+```json
+{"hyperkalemia_hooks": {"webhook_url": "http://127.0.0.1:18099/hooks"}}
+```
+
+Two events fire. `hyperkalemia_started` fires
+once, in the tick a patient's serum potassium
+climbs, with the hyperkalemia window (`"at"`,
+`"ends"`, `"duration"`), the beds it covers — a
+hyperkalemia window is per-bed, so only the beds
+the event targets — and the hyperkalemia config,
+its drift rates and its recovery rate, so a hook
+knows how fast the patient will drift and recover.
+`hyperkalemia_ended` fires once, in the tick
+potassium is treated, with the same window and
+config. A patient hyperkalemic for fifty-five
+ticks fires once, not fifty-five times, and a
+second hyperkalemia window fires again — the start
+and end are per event, not per run. An in-process
+callback gets the same payloads in the tick the
+event fires (Python API only — a scenario file
+cannot hold a callable), so scenario code can page
+the team directly. Each event records whether the
+hook was invoked (`"hook_invoked"`, False with no
+hooks) and any synchronous error
+(`"hook_errors"`), and the hyperkalemia summary
+carries the current state (`"beds_affected"`,
+`"beds_drifting"`, `"max_drift"`, per-bed
+`"hyperkalemia_active"`, `"hyperkalemia_until"`,
+and `"drift"`), the event totals
+(`"event_count"`, the full `"events"` history) and
+the ward hyperkalemia-hook totals
+(`"hyperkalemia_hooks"`: whether any hook is
+configured, how many deliveries were invoked, how
+many failed, how many retries were spent, and how
+many deliveries eventually landed) — in
+`GET /hyperkalemia`, every snapshot and WebSocket
+frame, and the run summary (`--summary`). The same
+retry rules as the NEWS2 hooks apply — a failed
+webhook POST is retried with backoff up to
+`"max_retries"` times, and the event records
+`"hook_retries"` and `"hook_final_status"`
+alongside `"hook_invoked"`. Hooks are off by
+default, so a ward with none configured behaves
+exactly as before. See
+`scenarios/hyperkalemia-hooks.json` for a runnable
+example: over a seeded 65-tick run bed 0's
+potassium climb starts at 5 s and potassium is
+treated at 60 s — POSTed to the configured
+webhook, with 2 hook deliveries invoked and 0
+failed against a stub server.
+
 ## Sepsis hooks
 
 A patient going septic is the moment a ward most needs the
@@ -7619,3 +7693,15 @@ the hook totals.
   snapshot, WebSocket frame, a `GET /hyperkalemia`
   endpoint, and the run summary)
   — done in v0.118.0
+- Hyperkalemia hooks (when a patient's serum
+  potassium climbs or potassium is treated, the
+  ward POSTs a `hyperkalemia_started` /
+  `hyperkalemia_ended` event to a configured
+  webhook and/or in-process callback, on the same
+  best-effort, never-fatal terms as the other chaos
+  hooks — with the hyperkalemia window, the beds
+  it covers, and the hyperkalemia drift and
+  recovery config; the event history and hook
+  totals in `GET /hyperkalemia`, every snapshot,
+  WebSocket frame, and the run summary)
+  — done in v0.119.0

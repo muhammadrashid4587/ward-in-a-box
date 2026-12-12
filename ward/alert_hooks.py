@@ -89,14 +89,17 @@ stroke or the stroke being treated — a stroke starting
 or ending — fires the ward's ``stroke_hooks``; a patient's
 blood glucose crashing or glucose being given — a
 hypoglycemia starting or ending — fires the ward's
-``hypoglycemia_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+``hypoglycemia_hooks``; a patient's
+serum potassium climbing or potassium being treated
+— a hyperkalemia starting or ending — fires the
+ward's ``hyperkalemia_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All thirty-four share
+All thirty-five share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -604,6 +607,19 @@ def validate_hypoglycemia_hooks(value):
     """
     return _validate_hooks(
         value, "hypoglycemia", "hypoglycemia_hooks"
+    )
+
+
+def validate_hyperkalemia_hooks(value):
+    """Normalize a hyperkalemia hook config (see
+    :func:`_validate_hooks`).
+
+    Fires when a hyperkalemia starts or ends — when a
+    patient's serum potassium climbs and when potassium
+    is treated — rather than when a NEWS2 event fires.
+    """
+    return _validate_hooks(
+        value, "hyperkalemia", "hyperkalemia_hooks"
     )
 
 
