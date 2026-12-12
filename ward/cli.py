@@ -40,6 +40,7 @@ from .alert_hooks import (
     validate_tension_pneumothorax_hooks,
     validate_adrenal_crisis_hooks,
     validate_cardiogenic_shock_hooks,
+    validate_pericardial_tamponade_hooks,
     validate_staff_shortage_hooks,
     validate_stale_hooks,
     validate_trend_alert_hooks,
@@ -840,6 +841,24 @@ def load_scenario(path):
             raise ValueError(
                 "cardiogenic_shock_hooks: %s" % e
             )
+    pericardial_tamponade_hooks = None
+    if "pericardial_tamponade_hooks" in data:
+        if not isinstance(
+            data["pericardial_tamponade_hooks"], dict
+        ):
+            raise ValueError(
+                "pericardial_tamponade_hooks must be an object"
+            )
+        try:
+            pericardial_tamponade_hooks = (
+                validate_pericardial_tamponade_hooks(
+                    data["pericardial_tamponade_hooks"]
+                )
+            )
+        except ValueError as e:
+            raise ValueError(
+                "pericardial_tamponade_hooks: %s" % e
+            )
     staff_shortage_hooks = None
     if "staff_shortage_hooks" in data:
         if not isinstance(data["staff_shortage_hooks"], dict):
@@ -954,6 +973,7 @@ def load_scenario(path):
         "tension_pneumothorax_hooks": tension_pneumothorax_hooks,
         "adrenal_crisis_hooks": adrenal_crisis_hooks,
         "cardiogenic_shock_hooks": cardiogenic_shock_hooks,
+        "pericardial_tamponade_hooks": pericardial_tamponade_hooks,
         "staff_shortage_hooks": staff_shortage_hooks,
         "partition_hooks": partition_hooks,
         "dropout_hooks": dropout_hooks,
@@ -1056,6 +1076,9 @@ def build_ward(cfg, seed=None, recorder=None):
         ),
         cardiogenic_shock_hooks=cfg.get(
             "cardiogenic_shock_hooks"
+        ),
+        pericardial_tamponade_hooks=cfg.get(
+            "pericardial_tamponade_hooks"
         ),
         staff_shortage_hooks=cfg.get(
             "staff_shortage_hooks"

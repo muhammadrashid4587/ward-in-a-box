@@ -117,14 +117,18 @@ crisis starting or ending — fires the ward's
 failing as a pump or inotrope support and
 reperfusion stabilising it — a cardiogenic
 shock starting or ending — fires the ward's
-``cardiogenic_shock_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+``cardiogenic_shock_hooks``; fluid in a patient's
+pericardial sac compressing the heart or
+pericardiocentesis draining the sac — a pericardial
+tamponade starting or ending — fires the ward's
+``pericardial_tamponade_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All forty-two share
+All forty-three share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -750,6 +754,22 @@ def validate_cardiogenic_shock_hooks(value):
     return _validate_hooks(
         value, "cardiogenic_shock",
         "cardiogenic_shock_hooks",
+    )
+
+
+def validate_pericardial_tamponade_hooks(value):
+    """Normalize a pericardial-tamponade hook config (see
+    :func:`_validate_hooks`).
+
+    Fires when a pericardial tamponade starts or ends —
+    when fluid in a patient's pericardial sac compresses
+    the heart and stops it filling and when
+    pericardiocentesis drains the sac — rather than when
+    a NEWS2 event fires.
+    """
+    return _validate_hooks(
+        value, "pericardial_tamponade",
+        "pericardial_tamponade_hooks",
     )
 
 

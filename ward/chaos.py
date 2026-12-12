@@ -2357,6 +2357,14 @@ class ChaosEngine:
         # event, so it fires again.
         self._cardiogenic_shock_started = set()
         self._cardiogenic_shock_ended = set()
+        # Pericardial-tamponade events fire their start
+        # hook once, on the first tick inside the
+        # window, and their end hook once, on the first
+        # tick after it — a second pericardial
+        # tamponade window on the same beds is a new
+        # event, so it fires again.
+        self._pericardial_tamponade_started = set()
+        self._pericardial_tamponade_ended = set()
 
     def stockouts(self, ward, now):
         """Active pharmacy stockouts: ``{bed_id: {med, ...}}``.
@@ -3028,6 +3036,30 @@ class ChaosEngine:
                 ):
                     self._cardiogenic_shock_ended.add(id(ev))
                     ward._cardiogenic_shock_ended(ev, now)
+            # Pericardial tamponade: the start hook fires
+            # once, on the first tick inside the window,
+            # and the end hook once, on the first tick
+            # after it — so scenario code hears the
+            # pericardial tamponade start and
+            # pericardiocentesis draining the sac
+            # exactly once per event, even across a run
+            # that ticks past the end. The check runs
+            # before the active gate below, so an end is
+            # caught on the tick the window closes. A
+            # pericardial-tamponade window is per-bed, so
+            # the payload names the beds the event
+            # covers, not the whole ward.
+            if ev.type == "pericardial_tamponade":
+                if ev.active(now):
+                    if id(ev) not in self._pericardial_tamponade_started:
+                        self._pericardial_tamponade_started.add(id(ev))
+                        ward._pericardial_tamponade_started(ev, now)
+                elif (
+                    id(ev) in self._pericardial_tamponade_started
+                    and id(ev) not in self._pericardial_tamponade_ended
+                ):
+                    self._pericardial_tamponade_ended.add(id(ev))
+                    ward._pericardial_tamponade_ended(ev, now)
             # Staff shortage: the start hook fires once, on the
             # first tick inside the window, and the end hook
             # once, on the first tick after it — so scenario
