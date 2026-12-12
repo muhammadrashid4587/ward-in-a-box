@@ -203,6 +203,9 @@ def load_scenario(path):
                     status_epilepticus=ev.get(
                         "status_epilepticus"
                     ),
+                    diabetic_ketoacidosis=ev.get(
+                        "diabetic_ketoacidosis"
+                    ),
                 )
             )
         except KeyError as e:

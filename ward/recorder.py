@@ -174,6 +174,7 @@ def summarize(path):
     last_hypoglycemia = None
     last_hyperkalemia = None
     last_status_epilepticus = None
+    last_diabetic_ketoacidosis = None
     last_partition = None
     last_dropout = None
     last_stale = None
@@ -288,6 +289,12 @@ def summarize(path):
             ):
                 last_status_epilepticus = obj[
                     "status_epilepticus"
+                ]
+            if isinstance(
+                obj.get("diabetic_ketoacidosis"), dict
+            ):
+                last_diabetic_ketoacidosis = obj[
+                    "diabetic_ketoacidosis"
                 ]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
@@ -1837,6 +1844,39 @@ def summarize(path):
                 ),
             }
             if last_status_epilepticus is not None
+            else None
+        ),
+        # Diabetic-ketoacidosis totals from the last
+        # tick: how many beds have a patient in
+        # ketoacidosis, how many are drifting, the
+        # largest drift per vital, and each drifting
+        # bed's drift — so a run's ketoacidosis and its
+        # clinical cost are visible without replaying
+        # every tick.
+        "diabetic_ketoacidosis": (
+            {
+                "beds_affected": (
+                    last_diabetic_ketoacidosis[
+                        "beds_affected"
+                    ]
+                ),
+                "beds_drifting": (
+                    last_diabetic_ketoacidosis[
+                        "beds_drifting"
+                    ]
+                ),
+                "max_drift": last_diabetic_ketoacidosis[
+                    "max_drift"
+                ],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_diabetic_ketoacidosis[
+                        "beds"
+                    ]
+                    if b["drifting"]
+                },
+            }
+            if last_diabetic_ketoacidosis is not None
             else None
         ),
     }

@@ -47,7 +47,10 @@ temperature all fall as cardiac conduction slows,
 status epilepticus that keeps a patient's seizure
 going until their heart rate, blood pressure,
 breathing, and temperature all climb while their
-saturation falls, and lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
+saturation falls, diabetic ketoacidosis that drives
+a patient's breathing fastest (Kussmaul breathing)
+while dehydration climbs their heart rate and drops
+their blood pressure, and lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
 CLI runs a scenario file.
 
@@ -663,6 +666,26 @@ python3 -m ward.cli scenarios/hyperkalemia.json --seed 42
 # while bed 1, not targeted, is untouched
 python3 -m ward.cli scenarios/status-epilepticus.json --seed 42
 
+# Diabetic ketoacidosis: bed 0's patient is in
+# ketoacidosis from 5 s to 60 s — a
+# diabetic_ketoacidosis alarm raises at 5 s and clears
+# at 60 s, the respiratory rate climbs 0.25 a tick to
+# 13.75 by 59 s — reading 27.09, tachypnea from 38 s,
+# NEWS2 component 3 — the heart rate climbs 0.7 bpm a
+# tick to 38.5 — reading 113.86 — the systolic falls
+# 0.55 a tick to -30.25 — reading 80.05, hypotension
+# from 51 s — the saturation falls 0.04 a tick to
+# -2.2 — reading 93.97 — and the temperature falls
+# 0.01 a tick to -0.55 — reading 36.32, score 9
+# (high, red) — then all five recover 0.5 a tick once
+# fluids and insulin close the anion gap, the
+# temperature drift gone at 61 s, the saturation
+# drift at 64 s, the respiratory-rate drift at 87 s,
+# the systolic at 120 s, and the heart rate back to
+# zero at 136 s, while bed 1, not targeted, is
+# untouched
+python3 -m ward.cli scenarios/diabetic-ketoacidosis.json --seed 42
+
 # Hyperkalemia hooks: the same ward, with the
 # potassium climb starting at 5 s and potassium
 # being treated at 60 s also POSTed to a webhook
@@ -1003,6 +1026,14 @@ python3 -m ward.cli scenarios/example.json --seed 42
   status-epilepticus event history and the
   status-epilepticus hook totals, as JSON
   (503 while partitioned)
+- `GET /diabetic-ketoacidosis` — per-bed
+  diabetic-ketoacidosis state: whether the patient is
+  in ketoacidosis, when closing the anion gap ends
+  the window, and how far each vital has drifted from
+  the ketoacidosis, plus ward totals — how many beds
+  have a patient in ketoacidosis, how many beds are
+  drifting, and the largest drift per vital — as JSON
+  (503 while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -1202,7 +1233,9 @@ and the pulmonary-embolism summary from
 `/stroke`, and the hypoglycemia summary from
 `/hypoglycemia`, and the hyperkalemia summary from
 `/hyperkalemia`, and the status-epilepticus summary
-from `/status-epilepticus`,
+from `/status-epilepticus`, and the
+diabetic-ketoacidosis summary from
+`/diabetic-ketoacidosis`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -1659,6 +1692,28 @@ Chaos types:
   recovers at `recovery_rate` per second, the patient
   stabilising on treatment. See Status epilepticus
   below.
+
+- `diabetic_ketoacidosis` — a patient is in diabetic
+  ketoacidosis for `duration` seconds; needs
+  `"diabetic_ketoacidosis"`, a map with `"drift"` (a
+  map of vital to drift rate per second, required —
+  for example `{"resp_rate": 0.25, "heart_rate": 0.7,
+  "systolic": -0.55, "spo2": -0.04,
+  "temperature": -0.01}`), and `"recovery_rate"` (how
+  fast each vital's drift shrinks back per second
+  once fluids and insulin close the anion gap,
+  default the largest absolute drift rate). While the
+  ketoacidosis lasts the patient drifts: their true
+  vitals move by the configured rates per second, the
+  alarms, the NEWS2 score, trend alerts, and
+  escalations all respond, and a
+  `diabetic_ketoacidosis` alarm raises until the gap
+  closes. Any patient can develop ketoacidosis —
+  there is no device to be on, so no bed is exempt —
+  and which patient is affected is the event's target
+  beds. Once the gap closes the drift recovers at
+  `recovery_rate` per second, the patient stabilising
+  on treatment. See Diabetic ketoacidosis below.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -4651,6 +4706,89 @@ bed 0's seizure that will not stop starts at 5 s and
 the seizure is stopped at 60 s — POSTed to the
 configured webhook, with 2 hook deliveries invoked
 and 0 failed against a stub server.
+
+## Diabetic ketoacidosis
+
+A `diabetic_ketoacidosis` chaos event puts a patient
+in diabetic ketoacidosis for a window, so the patient
+deteriorates off a stable baseline:
+
+```json
+{"type": "diabetic_ketoacidosis", "at": 5, "duration": 55,
+ "diabetic_ketoacidosis": {"drift": {"resp_rate": 0.25,
+                                     "heart_rate": 0.7,
+                                     "systolic": -0.55,
+                                     "spo2": -0.04,
+                                     "temperature": -0.01},
+                           "recovery_rate": 0.5}}
+```
+
+Any patient can develop ketoacidosis: there is no
+device to be on, so no patient flag gates the event —
+which patient is affected is the event's target beds,
+and a bed the event does not target is untouched.
+While the ketoacidosis lasts, the patient's true
+vitals move by the configured `drift` rates per
+second — the respiratory rate climbs fastest as deep,
+rapid Kussmaul breathing blows off carbon dioxide
+against the metabolic acidosis, the heart rate climbs
+and the systolic pressure falls with osmotic-diuresis
+dehydration, and the saturation and temperature slip
+slightly — so the tachypnea and hypotension alarms,
+the NEWS2 score, trend alerts, and escalations all
+respond exactly as they would to a patient genuinely
+in ketoacidosis, and a `diabetic_ketoacidosis` alarm
+raises the tick it starts and clears the tick the
+anion gap closes. It is a real change, not a sensor
+error: the drift is added to the patient's walked
+vitals, like the status-epilepticus drift, and the
+reported reading is still clamped inside the plausible
+envelope. Once fluids and insulin close the gap the
+drift shrinks back toward zero at `recovery_rate` per
+second, the patient stabilising on treatment. The
+drift is cleared on a new admission, like the oxygen
+deficit — and ketoacidosis still running starts
+drifting the new patient again from zero. Every
+reading carries its drift
+(`"diabetic_ketoacidosis_drift"`), every snapshot
+carries a `"diabetic_ketoacidosis"` object with the
+per-bed state — whether the patient is in
+ketoacidosis, when closing the gap ends the window,
+and how far each vital has drifted — and ward totals
+(how many beds have a patient in ketoacidosis, how
+many beds are drifting, and the largest drift per
+vital), served on its own by
+`GET /diabetic-ketoacidosis` and carried in every
+WebSocket frame, and the run summary (`--summary`)
+reports the same totals from the last tick. Two honest
+limitations, shared with status epilepticus: the drift
+has no cap of its own — a very long ketoacidosis keeps
+deteriorating the patient until it ends, and only the
+plausible-envelope clamp on the reported reading
+bounds it, so a scenario with a long window should use
+a modest rate — and there is no glucose, ketone, pH,
+or anion-gap vital of its own, so the ketoacidosis is
+visible only through the drift and the
+`diabetic_ketoacidosis` alarm, not a lab number; there
+are no webhook hooks for it yet either. See
+`scenarios/diabetic-ketoacidosis.json` for a runnable
+example: over a seeded 220-tick run bed 0's patient is
+in ketoacidosis from 5 s to 60 s, the
+`diabetic_ketoacidosis` alarm raises at 5 s and clears
+at 60 s, the respiratory rate climbs 0.25 a tick to
+13.75 at 59 s — reading 27.09, with tachypnea raised
+at 38 s and the NEWS2 respiratory-rate component at 3
+— the heart rate climbs 0.7 bpm a tick to 38.5 —
+reading 113.86 — the systolic falls 0.55 a tick to
+-30.25 — reading 80.05, with hypotension raised at
+51 s — the saturation falls 0.04 a tick to -2.2 —
+reading 93.97 — and the temperature falls 0.01 a tick
+to -0.55 — reading 36.32, score 9 (high, red) — then
+all five recover 0.5 a tick once the gap closes, the
+temperature drift gone at 61 s, the saturation drift
+at 64 s, the respiratory-rate drift at 87 s, the
+systolic at 120 s, and the heart rate back to zero at
+136 s, while bed 1, not targeted, never drifts.
 
 ## Hyperkalemia hooks
 
@@ -7938,3 +8076,20 @@ the hook totals.
   totals in `GET /status-epilepticus`, every snapshot,
   WebSocket frame, and the run summary)
   — done in v0.121.0
+- Diabetic ketoacidosis (a chaos event that puts a
+  patient in diabetic ketoacidosis for a window — the
+  respiratory rate climbs fastest with Kussmaul
+  breathing, the heart rate climbs and the systolic
+  pressure falls with dehydration, and the saturation
+  and temperature slip by configured rates per second,
+  so the tachypnea and hypotension alarms, the NEWS2
+  score, trend alerts, and escalations all respond,
+  and a `diabetic_ketoacidosis` alarm raises until
+  fluids and insulin close the anion gap, with the
+  drift recovering at a configured rate once it is
+  over; any patient can develop it, so the event
+  targets beds directly with no device flag to gate
+  on; in every snapshot, WebSocket frame, a
+  `GET /diabetic-ketoacidosis` endpoint, and the run
+  summary; webhook hooks not yet)
+  — done in v0.122.0

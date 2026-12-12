@@ -256,6 +256,14 @@ def make_handler(ward):
                 self._send_json(
                     200, ward.status_epilepticus_summary()
                 )
+            elif path == "/diabetic-ketoacidosis":
+                if ward.partitioned:
+                    self._send_json(503, {"error": "partitioned"})
+                    return
+                self._send_json(
+                    200,
+                    ward.diabetic_ketoacidosis_summary(),
+                )
             elif path == "/partition":
                 if ward.partitioned:
                     self._send_json(503, {"error": "partitioned"})
@@ -460,6 +468,9 @@ def make_handler(ward):
                         ),
                         "status_epilepticus": (
                             ward.status_epilepticus_summary()
+                        ),
+                        "diabetic_ketoacidosis": (
+                            ward.diabetic_ketoacidosis_summary()
                         ),
                         "partition": ward.partition_summary(),
                         "dropout": ward.dropout_summary(),

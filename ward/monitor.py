@@ -576,6 +576,31 @@ class Monitor:
         self.status_epilepticus_until = None
         self.status_epilepticus_cfg = None
         self.status_epilepticus_drift = {}
+        # Diabetic ketoacidosis: insulin deficiency drives
+        # ketones and metabolic acidosis until
+        # ``diabetic_ketoacidosis_until`` (elapsed
+        # seconds), with ``diabetic_ketoacidosis_cfg``
+        # carrying the drift rates and the recovery rate.
+        # While it lasts the patient's true vitals drift
+        # by the configured rates — Kussmaul breathing
+        # pushing the respiratory rate up fastest,
+        # dehydration pushing the heart rate up and the
+        # systolic pressure down — a real metabolic
+        # emergency, not a sensor error — held in
+        # ``diabetic_ketoacidosis_drift`` per vital, in
+        # that vital's own units. Once fluids and insulin
+        # close the anion gap the drift shrinks back
+        # toward zero at the recovery rate, the patient
+        # stabilising on treatment. Only vitals with a
+        # non-zero drift are listed. The drift feeds the
+        # alarms and the NEWS2 score exactly like the
+        # status-epilepticus drift does, and it is cleared
+        # on a new admission. There is no device to gate
+        # on — any patient can develop ketoacidosis — so
+        # it drifts whoever the event targets.
+        self.diabetic_ketoacidosis_until = None
+        self.diabetic_ketoacidosis_cfg = None
+        self.diabetic_ketoacidosis_drift = {}
         self.seq = 0
         # False until the ward admits this bed (scenario timeline); an
         # unadmitted bed emits no readings at all.
@@ -1418,6 +1443,36 @@ class Monitor:
             "drifting": bool(self.status_epilepticus_drift),
         }
 
+    def diabetic_ketoacidosis_detail(self, now):
+        """Per-bed diabetic-ketoacidosis state as plain JSON data.
+
+        ``diabetic_ketoacidosis_active`` is True while a
+        patient is in ketoacidosis, with when closing
+        the anion gap ends the window; ``drift`` is how
+        far each vital has moved from the patient's
+        walked vitals from the ketoacidosis, and
+        ``drifting`` is True while any vital is off —
+        including after the gap closes, while the
+        patient is still stabilising.
+        """
+        active = (
+            self.diabetic_ketoacidosis_until is not None
+            and now < self.diabetic_ketoacidosis_until
+        )
+        return {
+            "bed": self.bed_id,
+            "admitted": self.admitted,
+            "diabetic_ketoacidosis_active": active,
+            "diabetic_ketoacidosis_until": (
+                self.diabetic_ketoacidosis_until
+                if active else None
+            ),
+            "drift": dict(self.diabetic_ketoacidosis_drift),
+            "drifting": bool(
+                self.diabetic_ketoacidosis_drift
+            ),
+        }
+
     def stale_detail(self, now):
         """Per-bed stale-reading state as plain JSON data.
 
@@ -1719,6 +1774,7 @@ class Monitor:
         self.hypoglycemia_drift = {}
         self.hyperkalemia_drift = {}
         self.status_epilepticus_drift = {}
+        self.diabetic_ketoacidosis_drift = {}
         self.power_went_dark = False
         self.power_dark_ticks = 0
         # A new admission starts with an empty network backlog:
@@ -2593,6 +2649,61 @@ class Monitor:
                         round(drift + step, 3)
                     )
 
+    def _step_diabetic_ketoacidosis(self, now, dt=1.0):
+        """Grow or recover the diabetic-ketoacidosis drift.
+
+        Any patient can develop ketoacidosis, so there
+        is no device to gate on: while it lasts, each
+        configured vital drifts by its rate per second —
+        a real metabolic emergency, not a sensor error,
+        so the alarms and the NEWS2 score see it exactly
+        like a patient genuinely in ketoacidosis would.
+        Once fluids and insulin close the anion gap the
+        drift shrinks by the event's ``recovery_rate``
+        per second until the patient is back to their
+        walked vitals. The drift is pure arithmetic on
+        dt — no RNG — so a seeded run reproduces it
+        exactly.
+        """
+        if self.diabetic_ketoacidosis_cfg is None:
+            return
+        cfg = self.diabetic_ketoacidosis_cfg
+        active = (
+            self.diabetic_ketoacidosis_until is not None
+            and now < self.diabetic_ketoacidosis_until
+        )
+        if active:
+            for vital, rate in cfg["drift"].items():
+                self.diabetic_ketoacidosis_drift[vital] = (
+                    round(
+                        self.diabetic_ketoacidosis_drift.get(
+                            vital, 0.0
+                        )
+                        + rate * dt,
+                        3,
+                    )
+                )
+        elif self.diabetic_ketoacidosis_drift:
+            step = cfg["recovery_rate"] * dt
+            for vital in list(
+                self.diabetic_ketoacidosis_drift
+            ):
+                drift = self.diabetic_ketoacidosis_drift[
+                    vital
+                ]
+                if abs(drift) <= step:
+                    self.diabetic_ketoacidosis_drift.pop(
+                        vital, None
+                    )
+                elif drift > 0:
+                    self.diabetic_ketoacidosis_drift[vital] = (
+                        round(drift - step, 3)
+                    )
+                else:
+                    self.diabetic_ketoacidosis_drift[vital] = (
+                        round(drift + step, 3)
+                    )
+
     def reported_signs(self):
         """The vitals as the sensor reports them: true vitals
         plus the accumulated drift bias, clamped inside the
@@ -2639,7 +2750,9 @@ class Monitor:
         vitals plus the hyperkalemia drift the same
         way. A seizing patient reports the walked vitals
         plus the status-epilepticus drift the same
-        way."""
+        way. A patient in ketoacidosis reports the
+        walked vitals plus the diabetic-ketoacidosis
+        drift the same way."""
         out = {}
         for key, value in self.signs.items():
             lo, hi = PLAUSIBLE[key]
@@ -2661,6 +2774,9 @@ class Monitor:
             v += self.hypoglycemia_drift.get(key, 0.0)
             v += self.hyperkalemia_drift.get(key, 0.0)
             v += self.status_epilepticus_drift.get(key, 0.0)
+            v += self.diabetic_ketoacidosis_drift.get(
+                key, 0.0
+            )
             if key == "spo2" and self.oxygen_deficit > 0:
                 floor = (
                     self.oxygen_outage_cfg["floor"]
@@ -2933,6 +3049,14 @@ class Monitor:
         # seize.
         self._step_status_epilepticus(now, dt)
 
+        # Diabetic ketoacidosis takes hold before the
+        # reading is built, so this tick's reading,
+        # alarms, and NEWS2 score already carry the
+        # drift — and a patient whose anion gap closes
+        # climbs back just as fast. Any patient can
+        # develop it.
+        self._step_diabetic_ketoacidosis(now, dt)
+
         # Consciousness moves before the reading is built, so this
         # tick's reading, score, and snapshot already carry the new
         # level — a change is visible in the same tick it happens.
@@ -3003,6 +3127,9 @@ class Monitor:
             ),
             "status_epilepticus_drift": dict(
                 self.status_epilepticus_drift
+            ),
+            "diabetic_ketoacidosis_drift": dict(
+                self.diabetic_ketoacidosis_drift
             ),
             "labs_pending": self.labs.pending,
             **reported,
@@ -3194,6 +3321,20 @@ class Monitor:
             # alarms on their own).
             reading["alarms"] = reading["alarms"] + [
                 "status_epilepticus"
+            ]
+        if (
+            self.diabetic_ketoacidosis_until is not None
+            and now < self.diabetic_ketoacidosis_until
+        ):
+            # Diabetic ketoacidosis raises an alarm until
+            # the anion gap closes — the ketoacidosis
+            # itself, not the drift it causes (the
+            # climbing respiratory rate and falling
+            # systolic pressure trip the separate
+            # tachypnea and hypotension alarms on their
+            # own).
+            reading["alarms"] = reading["alarms"] + [
+                "diabetic_ketoacidosis"
             ]
         # NEWS2 early-warning score for this tick's vitals. The
         # score is a parallel track to the alarm list: it never

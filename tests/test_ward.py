@@ -66,6 +66,7 @@ from ward.chaos import (
     validate_hypoglycemia,
     validate_hyperkalemia,
     validate_status_epilepticus,
+    validate_diabetic_ketoacidosis,
 )
 from ward.cli import build_ward, load_scenario, main
 from ward.discharge import DischargePlanner
@@ -33007,6 +33008,473 @@ class TestStatusEpilepticusHooks(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+class TestDiabeticKetoacidosis(unittest.TestCase):
+    # Diabetic ketoacidosis: bed 0's patient is in
+    # ketoacidosis from t=5 for 55 s — their respiratory
+    # rate climbs 0.25 a tick (Kussmaul breathing), their
+    # heart rate climbs 0.7 bpm a tick and their systolic
+    # falls 0.55 mmHg a tick with dehydration, their
+    # saturation falls 0.04 a tick and their temperature
+    # falls 0.01 a tick while it lasts, then all five
+    # recover 0.5 a tick once fluids and insulin close
+    # the anion gap — and a diabetic_ketoacidosis alarm
+    # raises until it does. Bed 1, not targeted, is
+    # untouched.
+    DIABETIC_KETOACIDOSIS = {
+        "drift": {"heart_rate": 0.7, "resp_rate": 0.25,
+                  "spo2": -0.04, "systolic": -0.55,
+                  "temperature": -0.01},
+        "recovery_rate": 0.5,
+    }
+
+    def _diabetic_ketoacidosis_ward(self):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "diabetic_ketoacidosis",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    diabetic_ketoacidosis=(
+                        self.DIABETIC_KETOACIDOSIS
+                    ),
+                )
+            ],
+            seed=42,
+        )
+
+    def test_diabetic_ketoacidosis_config_validation(self):
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "diabetic_ketoacidosis", at=0, duration=10,
+                bed=0,
+            )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "diabetic_ketoacidosis", at=0, duration=10,
+                bed=0, diabetic_ketoacidosis="ketotic",
+            )
+        with self.assertRaises(ValueError):
+            validate_diabetic_ketoacidosis(None)
+        for bad_drift in (None, {}, {"spo2": 0},
+                          {"ketones": 1.0}):
+            with self.assertRaises(ValueError):
+                ChaosEvent(
+                    "diabetic_ketoacidosis", at=0,
+                    duration=10, bed=0,
+                    diabetic_ketoacidosis={
+                        "drift": bad_drift
+                    },
+                )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "diabetic_ketoacidosis", at=0, duration=10,
+                bed=0,
+                diabetic_ketoacidosis={
+                    "drift": {"resp_rate": 0.25},
+                    "recovery_rate": 0,
+                },
+            )
+        ev = ChaosEvent(
+            "diabetic_ketoacidosis", at=0, duration=10,
+            bed=0,
+            diabetic_ketoacidosis={
+                "drift": {"resp_rate": 0.25, "spo2": -0.04}
+            },
+        )
+        self.assertEqual(
+            ev.diabetic_ketoacidosis,
+            {
+                "drift": {"resp_rate": 0.25, "spo2": -0.04},
+                "recovery_rate": 0.25,
+            },
+        )
+        ev = ChaosEvent(
+            "diabetic_ketoacidosis", at=0, duration=10,
+            bed=0,
+            diabetic_ketoacidosis=(
+                self.DIABETIC_KETOACIDOSIS
+            ),
+        )
+        self.assertEqual(
+            ev.diabetic_ketoacidosis,
+            self.DIABETIC_KETOACIDOSIS,
+        )
+
+    def test_vitals_drift_while_in_ketoacidosis(self):
+        ward = self._diabetic_ketoacidosis_ward()
+        snaps = [ward.tick() for _ in range(60)]
+        self.assertEqual(
+            snaps[3]["beds"][0][
+                "diabetic_ketoacidosis_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            snaps[4]["beds"][0][
+                "diabetic_ketoacidosis_drift"
+            ],
+            {"heart_rate": 0.7, "resp_rate": 0.25,
+             "spo2": -0.04, "systolic": -0.55,
+             "temperature": -0.01},
+        )
+        # 55 ticks of drift by t=59.
+        self.assertEqual(
+            snaps[58]["beds"][0][
+                "diabetic_ketoacidosis_drift"
+            ],
+            {"heart_rate": 38.5, "resp_rate": 13.75,
+             "spo2": -2.2, "systolic": -30.25,
+             "temperature": -0.55},
+        )
+        self.assertEqual(snaps[58]["beds"][0]["heart_rate"],
+                         113.86)
+        self.assertEqual(snaps[58]["beds"][0]["resp_rate"],
+                         27.09)
+        self.assertEqual(snaps[58]["beds"][0]["spo2"], 93.97)
+        self.assertEqual(snaps[58]["beds"][0]["systolic"],
+                         80.05)
+        self.assertEqual(
+            snaps[58]["beds"][0]["temperature"], 36.32
+        )
+        self.assertTrue(
+            all(
+                s["beds"][1][
+                    "diabetic_ketoacidosis_drift"
+                ] == {}
+                for s in snaps
+            )
+        )
+        # NEWS2 at t=59: resp 3, systolic 3, heart rate 2,
+        # spo2 1 — score 9, high, red.
+        news2 = snaps[58]["beds"][0]["news2"]
+        self.assertEqual(news2["components"]["resp_rate"], 3)
+        self.assertEqual(news2["components"]["spo2"], 1)
+        self.assertEqual(news2["components"]["systolic"], 3)
+        self.assertEqual(news2["components"]["heart_rate"], 2)
+        self.assertEqual(
+            news2["components"]["temperature"], 0
+        )
+        self.assertEqual(news2["score"], 9)
+        self.assertEqual(news2["risk"], "high")
+        self.assertTrue(news2["red_score"])
+        detail = snaps[29]["diabetic_ketoacidosis"]["beds"][0]
+        self.assertTrue(
+            detail["diabetic_ketoacidosis_active"]
+        )
+        self.assertEqual(
+            detail["diabetic_ketoacidosis_until"], 60.0
+        )
+        self.assertEqual(
+            detail["drift"],
+            {"heart_rate": 18.2, "resp_rate": 6.5,
+             "spo2": -1.04, "systolic": -14.3,
+             "temperature": -0.26},
+        )
+        self.assertTrue(detail["drifting"])
+        summary = snaps[29]["diabetic_ketoacidosis"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(summary["max_drift"], detail["drift"])
+
+    def test_diabetic_ketoacidosis_alarm(self):
+        ward = self._diabetic_ketoacidosis_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertNotIn(
+            "diabetic_ketoacidosis",
+            snaps[3]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "diabetic_ketoacidosis",
+            snaps[4]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "diabetic_ketoacidosis",
+            snaps[58]["beds"][0]["alarms"],
+        )
+        self.assertNotIn(
+            "diabetic_ketoacidosis",
+            snaps[59]["beds"][0]["alarms"],
+        )
+        self.assertTrue(
+            all(
+                "diabetic_ketoacidosis" not in s["beds"][1][
+                    "alarms"
+                ]
+                for s in snaps
+            )
+        )
+        history = list(ward.monitors[0].alarm_history)
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "diabetic_ketoacidosis"],
+            [{"alarm": "diabetic_ketoacidosis",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
+        # The Kussmaul breathing trips tachypnea and the
+        # dehydration trips hypotension.
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "tachypnea"],
+            [{"alarm": "tachypnea", "raised_t": 38.0,
+              "cleared_t": 40.0},
+             {"alarm": "tachypnea", "raised_t": 42.0,
+              "cleared_t": 68.0}],
+        )
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "hypotension"],
+            [{"alarm": "hypotension", "raised_t": 51.0,
+              "cleared_t": 71.0}],
+        )
+
+    def test_drift_recovers_after_gap_closes(self):
+        ward = self._diabetic_ketoacidosis_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        # Gap closed at t=60: all five shrink 0.5 a tick;
+        # temperature gone at t=61, spo2 at t=64,
+        # resp_rate at t=87, systolic at t=120, and
+        # heart_rate — the largest — at t=136.
+        self.assertEqual(
+            snaps[59]["beds"][0][
+                "diabetic_ketoacidosis_drift"
+            ],
+            {"heart_rate": 38.0, "resp_rate": 13.25,
+             "spo2": -1.7, "systolic": -29.75,
+             "temperature": -0.05},
+        )
+        self.assertEqual(
+            snaps[64]["beds"][0][
+                "diabetic_ketoacidosis_drift"
+            ],
+            {"heart_rate": 35.5, "resp_rate": 10.75,
+             "systolic": -27.25},
+        )
+        self.assertEqual(
+            snaps[86]["beds"][0][
+                "diabetic_ketoacidosis_drift"
+            ],
+            {"heart_rate": 24.5, "systolic": -16.25},
+        )
+        self.assertEqual(
+            snaps[119]["beds"][0][
+                "diabetic_ketoacidosis_drift"
+            ],
+            {"heart_rate": 8.0},
+        )
+        self.assertEqual(
+            snaps[135]["beds"][0][
+                "diabetic_ketoacidosis_drift"
+            ],
+            {},
+        )
+        self.assertFalse(
+            snaps[135]["diabetic_ketoacidosis"]["beds"][0][
+                "drifting"
+            ]
+        )
+        self.assertEqual(
+            snaps[135]["diabetic_ketoacidosis"][
+                "beds_drifting"
+            ],
+            0,
+        )
+        self.assertEqual(
+            snaps[135]["diabetic_ketoacidosis"]["max_drift"],
+            {},
+        )
+
+    def test_drift_clears_on_new_admission(self):
+        ward = Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "diabetic_ketoacidosis", at=5,
+                    duration=55, bed=0,
+                    diabetic_ketoacidosis=(
+                        self.DIABETIC_KETOACIDOSIS
+                    ),
+                )
+            ],
+            seed=42,
+            cleaning_s=1.0,
+        )
+        for _ in range(30):
+            ward.tick()
+        m = ward.monitors[0]
+        self.assertEqual(
+            m.diabetic_ketoacidosis_drift,
+            {"heart_rate": 18.2, "resp_rate": 6.5,
+             "spo2": -1.04, "systolic": -14.3,
+             "temperature": -0.26},
+        )
+        ward.discharge(0)
+        ward.tick()
+        ward.admit(0, profile="stable")
+        self.assertEqual(m.diabetic_ketoacidosis_drift, {})
+
+    def test_diabetic_ketoacidosis_summary_and_endpoint(self):
+        ward = self._diabetic_ketoacidosis_ward()
+        snaps = [ward.tick() for _ in range(40)]
+        summary = snaps[39]["diabetic_ketoacidosis"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"heart_rate": 25.2, "resp_rate": 9.0,
+             "spo2": -1.44, "systolic": -19.8,
+             "temperature": -0.36},
+        )
+        server, port = serve_in_thread(ward)
+        try:
+            status, body = get(
+                port, "/diabetic-ketoacidosis"
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                json.loads(body)["beds"][0]["drift"],
+                summary["max_drift"],
+            )
+            self.assertEqual(
+                json.loads(body)["beds_affected"], 1
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        partitioned = Ward(
+            beds=2,
+            chaos=[ChaosEvent("partition", at=1, duration=5)],
+            seed=4,
+        )
+        partitioned.tick()
+        server, port = serve_in_thread(partitioned)
+        try:
+            status, body = get(
+                port, "/diabetic-ketoacidosis"
+            )
+            self.assertEqual(status, 503)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_websocket_carries_diabetic_ketoacidosis(self):
+        ward = self._diabetic_ketoacidosis_ward()
+        for _ in range(10):
+            ward.tick()  # t=10
+        server, port = serve_in_thread(ward)
+        try:
+            ws = WsClient(port)
+            try:
+                msg = json.loads(ws.read_until_opcode(1))
+                # Next tick t=11: one more drift step.
+                self.assertEqual(
+                    msg["diabetic_ketoacidosis"][
+                        "beds_affected"
+                    ],
+                    1,
+                )
+                expected = {"heart_rate": 4.9,
+                            "resp_rate": 1.75,
+                            "spo2": -0.28,
+                            "systolic": -3.85,
+                            "temperature": -0.07}
+                self.assertEqual(
+                    msg["diabetic_ketoacidosis"]["beds"][0][
+                        "drift"
+                    ],
+                    expected,
+                )
+                self.assertEqual(
+                    msg["beds"][0][
+                        "diabetic_ketoacidosis_drift"
+                    ],
+                    expected,
+                )
+            finally:
+                ws.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_summary_reports_diabetic_ketoacidosis(self):
+        ward = self._diabetic_ketoacidosis_ward()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        with Recorder(path, ward.beds, ward.rate_hz,
+                      seed=42) as rec:
+            ward.recorder = rec
+            for _ in range(40):
+                ward.tick()
+        summary = summarize(path)
+        drift = {"heart_rate": 25.2, "resp_rate": 9.0,
+                 "spo2": -1.44, "systolic": -19.8,
+                 "temperature": -0.36}
+        self.assertEqual(
+            summary["diabetic_ketoacidosis"],
+            {
+                "beds_affected": 1,
+                "beds_drifting": 1,
+                "max_drift": drift,
+                "beds": {"0": drift},
+            },
+        )
+
+    def test_scenario_file_loads_and_runs(self):
+        cfg = load_scenario(
+            "scenarios/diabetic-ketoacidosis.json"
+        )
+        self.assertEqual(len(cfg["chaos"]), 1)
+        self.assertEqual(cfg["chaos"][0].type,
+                         "diabetic_ketoacidosis")
+        self.assertEqual(
+            cfg["chaos"][0].diabetic_ketoacidosis,
+            self.DIABETIC_KETOACIDOSIS,
+        )
+        ward = build_ward(cfg, seed=42)
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertEqual(
+            snaps[58]["diabetic_ketoacidosis"][
+                "beds_affected"
+            ],
+            1,
+        )
+        self.assertEqual(
+            snaps[58]["diabetic_ketoacidosis"][
+                "beds_drifting"
+            ],
+            1,
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0][
+                "diabetic_ketoacidosis_drift"
+            ],
+            {"heart_rate": 38.5, "resp_rate": 13.75,
+             "spo2": -2.2, "systolic": -30.25,
+             "temperature": -0.55},
+        )
+        self.assertEqual(
+            snaps[58]["beds"][1][
+                "diabetic_ketoacidosis_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            snaps[135]["beds"][0][
+                "diabetic_ketoacidosis_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            [a for a in ward.monitors[0].alarm_history
+             if a["alarm"] == "diabetic_ketoacidosis"],
+            [{"alarm": "diabetic_ketoacidosis",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
