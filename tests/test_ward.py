@@ -72,6 +72,7 @@ from ward.chaos import (
     validate_diabetic_ketoacidosis,
     validate_thyroid_storm,
     validate_malignant_hyperthermia,
+    validate_tension_pneumothorax,
 )
 from ward.cli import build_ward, load_scenario, main
 from ward.discharge import DischargePlanner
@@ -35471,6 +35472,410 @@ class TestMalignantHyperthermiaHooks(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+class TestTensionPneumothorax(unittest.TestCase):
+    # Tension pneumothorax: bed 0's patient has a
+    # tension pneumothorax from t=5 for 55 s — their respiratory
+    # rate climbs 0.32 a tick, the fastest respiratory
+    # climb of any kind, their heart rate climbs 0.75
+    # bpm a tick, their saturation falls 0.22 a tick,
+    # their systolic falls 0.45 mmHg a tick and their
+    # temperature falls 0.01 a tick while it lasts,
+    # then all five recover 0.5 a tick once needle
+    # decompression and chest drainage relieve the
+    # tension — and a
+    # tension_pneumothorax alarm raises until they do. Bed 1, not targeted, is
+    # untouched.
+    TENSION_PNEUMOTHORAX = {
+        "drift": {"heart_rate": 0.75, "resp_rate": 0.32,
+                  "spo2": -0.22, "systolic": -0.45,
+                  "temperature": -0.01},
+        "recovery_rate": 0.5,
+    }
+
+    def _tension_pneumothorax_ward(self):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "tension_pneumothorax",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    tension_pneumothorax=self.TENSION_PNEUMOTHORAX,
+                )
+            ],
+            seed=42,
+        )
+
+    def test_tension_pneumothorax_config_validation(self):
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "tension_pneumothorax", at=0, duration=10, bed=0,
+            )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "tension_pneumothorax", at=0, duration=10,
+                bed=0, tension_pneumothorax="collapsed",
+            )
+        with self.assertRaises(ValueError):
+            validate_tension_pneumothorax(None)
+        for bad_drift in (None, {}, {"spo2": 0},
+                          {"chest_drain": 1.0}):
+            with self.assertRaises(ValueError):
+                ChaosEvent(
+                    "tension_pneumothorax", at=0, duration=10,
+                    bed=0,
+                    tension_pneumothorax={"drift": bad_drift},
+                )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "tension_pneumothorax", at=0, duration=10, bed=0,
+                tension_pneumothorax={
+                    "drift": {"heart_rate": 0.75},
+                    "recovery_rate": 0,
+                },
+            )
+        ev = ChaosEvent(
+            "tension_pneumothorax", at=0, duration=10, bed=0,
+            tension_pneumothorax={
+                "drift": {"heart_rate": 0.75, "spo2": -0.22}
+            },
+        )
+        self.assertEqual(
+            ev.tension_pneumothorax,
+            {
+                "drift": {"heart_rate": 0.75, "spo2": -0.22},
+                "recovery_rate": 0.75,
+            },
+        )
+        ev = ChaosEvent(
+            "tension_pneumothorax", at=0, duration=10, bed=0,
+            tension_pneumothorax=self.TENSION_PNEUMOTHORAX,
+        )
+        self.assertEqual(
+            ev.tension_pneumothorax, self.TENSION_PNEUMOTHORAX
+        )
+
+    def test_vitals_drift_while_with_tension_pneumothorax(self):
+        ward = self._tension_pneumothorax_ward()
+        snaps = [ward.tick() for _ in range(60)]
+        self.assertEqual(
+            snaps[3]["beds"][0]["tension_pneumothorax_drift"], {}
+        )
+        self.assertEqual(
+            snaps[4]["beds"][0]["tension_pneumothorax_drift"],
+            {"heart_rate": 0.75, "resp_rate": 0.32,
+             "spo2": -0.22, "systolic": -0.45,
+             "temperature": -0.01},
+        )
+        # 55 ticks of drift by t=59.
+        self.assertEqual(
+            snaps[58]["beds"][0]["tension_pneumothorax_drift"],
+            {"heart_rate": 41.25, "resp_rate": 17.6,
+             "spo2": -12.1, "systolic": -24.75,
+             "temperature": -0.55},
+        )
+        self.assertEqual(snaps[58]["beds"][0]["heart_rate"],
+                         116.61)
+        self.assertEqual(snaps[58]["beds"][0]["resp_rate"],
+                         30.94)
+        self.assertEqual(snaps[58]["beds"][0]["spo2"], 84.07)
+        self.assertEqual(snaps[58]["beds"][0]["systolic"],
+                         85.55)
+        self.assertEqual(
+            snaps[58]["beds"][0]["temperature"], 36.32
+        )
+        self.assertTrue(
+            all(
+                s["beds"][1]["tension_pneumothorax_drift"] == {}
+                for s in snaps
+            )
+        )
+        # NEWS2 at t=59: resp 3, spo2 3, systolic 3,
+        # heart rate 2 — score 11, high, red.
+        news2 = snaps[58]["beds"][0]["news2"]
+        self.assertEqual(news2["components"]["resp_rate"], 3)
+        self.assertEqual(news2["components"]["spo2"], 3)
+        self.assertEqual(news2["components"]["systolic"], 3)
+        self.assertEqual(news2["components"]["heart_rate"], 2)
+        self.assertEqual(
+            news2["components"]["temperature"], 0
+        )
+        self.assertEqual(news2["score"], 11)
+        self.assertEqual(news2["risk"], "high")
+        self.assertTrue(news2["red_score"])
+        detail = snaps[29]["tension_pneumothorax"]["beds"][0]
+        self.assertTrue(detail["tension_pneumothorax_active"])
+        self.assertEqual(detail["tension_pneumothorax_until"], 60.0)
+        self.assertEqual(
+            detail["drift"],
+            {"heart_rate": 19.5, "resp_rate": 8.32,
+             "spo2": -5.72, "systolic": -11.7,
+             "temperature": -0.26},
+        )
+        self.assertTrue(detail["drifting"])
+        summary = snaps[29]["tension_pneumothorax"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(summary["max_drift"], detail["drift"])
+
+    def test_tension_pneumothorax_alarm(self):
+        ward = self._tension_pneumothorax_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertNotIn(
+            "tension_pneumothorax", snaps[3]["beds"][0]["alarms"]
+        )
+        self.assertIn(
+            "tension_pneumothorax", snaps[4]["beds"][0]["alarms"]
+        )
+        self.assertIn(
+            "tension_pneumothorax", snaps[58]["beds"][0]["alarms"]
+        )
+        self.assertNotIn(
+            "tension_pneumothorax", snaps[59]["beds"][0]["alarms"]
+        )
+        self.assertTrue(
+            all(
+                "tension_pneumothorax" not in s["beds"][1]["alarms"]
+                for s in snaps
+            )
+        )
+        history = list(ward.monitors[0].alarm_history)
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "tension_pneumothorax"],
+            [{"alarm": "tension_pneumothorax",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
+        # The obstructive tension trips tachypnea
+        # (in bursts as the walked rate crosses the
+        # band), low_spo2, and hypotension.
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "tachypnea"],
+            [{"alarm": "tachypnea", "raised_t": 26.0,
+              "cleared_t": 27.0},
+             {"alarm": "tachypnea", "raised_t": 30.0,
+              "cleared_t": 32.0},
+             {"alarm": "tachypnea", "raised_t": 33.0,
+              "cleared_t": 77.0}],
+        )
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "low_spo2"],
+            [{"alarm": "low_spo2", "raised_t": 38.0,
+              "cleared_t": 70.0}],
+        )
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "hypotension"],
+            [{"alarm": "hypotension", "raised_t": 57.0,
+              "cleared_t": 69.0}],
+        )
+
+    def test_drift_recovers_after_tension_relieved(self):
+        ward = self._tension_pneumothorax_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        # Tension relieved at t=60: all five shrink 0.5
+        # a tick; temperature gone at t=61, spo2 at
+        # t=84, resp_rate at t=95, systolic at t=109,
+        # and heart_rate — the largest — at t=142.
+        self.assertEqual(
+            snaps[59]["beds"][0]["tension_pneumothorax_drift"],
+            {"heart_rate": 40.75, "resp_rate": 17.1,
+             "spo2": -11.6, "systolic": -24.25,
+             "temperature": -0.05},
+        )
+        self.assertEqual(
+            snaps[60]["beds"][0]["tension_pneumothorax_drift"],
+            {"heart_rate": 40.25, "resp_rate": 16.6,
+             "spo2": -11.1, "systolic": -23.75},
+        )
+        self.assertEqual(
+            snaps[83]["beds"][0]["tension_pneumothorax_drift"],
+            {"heart_rate": 28.75, "resp_rate": 5.1,
+             "systolic": -12.25},
+        )
+        self.assertEqual(
+            snaps[94]["beds"][0]["tension_pneumothorax_drift"],
+            {"heart_rate": 23.25, "systolic": -6.75},
+        )
+        self.assertEqual(
+            snaps[108]["beds"][0]["tension_pneumothorax_drift"],
+            {"heart_rate": 16.25},
+        )
+        self.assertEqual(
+            snaps[141]["beds"][0]["tension_pneumothorax_drift"], {}
+        )
+        self.assertFalse(
+            snaps[141]["tension_pneumothorax"]["beds"][0]["drifting"]
+        )
+        self.assertEqual(
+            snaps[141]["tension_pneumothorax"]["beds_drifting"], 0
+        )
+        self.assertEqual(
+            snaps[141]["tension_pneumothorax"]["max_drift"], {}
+        )
+
+    def test_drift_clears_on_new_admission(self):
+        ward = Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "tension_pneumothorax", at=5, duration=55,
+                    bed=0,
+                    tension_pneumothorax=self.TENSION_PNEUMOTHORAX,
+                )
+            ],
+            seed=42,
+            cleaning_s=1.0,
+        )
+        for _ in range(30):
+            ward.tick()
+        m = ward.monitors[0]
+        self.assertEqual(
+            m.tension_pneumothorax_drift,
+            {"heart_rate": 19.5, "resp_rate": 8.32,
+             "spo2": -5.72, "systolic": -11.7,
+             "temperature": -0.26},
+        )
+        ward.discharge(0)
+        ward.tick()
+        ward.admit(0, profile="stable")
+        self.assertEqual(m.tension_pneumothorax_drift, {})
+
+    def test_tension_pneumothorax_summary_and_endpoint(self):
+        ward = self._tension_pneumothorax_ward()
+        snaps = [ward.tick() for _ in range(40)]
+        summary = snaps[39]["tension_pneumothorax"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"heart_rate": 27.0, "resp_rate": 11.52,
+             "spo2": -7.92, "systolic": -16.2,
+             "temperature": -0.36},
+        )
+        server, port = serve_in_thread(ward)
+        try:
+            status, body = get(port, "/tension-pneumothorax")
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                json.loads(body)["beds"][0]["drift"],
+                summary["max_drift"],
+            )
+            self.assertEqual(
+                json.loads(body)["beds_affected"], 1
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        partitioned = Ward(
+            beds=2,
+            chaos=[ChaosEvent("partition", at=1, duration=5)],
+            seed=4,
+        )
+        partitioned.tick()
+        server, port = serve_in_thread(partitioned)
+        try:
+            status, body = get(port, "/tension-pneumothorax")
+            self.assertEqual(status, 503)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_websocket_carries_tension_pneumothorax(self):
+        ward = self._tension_pneumothorax_ward()
+        for _ in range(10):
+            ward.tick()  # t=10
+        server, port = serve_in_thread(ward)
+        try:
+            ws = WsClient(port)
+            try:
+                msg = json.loads(ws.read_until_opcode(1))
+                # Next tick t=11: one more drift step.
+                self.assertEqual(
+                    msg["tension_pneumothorax"]["beds_affected"], 1
+                )
+                expected = {"heart_rate": 5.25,
+                            "resp_rate": 2.24,
+                            "spo2": -1.54,
+                            "systolic": -3.15,
+                            "temperature": -0.07}
+                self.assertEqual(
+                    msg["tension_pneumothorax"]["beds"][0]["drift"],
+                    expected,
+                )
+                self.assertEqual(
+                    msg["beds"][0]["tension_pneumothorax_drift"],
+                    expected,
+                )
+            finally:
+                ws.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_summary_reports_tension_pneumothorax(self):
+        ward = self._tension_pneumothorax_ward()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        with Recorder(path, ward.beds, ward.rate_hz,
+                      seed=42) as rec:
+            ward.recorder = rec
+            for _ in range(40):
+                ward.tick()
+        summary = summarize(path)
+        drift = {"heart_rate": 27.0, "resp_rate": 11.52,
+                 "spo2": -7.92, "systolic": -16.2,
+                 "temperature": -0.36}
+        self.assertEqual(
+            summary["tension_pneumothorax"],
+            {
+                "beds_affected": 1,
+                "beds_drifting": 1,
+                "max_drift": drift,
+                "beds": {"0": drift},
+            },
+        )
+
+    def test_scenario_file_loads_and_runs(self):
+        cfg = load_scenario("scenarios/tension-pneumothorax.json")
+        self.assertEqual(len(cfg["chaos"]), 1)
+        self.assertEqual(cfg["chaos"][0].type,
+                         "tension_pneumothorax")
+        self.assertEqual(
+            cfg["chaos"][0].tension_pneumothorax,
+            self.TENSION_PNEUMOTHORAX,
+        )
+        ward = build_ward(cfg, seed=42)
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertEqual(
+            snaps[58]["tension_pneumothorax"]["beds_affected"], 1
+        )
+        self.assertEqual(
+            snaps[58]["tension_pneumothorax"]["beds_drifting"], 1
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0]["tension_pneumothorax_drift"],
+            {"heart_rate": 41.25, "resp_rate": 17.6,
+             "spo2": -12.1, "systolic": -24.75,
+             "temperature": -0.55},
+        )
+        self.assertEqual(
+            snaps[58]["beds"][1]["tension_pneumothorax_drift"], {}
+        )
+        self.assertEqual(
+            snaps[141]["beds"][0]["tension_pneumothorax_drift"], {}
+        )
+        self.assertEqual(
+            [a for a in ward.monitors[0].alarm_history
+             if a["alarm"] == "tension_pneumothorax"],
+            [{"alarm": "tension_pneumothorax",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

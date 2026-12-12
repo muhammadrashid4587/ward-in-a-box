@@ -56,7 +56,11 @@ and breathing climbing while their saturation
 slips, malignant hyperthermia that drives a
 patient's temperature climbing fastest of any kind
 while their heart rate, blood pressure, and
-breathing climb and their saturation slips, and lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
+breathing climb and their saturation slips, tension
+pneumothorax that collapses a patient's lung until
+their breathing climbs fastest of any kind while
+their saturation and blood pressure fall and their
+heart rate climbs, and lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
 CLI runs a scenario file.
 
@@ -731,6 +735,27 @@ python3 -m ward.cli scenarios/thyroid-storm.json --seed 42
 # is untouched
 python3 -m ward.cli scenarios/malignant-hyperthermia.json --seed 42
 
+# Tension pneumothorax: bed 0's patient has a
+# tension pneumothorax from 5 s to 60 s — a
+# tension_pneumothorax alarm raises at 5 s and
+# clears at 60 s, the respiratory rate climbs 0.32
+# a tick to 17.6 by 59 s — reading 30.94, tachypnea
+# from 26 s — the saturation falls 0.22 a tick to
+# -12.1 — reading 84.07, low_spo2 from 38 s — the
+# systolic falls 0.45 a tick to -24.75 — reading
+# 85.55, hypotension from 57 s — the heart rate
+# climbs 0.75 bpm a tick to 41.25 — reading 116.61
+# — and the temperature falls 0.01 a tick to -0.55
+# — reading 36.32, score 11 (high) — then all five
+# recover 0.5 a tick once needle decompression and
+# chest drainage relieve the tension, the
+# temperature drift gone at 61 s, the saturation
+# drift at 84 s, the respiratory-rate drift at
+# 95 s, the systolic at 109 s, and the heart rate
+# back to zero at 142 s, while bed 1, not targeted,
+# is untouched
+python3 -m ward.cli scenarios/tension-pneumothorax.json --seed 42
+
 # Hyperkalemia hooks: the same ward, with the
 # potassium climb starting at 5 s and potassium
 # being treated at 60 s also POSTed to a webhook
@@ -1124,6 +1149,16 @@ python3 -m ward.cli scenarios/example.json --seed 42
   malignant-hyperthermia event history and the
   malignant-hyperthermia hook totals, as JSON
   (503 while partitioned)
+- `GET /tension-pneumothorax` — per-bed
+  tension-pneumothorax state: whether the patient
+  has a tension pneumothorax, when needle
+  decompression and chest drainage end the window,
+  and how far each vital has drifted from the
+  tension, plus ward totals — how many beds have a
+  patient with a tension pneumothorax, how many
+  beds are drifting, and the
+  largest drift per vital — as JSON
+  (503 while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -1328,7 +1363,8 @@ diabetic-ketoacidosis summary from
 `/diabetic-ketoacidosis`, the thyroid-storm
 summary from `/thyroid-storm`, and the
 malignant-hyperthermia summary from
-`/malignant-hyperthermia`,
+`/malignant-hyperthermia`, the tension-pneumothorax
+summary from `/tension-pneumothorax`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -1854,6 +1890,31 @@ Chaos types:
   treated the drift recovers at `recovery_rate` per
   second, the patient stabilising on treatment. See
   Malignant hyperthermia below.
+
+- `tension_pneumothorax` — a patient has a
+  tension pneumothorax for `duration` seconds;
+  needs `"tension_pneumothorax"`, a map with
+  `"drift"` (a map of vital to drift rate per
+  second, required — for example
+  `{"heart_rate": 0.75, "resp_rate": 0.32,
+  "systolic": -0.45, "spo2": -0.22,
+  "temperature": -0.01}`), and `"recovery_rate"` (how
+  fast each vital's drift shrinks back per second
+  once needle decompression and chest drainage
+  relieve the tension, default the largest
+  absolute drift rate). While
+  the tension lasts the patient drifts: their true
+  vitals move by the configured rates per second,
+  the alarms, the NEWS2 score, trend alerts, and
+  escalations all respond, and a
+  `tension_pneumothorax` alarm raises until it is
+  relieved. Any patient can develop a tension
+  pneumothorax — there is no device to be on, so no
+  bed is exempt — and which patient is affected is
+  the event's target beds. Once the tension is
+  relieved the drift recovers at `recovery_rate` per
+  second, the patient stabilising on treatment. See
+  Tension pneumothorax below.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -5305,6 +5366,97 @@ POSTed to the configured webhook, with 2 hook
 deliveries invoked and 0 failed against a stub
 server.
 
+## Tension pneumothorax
+
+A `tension_pneumothorax` chaos event gives a
+patient a tension pneumothorax for a window, so
+the patient deteriorates off a stable baseline:
+
+```json
+{"type": "tension_pneumothorax", "at": 5,
+ "duration": 55,
+ "tension_pneumothorax": {"drift": {"heart_rate": 0.75,
+                             "resp_rate": 0.32,
+                             "systolic": -0.45,
+                             "spo2": -0.22,
+                             "temperature": -0.01},
+                   "recovery_rate": 0.5}}
+```
+
+Any patient can develop a tension pneumothorax:
+there is no device to be on, so no patient flag
+gates the event — which patient is affected is the
+event's target beds, and a bed the event does not
+target is untouched. While the tension lasts, the
+patient's true vitals move by the configured
+`drift` rates per second — a pleural air leak
+collapses the lung and obstructs venous return, so
+the respiratory rate climbs fastest of any kind,
+the heart rate climbs, and the saturation,
+systolic pressure, and temperature fall — so the
+tachypnea, low_spo2, and hypotension alarms, the
+NEWS2 score, trend alerts, and escalations all
+respond exactly as they would to a patient
+genuinely with a tension pneumothorax, and a
+`tension_pneumothorax` alarm raises the tick it
+starts and clears the tick needle decompression
+and chest drainage relieve it. It is a real
+change, not a sensor error: the drift is added to
+the patient's walked vitals, like the
+malignant-hyperthermia drift, and the reported
+reading is still clamped inside the plausible
+envelope. Once needle decompression and chest
+drainage relieve the tension the drift shrinks
+back toward zero at `recovery_rate` per second, the
+patient stabilising on treatment. The drift is
+cleared on a new admission, like the oxygen deficit
+— and a tension still running starts drifting the
+new patient again from zero. Every reading carries
+its drift (`"tension_pneumothorax_drift"`), every
+snapshot carries a `"tension_pneumothorax"` object
+with the per-bed state — whether the patient has
+a tension pneumothorax, when needle decompression
+and chest drainage end the window, and how far
+each vital has drifted — and ward totals (how
+many beds have a patient with a tension
+pneumothorax, how many beds are drifting,
+and the largest drift per vital), served on its own
+by `GET /tension-pneumothorax` and carried in
+every WebSocket frame, and the run summary
+(`--summary`) reports the same totals from the last
+tick. Two honest limitations, shared with malignant
+hyperthermia: the drift has no cap of its own — a very
+long tension keeps deteriorating the patient until
+it ends, and only the plausible-envelope clamp on
+the reported reading bounds it, so a scenario with
+a long window should use a modest rate — and there
+is no pleural-pressure or chest-drain vital of
+its own, so the tension is visible only through the
+drift and the `tension_pneumothorax` alarm, not a
+pressure number. See
+`scenarios/tension-pneumothorax.json` for a
+runnable example: over a seeded 220-tick run bed 0's
+patient has a tension pneumothorax from 5 s to
+60 s, the `tension_pneumothorax` alarm raises at
+5 s and clears at 60 s, the respiratory rate
+climbs 0.32 a tick to 17.6 at 59 s — reading
+30.94, with tachypnea first raised at 26 s and
+the NEWS2 respiratory-rate component at 3 — the
+saturation falls 0.22 a tick to -12.1 — reading
+84.07, with low_spo2 raised at 38 s — the systolic
+falls 0.45 a tick to -24.75 — reading 85.55, with
+hypotension raised at 57 s — the heart rate climbs
+0.75 bpm a tick to 41.25 — reading 116.61 — and
+the temperature falls 0.01 a tick to -0.55 —
+reading 36.32, score 11 (high) — then all five
+recover 0.5 a tick once needle decompression and
+chest drainage relieve the tension, the
+temperature drift gone at 61 s, the saturation
+drift at 84 s, the respiratory-rate drift at 95 s,
+the systolic at 109 s, and the heart rate back to
+zero at 142 s, while bed 1, not targeted, never
+drifts.
+
 ## Hyperkalemia hooks
 
 A patient's serum potassium climbing is the moment
@@ -8681,3 +8833,21 @@ the hook totals.
   totals in `GET /malignant-hyperthermia`, every
   snapshot, WebSocket frame, and the run summary)
   — done in v0.127.0
+- Tension pneumothorax (a chaos event that gives a
+  patient a tension pneumothorax for a window —
+  the respiratory rate climbs fastest of any kind,
+  the heart rate climbs, and the saturation,
+  systolic pressure, and temperature fall by
+  configured rates per second, so the tachypnea,
+  low_spo2, and hypotension alarms, the NEWS2
+  score, trend alerts, and escalations all respond,
+  and a `tension_pneumothorax` alarm raises until
+  needle decompression and chest drainage relieve
+  the tension, with the drift recovering at a
+  configured rate once it is
+  over; any patient can develop it, so the event
+  targets beds directly with no device flag to gate
+  on; in every snapshot, WebSocket frame, a
+  `GET /tension-pneumothorax` endpoint, and the
+  run summary)
+  — done in v0.128.0

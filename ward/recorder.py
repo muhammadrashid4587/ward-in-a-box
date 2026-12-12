@@ -177,6 +177,7 @@ def summarize(path):
     last_diabetic_ketoacidosis = None
     last_thyroid_storm = None
     last_malignant_hyperthermia = None
+    last_tension_pneumothorax = None
     last_partition = None
     last_dropout = None
     last_stale = None
@@ -307,6 +308,12 @@ def summarize(path):
             ):
                 last_malignant_hyperthermia = obj[
                     "malignant_hyperthermia"
+                ]
+            if isinstance(
+                obj.get("tension_pneumothorax"), dict
+            ):
+                last_tension_pneumothorax = obj[
+                    "tension_pneumothorax"
                 ]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
@@ -2007,6 +2014,33 @@ def summarize(path):
                 ),
             }
             if last_malignant_hyperthermia is not None
+            else None
+        ),
+        # Tension-pneumothorax totals from the last tick: how
+        # many beds have a patient with a tension
+        # pneumothorax, how
+        # many are drifting, the largest drift per
+        # vital, and each drifting bed's drift — so a
+        # run's tension pneumothorax and its clinical cost are
+        # visible without replaying every tick.
+        "tension_pneumothorax": (
+            {
+                "beds_affected": (
+                    last_tension_pneumothorax["beds_affected"]
+                ),
+                "beds_drifting": (
+                    last_tension_pneumothorax["beds_drifting"]
+                ),
+                "max_drift": last_tension_pneumothorax[
+                    "max_drift"
+                ],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_tension_pneumothorax["beds"]
+                    if b["drifting"]
+                },
+            }
+            if last_tension_pneumothorax is not None
             else None
         ),
     }

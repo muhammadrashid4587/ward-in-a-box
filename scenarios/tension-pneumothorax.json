@@ -1,0 +1,1 @@
+{"beds":2,"chaos":[{"at":5,"bed":0,"duration":55,"tension_pneumothorax":{"drift":{"heart_rate":0.75,"resp_rate":0.32,"spo2":-0.22,"systolic":-0.45,"temperature":-0.01},"recovery_rate":0.5},"type":"tension_pneumothorax"}],"host":"127.0.0.1","patients":[{"bed":0,"profile":"stable"},{"bed":1,"profile":"stable"}],"port":8080,"rate_hz":1.0}

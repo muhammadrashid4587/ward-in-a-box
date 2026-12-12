@@ -213,6 +213,9 @@ def load_scenario(path):
                     malignant_hyperthermia=ev.get(
                         "malignant_hyperthermia"
                     ),
+                    tension_pneumothorax=ev.get(
+                        "tension_pneumothorax"
+                    ),
                 )
             )
         except KeyError as e:
