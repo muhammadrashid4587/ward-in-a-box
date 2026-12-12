@@ -178,6 +178,7 @@ def summarize(path):
     last_thyroid_storm = None
     last_malignant_hyperthermia = None
     last_tension_pneumothorax = None
+    last_adrenal_crisis = None
     last_partition = None
     last_dropout = None
     last_stale = None
@@ -314,6 +315,12 @@ def summarize(path):
             ):
                 last_tension_pneumothorax = obj[
                     "tension_pneumothorax"
+                ]
+            if isinstance(
+                obj.get("adrenal_crisis"), dict
+            ):
+                last_adrenal_crisis = obj[
+                    "adrenal_crisis"
                 ]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
@@ -2063,6 +2070,32 @@ def summarize(path):
                 ),
             }
             if last_tension_pneumothorax is not None
+            else None
+        ),
+        # Adrenal-crisis totals from the last tick: how
+        # many beds have a patient in adrenal crisis, how
+        # many are drifting, the largest drift per
+        # vital, and each drifting bed's drift — so a
+        # run's adrenal crisis and its clinical cost are
+        # visible without replaying every tick.
+        "adrenal_crisis": (
+            {
+                "beds_affected": (
+                    last_adrenal_crisis["beds_affected"]
+                ),
+                "beds_drifting": (
+                    last_adrenal_crisis["beds_drifting"]
+                ),
+                "max_drift": last_adrenal_crisis[
+                    "max_drift"
+                ],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_adrenal_crisis["beds"]
+                    if b["drifting"]
+                },
+            }
+            if last_adrenal_crisis is not None
             else None
         ),
     }

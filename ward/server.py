@@ -287,6 +287,14 @@ def make_handler(ward):
                     200,
                     ward.tension_pneumothorax_summary(),
                 )
+            elif path == "/adrenal-crisis":
+                if ward.partitioned:
+                    self._send_json(503, {"error": "partitioned"})
+                    return
+                self._send_json(
+                    200,
+                    ward.adrenal_crisis_summary(),
+                )
             elif path == "/partition":
                 if ward.partitioned:
                     self._send_json(503, {"error": "partitioned"})
@@ -503,6 +511,9 @@ def make_handler(ward):
                         ),
                         "tension_pneumothorax": (
                             ward.tension_pneumothorax_summary()
+                        ),
+                        "adrenal_crisis": (
+                            ward.adrenal_crisis_summary()
                         ),
                         "partition": ward.partition_summary(),
                         "dropout": ward.dropout_summary(),

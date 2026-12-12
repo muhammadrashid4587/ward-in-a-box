@@ -217,6 +217,9 @@ def load_scenario(path):
                     tension_pneumothorax=ev.get(
                         "tension_pneumothorax"
                     ),
+                    adrenal_crisis=ev.get(
+                        "adrenal_crisis"
+                    ),
                 )
             )
         except KeyError as e:

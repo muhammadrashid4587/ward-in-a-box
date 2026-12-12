@@ -74,6 +74,7 @@ from ward.chaos import (
     validate_thyroid_storm,
     validate_malignant_hyperthermia,
     validate_tension_pneumothorax,
+    validate_adrenal_crisis,
 )
 from ward.cli import build_ward, load_scenario, main
 from ward.discharge import DischargePlanner
@@ -36283,6 +36284,403 @@ class TestTensionPneumothoraxHooks(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+class TestAdrenalCrisis(unittest.TestCase):
+    # Adrenal crisis: bed 0's patient is in adrenal
+    # crisis from t=5 for 55 s — their systolic falls
+    # 0.6 mmHg a tick, the fastest systolic fall of
+    # any kind, their heart rate climbs 0.65 bpm a
+    # tick, their respiratory rate climbs 0.2 a tick,
+    # their temperature climbs 0.02 a tick and their
+    # saturation slips 0.04 a tick while it lasts,
+    # then all five recover 0.5 a tick once stress-dose
+    # hydrocortisone and fluids treat the crisis — and
+    # an adrenal_crisis alarm raises until they do.
+    # Bed 1, not targeted, is untouched.
+    ADRENAL_CRISIS = {
+        "drift": {"heart_rate": 0.65, "resp_rate": 0.2,
+                  "spo2": -0.04, "systolic": -0.6,
+                  "temperature": 0.02},
+        "recovery_rate": 0.5,
+    }
+
+    def _adrenal_crisis_ward(self):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "adrenal_crisis",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    adrenal_crisis=self.ADRENAL_CRISIS,
+                )
+            ],
+            seed=42,
+        )
+
+    def test_adrenal_crisis_config_validation(self):
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "adrenal_crisis", at=0, duration=10, bed=0,
+            )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "adrenal_crisis", at=0, duration=10,
+                bed=0, adrenal_crisis="collapsed",
+            )
+        with self.assertRaises(ValueError):
+            validate_adrenal_crisis(None)
+        for bad_drift in (None, {}, {"spo2": 0},
+                          {"cortisol": 1.0}):
+            with self.assertRaises(ValueError):
+                ChaosEvent(
+                    "adrenal_crisis", at=0, duration=10,
+                    bed=0,
+                    adrenal_crisis={"drift": bad_drift},
+                )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "adrenal_crisis", at=0, duration=10, bed=0,
+                adrenal_crisis={
+                    "drift": {"systolic": -0.6},
+                    "recovery_rate": 0,
+                },
+            )
+        ev = ChaosEvent(
+            "adrenal_crisis", at=0, duration=10, bed=0,
+            adrenal_crisis={
+                "drift": {"heart_rate": 0.65, "systolic": -0.6}
+            },
+        )
+        self.assertEqual(
+            ev.adrenal_crisis,
+            {
+                "drift": {"heart_rate": 0.65, "systolic": -0.6},
+                "recovery_rate": 0.65,
+            },
+        )
+        ev = ChaosEvent(
+            "adrenal_crisis", at=0, duration=10, bed=0,
+            adrenal_crisis=self.ADRENAL_CRISIS,
+        )
+        self.assertEqual(
+            ev.adrenal_crisis, self.ADRENAL_CRISIS
+        )
+
+    def test_vitals_drift_while_in_adrenal_crisis(self):
+        ward = self._adrenal_crisis_ward()
+        snaps = [ward.tick() for _ in range(60)]
+        self.assertEqual(
+            snaps[3]["beds"][0]["adrenal_crisis_drift"], {}
+        )
+        self.assertEqual(
+            snaps[4]["beds"][0]["adrenal_crisis_drift"],
+            {"heart_rate": 0.65, "resp_rate": 0.2,
+             "spo2": -0.04, "systolic": -0.6,
+             "temperature": 0.02},
+        )
+        # 55 ticks of drift by t=59.
+        self.assertEqual(
+            snaps[58]["beds"][0]["adrenal_crisis_drift"],
+            {"heart_rate": 35.75, "resp_rate": 11.0,
+             "spo2": -2.2, "systolic": -33.0,
+             "temperature": 1.1},
+        )
+        self.assertEqual(snaps[58]["beds"][0]["heart_rate"],
+                         111.11)
+        self.assertEqual(snaps[58]["beds"][0]["resp_rate"],
+                         24.34)
+        self.assertEqual(snaps[58]["beds"][0]["spo2"], 93.97)
+        self.assertEqual(snaps[58]["beds"][0]["systolic"],
+                         77.3)
+        self.assertEqual(
+            snaps[58]["beds"][0]["temperature"], 37.97
+        )
+        self.assertTrue(
+            all(
+                s["beds"][1]["adrenal_crisis_drift"] == {}
+                for s in snaps
+            )
+        )
+        # NEWS2 at t=59: resp 3, systolic 3,
+        # heart rate 2, spo2 1 — score 9, high, red.
+        news2 = snaps[58]["beds"][0]["news2"]
+        self.assertEqual(news2["components"]["resp_rate"], 3)
+        self.assertEqual(news2["components"]["spo2"], 1)
+        self.assertEqual(news2["components"]["systolic"], 3)
+        self.assertEqual(news2["components"]["heart_rate"], 2)
+        self.assertEqual(
+            news2["components"]["temperature"], 0
+        )
+        self.assertEqual(news2["score"], 9)
+        self.assertEqual(news2["risk"], "high")
+        self.assertTrue(news2["red_score"])
+        detail = snaps[29]["adrenal_crisis"]["beds"][0]
+        self.assertTrue(detail["adrenal_crisis_active"])
+        self.assertEqual(detail["adrenal_crisis_until"], 60.0)
+        self.assertEqual(
+            detail["drift"],
+            {"heart_rate": 16.9, "resp_rate": 5.2,
+             "spo2": -1.04, "systolic": -15.6,
+             "temperature": 0.52},
+        )
+        self.assertTrue(detail["drifting"])
+        summary = snaps[29]["adrenal_crisis"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(summary["max_drift"], detail["drift"])
+
+    def test_adrenal_crisis_alarm(self):
+        ward = self._adrenal_crisis_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertNotIn(
+            "adrenal_crisis", snaps[3]["beds"][0]["alarms"]
+        )
+        self.assertIn(
+            "adrenal_crisis", snaps[4]["beds"][0]["alarms"]
+        )
+        self.assertIn(
+            "adrenal_crisis", snaps[58]["beds"][0]["alarms"]
+        )
+        self.assertNotIn(
+            "adrenal_crisis", snaps[59]["beds"][0]["alarms"]
+        )
+        self.assertTrue(
+            all(
+                "adrenal_crisis" not in s["beds"][1]["alarms"]
+                for s in snaps
+            )
+        )
+        history = list(ward.monitors[0].alarm_history)
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "adrenal_crisis"],
+            [{"alarm": "adrenal_crisis",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
+        # The refractory hypotension trips hypotension
+        # (in bursts as the walked pressure crosses the
+        # band) and tachypnea.
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "hypotension"],
+            [{"alarm": "hypotension", "raised_t": 41.0,
+              "cleared_t": 42.0},
+             {"alarm": "hypotension", "raised_t": 51.0,
+              "cleared_t": 73.0}],
+        )
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "tachypnea"],
+            [{"alarm": "tachypnea", "raised_t": 46.0,
+              "cleared_t": 56.0},
+             {"alarm": "tachypnea", "raised_t": 57.0,
+              "cleared_t": 60.0}],
+        )
+
+    def test_drift_recovers_after_crisis_treated(self):
+        ward = self._adrenal_crisis_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        # Crisis treated at t=60: all five shrink 0.5
+        # a tick; temperature gone at t=62, spo2 at
+        # t=64, resp_rate at t=81, systolic at t=125,
+        # and heart_rate — the largest — at t=131.
+        self.assertEqual(
+            snaps[59]["beds"][0]["adrenal_crisis_drift"],
+            {"heart_rate": 35.25, "resp_rate": 10.5,
+             "spo2": -1.7, "systolic": -32.5,
+             "temperature": 0.6},
+        )
+        self.assertEqual(
+            snaps[61]["beds"][0]["adrenal_crisis_drift"],
+            {"heart_rate": 34.25, "resp_rate": 9.5,
+             "spo2": -0.7, "systolic": -31.5},
+        )
+        self.assertEqual(
+            snaps[63]["beds"][0]["adrenal_crisis_drift"],
+            {"heart_rate": 33.25, "resp_rate": 8.5,
+             "systolic": -30.5},
+        )
+        self.assertEqual(
+            snaps[80]["beds"][0]["adrenal_crisis_drift"],
+            {"heart_rate": 24.75, "systolic": -22.0},
+        )
+        self.assertEqual(
+            snaps[124]["beds"][0]["adrenal_crisis_drift"],
+            {"heart_rate": 2.75},
+        )
+        self.assertEqual(
+            snaps[130]["beds"][0]["adrenal_crisis_drift"], {}
+        )
+        self.assertFalse(
+            snaps[130]["adrenal_crisis"]["beds"][0]["drifting"]
+        )
+        self.assertEqual(
+            snaps[130]["adrenal_crisis"]["beds_drifting"], 0
+        )
+        self.assertEqual(
+            snaps[130]["adrenal_crisis"]["max_drift"], {}
+        )
+
+    def test_drift_clears_on_new_admission(self):
+        ward = Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "adrenal_crisis", at=5, duration=55,
+                    bed=0,
+                    adrenal_crisis=self.ADRENAL_CRISIS,
+                )
+            ],
+            seed=42,
+            cleaning_s=1.0,
+        )
+        for _ in range(30):
+            ward.tick()
+        m = ward.monitors[0]
+        self.assertEqual(
+            m.adrenal_crisis_drift,
+            {"heart_rate": 16.9, "resp_rate": 5.2,
+             "spo2": -1.04, "systolic": -15.6,
+             "temperature": 0.52},
+        )
+        ward.discharge(0)
+        ward.tick()
+        ward.admit(0, profile="stable")
+        self.assertEqual(m.adrenal_crisis_drift, {})
+
+    def test_adrenal_crisis_summary_and_endpoint(self):
+        ward = self._adrenal_crisis_ward()
+        snaps = [ward.tick() for _ in range(40)]
+        summary = snaps[39]["adrenal_crisis"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"heart_rate": 23.4, "resp_rate": 7.2,
+             "spo2": -1.44, "systolic": -21.6,
+             "temperature": 0.72},
+        )
+        server, port = serve_in_thread(ward)
+        try:
+            status, body = get(port, "/adrenal-crisis")
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                json.loads(body)["beds"][0]["drift"],
+                summary["max_drift"],
+            )
+            self.assertEqual(
+                json.loads(body)["beds_affected"], 1
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        partitioned = Ward(
+            beds=2,
+            chaos=[ChaosEvent("partition", at=1, duration=5)],
+            seed=4,
+        )
+        partitioned.tick()
+        server, port = serve_in_thread(partitioned)
+        try:
+            status, body = get(port, "/adrenal-crisis")
+            self.assertEqual(status, 503)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_websocket_carries_adrenal_crisis(self):
+        ward = self._adrenal_crisis_ward()
+        for _ in range(10):
+            ward.tick()  # t=10
+        server, port = serve_in_thread(ward)
+        try:
+            ws = WsClient(port)
+            try:
+                msg = json.loads(ws.read_until_opcode(1))
+                # Next tick t=11: one more drift step.
+                self.assertEqual(
+                    msg["adrenal_crisis"]["beds_affected"], 1
+                )
+                expected = {"heart_rate": 4.55,
+                            "resp_rate": 1.4,
+                            "spo2": -0.28,
+                            "systolic": -4.2,
+                            "temperature": 0.14}
+                self.assertEqual(
+                    msg["adrenal_crisis"]["beds"][0]["drift"],
+                    expected,
+                )
+                self.assertEqual(
+                    msg["beds"][0]["adrenal_crisis_drift"],
+                    expected,
+                )
+            finally:
+                ws.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_summary_reports_adrenal_crisis(self):
+        ward = self._adrenal_crisis_ward()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        with Recorder(path, ward.beds, ward.rate_hz,
+                      seed=42) as rec:
+            ward.recorder = rec
+            for _ in range(40):
+                ward.tick()
+        summary = summarize(path)
+        drift = {"heart_rate": 23.4, "resp_rate": 7.2,
+                 "spo2": -1.44, "systolic": -21.6,
+                 "temperature": 0.72}
+        self.assertEqual(
+            summary["adrenal_crisis"],
+            {
+                "beds_affected": 1,
+                "beds_drifting": 1,
+                "max_drift": drift,
+                "beds": {"0": drift},
+            },
+        )
+
+    def test_scenario_file_loads_and_runs(self):
+        cfg = load_scenario("scenarios/adrenal-crisis.json")
+        self.assertEqual(len(cfg["chaos"]), 1)
+        self.assertEqual(cfg["chaos"][0].type,
+                         "adrenal_crisis")
+        self.assertEqual(
+            cfg["chaos"][0].adrenal_crisis,
+            self.ADRENAL_CRISIS,
+        )
+        ward = build_ward(cfg, seed=42)
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertEqual(
+            snaps[58]["adrenal_crisis"]["beds_affected"], 1
+        )
+        self.assertEqual(
+            snaps[58]["adrenal_crisis"]["beds_drifting"], 1
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0]["adrenal_crisis_drift"],
+            {"heart_rate": 35.75, "resp_rate": 11.0,
+             "spo2": -2.2, "systolic": -33.0,
+             "temperature": 1.1},
+        )
+        self.assertEqual(
+            snaps[58]["beds"][1]["adrenal_crisis_drift"], {}
+        )
+        self.assertEqual(
+            snaps[130]["beds"][0]["adrenal_crisis_drift"], {}
+        )
+        self.assertEqual(
+            [a for a in ward.monitors[0].alarm_history
+             if a["alarm"] == "adrenal_crisis"],
+            [{"alarm": "adrenal_crisis",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
 
 
 if __name__ == "__main__":

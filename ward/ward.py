@@ -1458,7 +1458,7 @@ class Ward:
         # in, and before the snapshot, so the event is in it.
         # A tick where the order is unchanged fires nothing.
         self._check_priority_order()
-        snap = {"t": self.elapsed, "beds": readings, "staffing": self.staffing_summary(), "turnover": self.turnover_summary(), "meds": self.meds_summary(), "triage": self.triage_summary(), "arrivals": self.arrivals_summary(), "discharge": self.discharge_summary(), "discharge_readiness": self.readiness_summary(), "discharge_priority": self.discharge_priority_summary(), "early_warning": self.early_warning_summary(), "sensor_drift": self.sensor_drift_summary(), "bed_blocker": self.bed_blocker_summary(), "oxygen_outage": self.oxygen_outage_summary(), "power_outage": self.power_outage_summary(), "network_outage": self.network_outage_summary(), "medication_stockout": self.medication_stockout_summary(), "pump_failure": self.pump_failure_summary(), "lab_delay": self.lab_delay_summary(), "ventilator_failure": self.ventilator_failure_summary(), "dialysis_failure": self.dialysis_failure_summary(), "cardiac_arrest": self.cardiac_arrest_summary(), "sepsis": self.sepsis_summary(), "anaphylaxis": self.anaphylaxis_summary(), "hemorrhage": self.hemorrhage_summary(), "cold_exposure": self.cold_exposure_summary(), "heat_exposure": self.heat_exposure_summary(), "smoke_inhalation": self.smoke_inhalation_summary(), "opioid_overdose": self.opioid_overdose_summary(), "pulmonary_embolism": self.pulmonary_embolism_summary(), "stroke": self.stroke_summary(), "hypoglycemia": self.hypoglycemia_summary(), "hyperkalemia": self.hyperkalemia_summary(), "status_epilepticus": self.status_epilepticus_summary(), "diabetic_ketoacidosis": self.diabetic_ketoacidosis_summary(), "thyroid_storm": self.thyroid_storm_summary(), "malignant_hyperthermia": self.malignant_hyperthermia_summary(), "tension_pneumothorax": self.tension_pneumothorax_summary(), "partition": self.partition_summary(), "dropout": self.dropout_summary(), "stale": self.stale_summary(), "alarm_storm": self.alarm_storm_summary()}
+        snap = {"t": self.elapsed, "beds": readings, "staffing": self.staffing_summary(), "turnover": self.turnover_summary(), "meds": self.meds_summary(), "triage": self.triage_summary(), "arrivals": self.arrivals_summary(), "discharge": self.discharge_summary(), "discharge_readiness": self.readiness_summary(), "discharge_priority": self.discharge_priority_summary(), "early_warning": self.early_warning_summary(), "sensor_drift": self.sensor_drift_summary(), "bed_blocker": self.bed_blocker_summary(), "oxygen_outage": self.oxygen_outage_summary(), "power_outage": self.power_outage_summary(), "network_outage": self.network_outage_summary(), "medication_stockout": self.medication_stockout_summary(), "pump_failure": self.pump_failure_summary(), "lab_delay": self.lab_delay_summary(), "ventilator_failure": self.ventilator_failure_summary(), "dialysis_failure": self.dialysis_failure_summary(), "cardiac_arrest": self.cardiac_arrest_summary(), "sepsis": self.sepsis_summary(), "anaphylaxis": self.anaphylaxis_summary(), "hemorrhage": self.hemorrhage_summary(), "cold_exposure": self.cold_exposure_summary(), "heat_exposure": self.heat_exposure_summary(), "smoke_inhalation": self.smoke_inhalation_summary(), "opioid_overdose": self.opioid_overdose_summary(), "pulmonary_embolism": self.pulmonary_embolism_summary(), "stroke": self.stroke_summary(), "hypoglycemia": self.hypoglycemia_summary(), "hyperkalemia": self.hyperkalemia_summary(), "status_epilepticus": self.status_epilepticus_summary(), "diabetic_ketoacidosis": self.diabetic_ketoacidosis_summary(), "thyroid_storm": self.thyroid_storm_summary(), "malignant_hyperthermia": self.malignant_hyperthermia_summary(), "tension_pneumothorax": self.tension_pneumothorax_summary(), "adrenal_crisis": self.adrenal_crisis_summary(), "partition": self.partition_summary(), "dropout": self.dropout_summary(), "stale": self.stale_summary(), "alarm_storm": self.alarm_storm_summary()}
         with self._lock:
             self.latest = snap
         if self.recorder is not None:
@@ -6506,6 +6506,47 @@ class Ward:
             "tension_pneumothorax_hooks": (
                 self.tension_pneumothorax_hooks.summary()
             ),
+        }
+
+    def adrenal_crisis_summary(self):
+        """Per-bed adrenal-crisis state and ward totals.
+
+        ``beds`` carries each bed's adrenal-crisis
+        state — whether the patient is in adrenal
+        crisis, when stress-dose hydrocortisone and
+        fluids end the window, and how far each
+        vital has drifted from the crisis —
+        ``beds_affected`` counts the beds whose patient
+        is in adrenal crisis, ``beds_drifting``
+        counts the ones whose vitals are currently off
+        (including a patient still stabilising after
+        the crisis is treated), and
+        ``max_drift`` is the largest absolute drift on
+        any bed per vital, so a client can see at a
+        glance how far the ward's adrenal-crisis
+        patients have drifted and how far they still
+        have to
+        recover.
+        """
+        beds = [
+            m.adrenal_crisis_detail(self.elapsed)
+            for m in self.monitors
+        ]
+        max_drift = {}
+        for b in beds:
+            for vital, drift in b["drift"].items():
+                if abs(drift) > abs(max_drift.get(vital, 0.0)):
+                    max_drift[vital] = drift
+        return {
+            "t": self.elapsed,
+            "beds": beds,
+            "beds_affected": sum(
+                1 for b in beds if b["adrenal_crisis_active"]
+            ),
+            "beds_drifting": sum(
+                1 for b in beds if b["drifting"]
+            ),
+            "max_drift": max_drift,
         }
 
     def lab_delay_summary(self):
