@@ -2020,9 +2020,14 @@ def summarize(path):
         # many beds have a patient with a tension
         # pneumothorax, how
         # many are drifting, the largest drift per
-        # vital, and each drifting bed's drift — so a
-        # run's tension pneumothorax and its clinical cost are
-        # visible without replaying every tick.
+        # vital, and each drifting bed's drift — plus how
+        # many tension-pneumothorax hook events fired
+        # this run, and whether the
+        # tension-pneumothorax hooks are configured and
+        # how many hook deliveries were invoked, failed,
+        # retried, and delivered — so a run's tension
+        # pneumothorax and its clinical cost are visible
+        # without replaying every tick.
         "tension_pneumothorax": (
             {
                 "beds_affected": (
@@ -2039,6 +2044,23 @@ def summarize(path):
                     for b in last_tension_pneumothorax["beds"]
                     if b["drifting"]
                 },
+                "event_count": (
+                    last_tension_pneumothorax.get(
+                        "event_count", 0
+                    )
+                ),
+                "tension_pneumothorax_hooks": (
+                    last_tension_pneumothorax.get(
+                        "tension_pneumothorax_hooks",
+                        {
+                            "configured": False,
+                            "invoked": 0,
+                            "failed": 0,
+                            "retries": 0,
+                            "delivered": 0,
+                        },
+                    )
+                ),
             }
             if last_tension_pneumothorax is not None
             else None
