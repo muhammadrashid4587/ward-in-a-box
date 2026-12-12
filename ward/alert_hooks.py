@@ -101,14 +101,18 @@ a diabetic ketoacidosis starting or ending — fires
 the ward's ``diabetic_ketoacidosis_hooks``; a patient's
 thyroid storm taking hold or the storm being brought
 under control — a thyroid storm starting or ending —
-fires the ward's ``thyroid_storm_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+fires the ward's ``thyroid_storm_hooks``; a patient's
+malignant hyperthermia taking hold or dantrolene and
+cooling treating the crisis — a malignant
+hyperthermia starting or ending — fires the ward's
+``malignant_hyperthermia_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All thirty-eight share
+All thirty-nine share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -674,6 +678,21 @@ def validate_thyroid_storm_hooks(value):
     return _validate_hooks(
         value, "thyroid_storm",
         "thyroid_storm_hooks",
+    )
+
+
+def validate_malignant_hyperthermia_hooks(value):
+    """Normalize a malignant-hyperthermia hook config (see
+    :func:`_validate_hooks`).
+
+    Fires when a malignant hyperthermia starts or ends —
+    when a patient goes into malignant hyperthermia and
+    when dantrolene and cooling treat the crisis —
+    rather than when a NEWS2 event fires.
+    """
+    return _validate_hooks(
+        value, "malignant_hyperthermia",
+        "malignant_hyperthermia_hooks",
     )
 
 

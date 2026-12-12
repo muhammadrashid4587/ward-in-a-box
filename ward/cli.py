@@ -36,6 +36,7 @@ from .alert_hooks import (
     validate_status_epilepticus_hooks,
     validate_diabetic_ketoacidosis_hooks,
     validate_thyroid_storm_hooks,
+    validate_malignant_hyperthermia_hooks,
     validate_staff_shortage_hooks,
     validate_stale_hooks,
     validate_trend_alert_hooks,
@@ -752,6 +753,24 @@ def load_scenario(path):
             raise ValueError(
                 "thyroid_storm_hooks: %s" % e
             )
+    malignant_hyperthermia_hooks = None
+    if "malignant_hyperthermia_hooks" in data:
+        if not isinstance(
+            data["malignant_hyperthermia_hooks"], dict
+        ):
+            raise ValueError(
+                "malignant_hyperthermia_hooks must be an object"
+            )
+        try:
+            malignant_hyperthermia_hooks = (
+                validate_malignant_hyperthermia_hooks(
+                    data["malignant_hyperthermia_hooks"]
+                )
+            )
+        except ValueError as e:
+            raise ValueError(
+                "malignant_hyperthermia_hooks: %s" % e
+            )
     staff_shortage_hooks = None
     if "staff_shortage_hooks" in data:
         if not isinstance(data["staff_shortage_hooks"], dict):
@@ -862,6 +881,7 @@ def load_scenario(path):
         "status_epilepticus_hooks": status_epilepticus_hooks,
         "diabetic_ketoacidosis_hooks": diabetic_ketoacidosis_hooks,
         "thyroid_storm_hooks": thyroid_storm_hooks,
+        "malignant_hyperthermia_hooks": malignant_hyperthermia_hooks,
         "staff_shortage_hooks": staff_shortage_hooks,
         "partition_hooks": partition_hooks,
         "dropout_hooks": dropout_hooks,
@@ -952,6 +972,9 @@ def build_ward(cfg, seed=None, recorder=None):
         ),
         thyroid_storm_hooks=cfg.get(
             "thyroid_storm_hooks"
+        ),
+        malignant_hyperthermia_hooks=cfg.get(
+            "malignant_hyperthermia_hooks"
         ),
         staff_shortage_hooks=cfg.get(
             "staff_shortage_hooks"

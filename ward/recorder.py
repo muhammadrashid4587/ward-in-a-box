@@ -1964,9 +1964,14 @@ def summarize(path):
         # Malignant-hyperthermia totals from the last tick: how
         # many beds have a patient in malignant hyperthermia, how
         # many are drifting, the largest drift per
-        # vital, and each drifting bed's drift — so a
-        # run's malignant hyperthermia and its clinical cost are
-        # visible without replaying every tick.
+        # vital, and each drifting bed's drift — plus how
+        # many malignant-hyperthermia hook events fired
+        # this run, and whether the
+        # malignant-hyperthermia hooks are configured and
+        # how many hook deliveries were invoked, failed,
+        # retried, and delivered — so a run's malignant
+        # hyperthermia and its clinical cost are visible
+        # without replaying every tick.
         "malignant_hyperthermia": (
             {
                 "beds_affected": (
@@ -1983,6 +1988,23 @@ def summarize(path):
                     for b in last_malignant_hyperthermia["beds"]
                     if b["drifting"]
                 },
+                "event_count": (
+                    last_malignant_hyperthermia.get(
+                        "event_count", 0
+                    )
+                ),
+                "malignant_hyperthermia_hooks": (
+                    last_malignant_hyperthermia.get(
+                        "malignant_hyperthermia_hooks",
+                        {
+                            "configured": False,
+                            "invoked": 0,
+                            "failed": 0,
+                            "retries": 0,
+                            "delivered": 0,
+                        },
+                    )
+                ),
             }
             if last_malignant_hyperthermia is not None
             else None
