@@ -271,6 +271,14 @@ def make_handler(ward):
                 self._send_json(
                     200, ward.thyroid_storm_summary()
                 )
+            elif path == "/malignant-hyperthermia":
+                if ward.partitioned:
+                    self._send_json(503, {"error": "partitioned"})
+                    return
+                self._send_json(
+                    200,
+                    ward.malignant_hyperthermia_summary(),
+                )
             elif path == "/partition":
                 if ward.partitioned:
                     self._send_json(503, {"error": "partitioned"})
@@ -481,6 +489,9 @@ def make_handler(ward):
                         ),
                         "thyroid_storm": (
                             ward.thyroid_storm_summary()
+                        ),
+                        "malignant_hyperthermia": (
+                            ward.malignant_hyperthermia_summary()
                         ),
                         "partition": ward.partition_summary(),
                         "dropout": ward.dropout_summary(),

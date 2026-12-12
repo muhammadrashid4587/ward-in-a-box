@@ -53,7 +53,10 @@ while dehydration climbs their heart rate and drops
 their blood pressure, thyroid storm that drives a
 patient's heart rate, temperature, blood pressure,
 and breathing climbing while their saturation
-slips, and lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
+slips, malignant hyperthermia that drives a
+patient's temperature climbing fastest of any kind
+while their heart rate, blood pressure, and
+breathing climb and their saturation slips, and lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
 CLI runs a scenario file.
 
@@ -708,6 +711,26 @@ python3 -m ward.cli scenarios/diabetic-ketoacidosis.json --seed 42
 # is untouched
 python3 -m ward.cli scenarios/thyroid-storm.json --seed 42
 
+# Malignant hyperthermia: bed 0's patient is in
+# malignant hyperthermia from 5 s to 60 s — a
+# malignant_hyperthermia alarm raises at 5 s and
+# clears at 60 s, the temperature climbs 0.05 a tick
+# to 2.75 by 59 s — reading 39.62, fever from 38 s —
+# the heart rate climbs 0.9 bpm a tick to 49.5 —
+# reading 124.86, tachycardia from 47 s — the
+# respiratory rate climbs 0.22 a tick to 12.1 —
+# reading 25.44, tachypnea from 45 s — the systolic
+# climbs 0.35 a tick to 19.25 — reading 129.55 — and
+# the saturation falls 0.05 a tick to -2.75 —
+# reading 93.42, score 8 (high) — then all five
+# recover 0.5 a tick once dantrolene and cooling
+# treat the crisis, the temperature and saturation
+# drift gone at 65 s, the respiratory-rate drift at
+# 84 s, the systolic at 98 s, and the heart rate
+# back to zero at 158 s, while bed 1, not targeted,
+# is untouched
+python3 -m ward.cli scenarios/malignant-hyperthermia.json --seed 42
+
 # Hyperkalemia hooks: the same ward, with the
 # potassium climb starting at 5 s and potassium
 # being treated at 60 s also POSTed to a webhook
@@ -1082,6 +1105,15 @@ python3 -m ward.cli scenarios/example.json --seed 42
   the thyroid-storm event history and the
   thyroid-storm hook totals, as JSON
   (503 while partitioned)
+- `GET /malignant-hyperthermia` — per-bed
+  malignant-hyperthermia state: whether the patient
+  is in malignant hyperthermia, when dantrolene and
+  cooling end the window, and how far each vital has
+  drifted from the crisis, plus ward totals — how
+  many beds have a patient in malignant
+  hyperthermia, how many beds are drifting, and the
+  largest drift per vital — as JSON
+  (503 while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -1283,8 +1315,10 @@ and the pulmonary-embolism summary from
 `/hyperkalemia`, and the status-epilepticus summary
 from `/status-epilepticus`, and the
 diabetic-ketoacidosis summary from
-`/diabetic-ketoacidosis`, and the thyroid-storm
-summary from `/thyroid-storm`,
+`/diabetic-ketoacidosis`, the thyroid-storm
+summary from `/thyroid-storm`, and the
+malignant-hyperthermia summary from
+`/malignant-hyperthermia`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -1786,6 +1820,30 @@ Chaos types:
   the drift recovers at `recovery_rate` per second,
   the patient stabilising on treatment. See Thyroid
   storm below.
+
+- `malignant_hyperthermia` — a patient is in
+  malignant hyperthermia for `duration` seconds;
+  needs `"malignant_hyperthermia"`, a map with
+  `"drift"` (a map of vital to drift rate per
+  second, required — for example
+  `{"heart_rate": 0.9, "resp_rate": 0.22,
+  "systolic": 0.35, "spo2": -0.05,
+  "temperature": 0.05}`), and `"recovery_rate"` (how
+  fast each vital's drift shrinks back per second
+  once dantrolene and cooling treat the crisis,
+  default the largest absolute drift rate). While
+  the crisis lasts the patient drifts: their true
+  vitals move by the configured rates per second,
+  the alarms, the NEWS2 score, trend alerts, and
+  escalations all respond, and a
+  `malignant_hyperthermia` alarm raises until it is
+  treated. Any patient can develop malignant
+  hyperthermia — there is no device to be on, so no
+  bed is exempt — and which patient is affected is
+  the event's target beds. Once the crisis is
+  treated the drift recovers at `recovery_rate` per
+  second, the patient stabilising on treatment. See
+  Malignant hyperthermia below.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -5078,6 +5136,92 @@ runnable example: over a seeded 65-tick run bed
 under control at 60 s — POSTed to the configured
 webhook, with 2 hook deliveries invoked and 0
 failed against a stub server.
+
+## Malignant hyperthermia
+
+A `malignant_hyperthermia` chaos event puts a
+patient in malignant hyperthermia for a window, so
+the patient deteriorates off a stable baseline:
+
+```json
+{"type": "malignant_hyperthermia", "at": 5,
+ "duration": 55,
+ "malignant_hyperthermia": {"drift": {"heart_rate": 0.9,
+                             "resp_rate": 0.22,
+                             "systolic": 0.35,
+                             "spo2": -0.05,
+                             "temperature": 0.05},
+                   "recovery_rate": 0.5}}
+```
+
+Any patient can develop malignant hyperthermia:
+there is no device to be on, so no patient flag
+gates the event — which patient is affected is the
+event's target beds, and a bed the event does not
+target is untouched. While the crisis lasts, the
+patient's true vitals move by the configured
+`drift` rates per second — a triggering anaesthetic
+sets off a hypermetabolic crisis, so the
+temperature climbs fastest of any kind, the heart
+rate, respiratory rate, and systolic pressure
+climb, and the saturation slips — so the fever,
+tachypnea, and tachycardia alarms, the NEWS2 score,
+trend alerts, and escalations all respond exactly
+as they would to a patient genuinely in malignant
+hyperthermia, and a `malignant_hyperthermia` alarm
+raises the tick it starts and clears the tick
+dantrolene and cooling treat it. It is a real
+change, not a sensor error: the drift is added to
+the patient's walked vitals, like the thyroid-storm
+drift, and the reported reading is still clamped
+inside the plausible envelope. Once dantrolene and
+cooling treat the crisis the drift shrinks back
+toward zero at `recovery_rate` per second, the
+patient stabilising on treatment. The drift is
+cleared on a new admission, like the oxygen deficit
+— and a crisis still running starts drifting the
+new patient again from zero. Every reading carries
+its drift (`"malignant_hyperthermia_drift"`), every
+snapshot carries a `"malignant_hyperthermia"` object
+with the per-bed state — whether the patient is in
+malignant hyperthermia, when dantrolene and cooling
+end the window, and how far each vital has drifted
+— and ward totals (how many beds have a patient in
+malignant hyperthermia, how many beds are drifting,
+and the largest drift per vital), served on its own
+by `GET /malignant-hyperthermia` and carried in
+every WebSocket frame, and the run summary
+(`--summary`) reports the same totals from the last
+tick. Two honest limitations, shared with thyroid
+storm: the drift has no cap of its own — a very
+long crisis keeps deteriorating the patient until
+it ends, and only the plausible-envelope clamp on
+the reported reading bounds it, so a scenario with
+a long window should use a modest rate — and there
+is no core-temperature or end-tidal CO2 vital of
+its own, so the crisis is visible only through the
+drift and the `malignant_hyperthermia` alarm, not a
+lab number. See
+`scenarios/malignant-hyperthermia.json` for a
+runnable example: over a seeded 220-tick run bed 0's
+patient is in malignant hyperthermia from 5 s to
+60 s, the `malignant_hyperthermia` alarm raises at
+5 s and clears at 60 s, the temperature climbs 0.05
+a tick to 2.75 at 59 s — reading 39.62, with fever
+raised at 38 s and the NEWS2 temperature component
+at 2 — the heart rate climbs 0.9 bpm a tick to 49.5
+— reading 124.86, with tachycardia raised at 47 s —
+the respiratory rate climbs 0.22 a tick to 12.1 —
+reading 25.44, with tachypnea raised at 45 s — the
+systolic climbs 0.35 a tick to 19.25 — reading
+129.55 — and the saturation falls 0.05 a tick to
+-2.75 — reading 93.42, score 8 (high) — then all
+five recover 0.5 a tick once dantrolene and cooling
+treat the crisis, the temperature and saturation
+drift gone at 65 s, the respiratory-rate drift at
+84 s, the systolic at 98 s, and the heart rate back
+to zero at 158 s, while bed 1, not targeted, never
+drifts.
 
 ## Hyperkalemia hooks
 
@@ -8424,3 +8568,20 @@ the hook totals.
   totals in `GET /thyroid-storm`, every snapshot,
   WebSocket frame, and the run summary)
   — done in v0.125.0
+- Malignant hyperthermia (a chaos event that puts a
+  patient in malignant hyperthermia for a window —
+  the temperature climbs fastest of any kind, the
+  heart rate, respiratory rate, and systolic
+  pressure climb, and the saturation slips by
+  configured rates per second, so the fever,
+  tachypnea, and tachycardia alarms, the NEWS2
+  score, trend alerts, and escalations all respond,
+  and a `malignant_hyperthermia` alarm raises until
+  dantrolene and cooling treat the crisis, with the
+  drift recovering at a configured rate once it is
+  over; any patient can develop it, so the event
+  targets beds directly with no device flag to gate
+  on; in every snapshot, WebSocket frame, a
+  `GET /malignant-hyperthermia` endpoint, and the
+  run summary)
+  — done in v0.126.0

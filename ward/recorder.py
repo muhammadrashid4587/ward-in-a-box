@@ -176,6 +176,7 @@ def summarize(path):
     last_status_epilepticus = None
     last_diabetic_ketoacidosis = None
     last_thyroid_storm = None
+    last_malignant_hyperthermia = None
     last_partition = None
     last_dropout = None
     last_stale = None
@@ -301,6 +302,12 @@ def summarize(path):
                 obj.get("thyroid_storm"), dict
             ):
                 last_thyroid_storm = obj["thyroid_storm"]
+            if isinstance(
+                obj.get("malignant_hyperthermia"), dict
+            ):
+                last_malignant_hyperthermia = obj[
+                    "malignant_hyperthermia"
+                ]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
             if isinstance(obj.get("dropout"), dict):
@@ -1952,6 +1959,32 @@ def summarize(path):
                 ),
             }
             if last_thyroid_storm is not None
+            else None
+        ),
+        # Malignant-hyperthermia totals from the last tick: how
+        # many beds have a patient in malignant hyperthermia, how
+        # many are drifting, the largest drift per
+        # vital, and each drifting bed's drift — so a
+        # run's malignant hyperthermia and its clinical cost are
+        # visible without replaying every tick.
+        "malignant_hyperthermia": (
+            {
+                "beds_affected": (
+                    last_malignant_hyperthermia["beds_affected"]
+                ),
+                "beds_drifting": (
+                    last_malignant_hyperthermia["beds_drifting"]
+                ),
+                "max_drift": last_malignant_hyperthermia[
+                    "max_drift"
+                ],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_malignant_hyperthermia["beds"]
+                    if b["drifting"]
+                },
+            }
+            if last_malignant_hyperthermia is not None
             else None
         ),
     }

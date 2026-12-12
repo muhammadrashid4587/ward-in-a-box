@@ -70,6 +70,7 @@ from ward.chaos import (
     validate_status_epilepticus,
     validate_diabetic_ketoacidosis,
     validate_thyroid_storm,
+    validate_malignant_hyperthermia,
 )
 from ward.cli import build_ward, load_scenario, main
 from ward.discharge import DischargePlanner
@@ -34671,6 +34672,399 @@ class TestThyroidStormHooks(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+class TestMalignantHyperthermia(unittest.TestCase):
+    # Malignant hyperthermia: bed 0's patient is in
+    # malignant hyperthermia from t=5 for 55 s — their heart rate climbs
+    # 0.9 bpm a tick, their temperature climbs 0.05 a
+    # tick, the fastest temperature climb of any kind,
+    # their systolic climbs 0.35 mmHg a tick, their
+    # respiratory rate climbs 0.22 a tick and their
+    # saturation falls 0.05 a tick while it lasts,
+    # then all five recover 0.5 a tick once dantrolene
+    # and cooling treat the crisis — and a
+    # malignant_hyperthermia alarm raises until they do. Bed 1, not targeted, is
+    # untouched.
+    MALIGNANT_HYPERTHERMIA = {
+        "drift": {"heart_rate": 0.9, "resp_rate": 0.22,
+                  "spo2": -0.05, "systolic": 0.35,
+                  "temperature": 0.05},
+        "recovery_rate": 0.5,
+    }
+
+    def _malignant_hyperthermia_ward(self):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "malignant_hyperthermia",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    malignant_hyperthermia=self.MALIGNANT_HYPERTHERMIA,
+                )
+            ],
+            seed=42,
+        )
+
+    def test_malignant_hyperthermia_config_validation(self):
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "malignant_hyperthermia", at=0, duration=10, bed=0,
+            )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "malignant_hyperthermia", at=0, duration=10,
+                bed=0, malignant_hyperthermia="triggered",
+            )
+        with self.assertRaises(ValueError):
+            validate_malignant_hyperthermia(None)
+        for bad_drift in (None, {}, {"spo2": 0},
+                          {"dantrolene": 1.0}):
+            with self.assertRaises(ValueError):
+                ChaosEvent(
+                    "malignant_hyperthermia", at=0, duration=10,
+                    bed=0,
+                    malignant_hyperthermia={"drift": bad_drift},
+                )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "malignant_hyperthermia", at=0, duration=10, bed=0,
+                malignant_hyperthermia={
+                    "drift": {"heart_rate": 0.9},
+                    "recovery_rate": 0,
+                },
+            )
+        ev = ChaosEvent(
+            "malignant_hyperthermia", at=0, duration=10, bed=0,
+            malignant_hyperthermia={
+                "drift": {"heart_rate": 0.9, "spo2": -0.05}
+            },
+        )
+        self.assertEqual(
+            ev.malignant_hyperthermia,
+            {
+                "drift": {"heart_rate": 0.9, "spo2": -0.05},
+                "recovery_rate": 0.9,
+            },
+        )
+        ev = ChaosEvent(
+            "malignant_hyperthermia", at=0, duration=10, bed=0,
+            malignant_hyperthermia=self.MALIGNANT_HYPERTHERMIA,
+        )
+        self.assertEqual(
+            ev.malignant_hyperthermia, self.MALIGNANT_HYPERTHERMIA
+        )
+
+    def test_vitals_drift_while_in_malignant_hyperthermia(self):
+        ward = self._malignant_hyperthermia_ward()
+        snaps = [ward.tick() for _ in range(60)]
+        self.assertEqual(
+            snaps[3]["beds"][0]["malignant_hyperthermia_drift"], {}
+        )
+        self.assertEqual(
+            snaps[4]["beds"][0]["malignant_hyperthermia_drift"],
+            {"heart_rate": 0.9, "resp_rate": 0.22,
+             "spo2": -0.05, "systolic": 0.35,
+             "temperature": 0.05},
+        )
+        # 55 ticks of drift by t=59.
+        self.assertEqual(
+            snaps[58]["beds"][0]["malignant_hyperthermia_drift"],
+            {"heart_rate": 49.5, "resp_rate": 12.1,
+             "spo2": -2.75, "systolic": 19.25,
+             "temperature": 2.75},
+        )
+        self.assertEqual(snaps[58]["beds"][0]["heart_rate"],
+                         124.86)
+        self.assertEqual(snaps[58]["beds"][0]["resp_rate"],
+                         25.44)
+        self.assertEqual(snaps[58]["beds"][0]["spo2"], 93.42)
+        self.assertEqual(snaps[58]["beds"][0]["systolic"],
+                         129.55)
+        self.assertEqual(
+            snaps[58]["beds"][0]["temperature"], 39.62
+        )
+        self.assertTrue(
+            all(
+                s["beds"][1]["malignant_hyperthermia_drift"] == {}
+                for s in snaps
+            )
+        )
+        # NEWS2 at t=59: resp 3, spo2 1, heart rate 2,
+        # temperature 2 — score 8, high, red.
+        news2 = snaps[58]["beds"][0]["news2"]
+        self.assertEqual(news2["components"]["resp_rate"], 3)
+        self.assertEqual(news2["components"]["spo2"], 1)
+        self.assertEqual(news2["components"]["systolic"], 0)
+        self.assertEqual(news2["components"]["heart_rate"], 2)
+        self.assertEqual(
+            news2["components"]["temperature"], 2
+        )
+        self.assertEqual(news2["score"], 8)
+        self.assertEqual(news2["risk"], "high")
+        self.assertTrue(news2["red_score"])
+        detail = snaps[29]["malignant_hyperthermia"]["beds"][0]
+        self.assertTrue(detail["malignant_hyperthermia_active"])
+        self.assertEqual(detail["malignant_hyperthermia_until"], 60.0)
+        self.assertEqual(
+            detail["drift"],
+            {"heart_rate": 23.4, "resp_rate": 5.72,
+             "spo2": -1.3, "systolic": 9.1,
+             "temperature": 1.3},
+        )
+        self.assertTrue(detail["drifting"])
+        summary = snaps[29]["malignant_hyperthermia"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(summary["max_drift"], detail["drift"])
+
+    def test_malignant_hyperthermia_alarm(self):
+        ward = self._malignant_hyperthermia_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertNotIn(
+            "malignant_hyperthermia", snaps[3]["beds"][0]["alarms"]
+        )
+        self.assertIn(
+            "malignant_hyperthermia", snaps[4]["beds"][0]["alarms"]
+        )
+        self.assertIn(
+            "malignant_hyperthermia", snaps[58]["beds"][0]["alarms"]
+        )
+        self.assertNotIn(
+            "malignant_hyperthermia", snaps[59]["beds"][0]["alarms"]
+        )
+        self.assertTrue(
+            all(
+                "malignant_hyperthermia" not in s["beds"][1]["alarms"]
+                for s in snaps
+            )
+        )
+        history = list(ward.monitors[0].alarm_history)
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "malignant_hyperthermia"],
+            [{"alarm": "malignant_hyperthermia",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
+        # The hypermetabolic crisis trips fever,
+        # tachypnea, and tachycardia.
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "tachycardia"],
+            [{"alarm": "tachycardia", "raised_t": 47.0,
+              "cleared_t": 77.0}],
+        )
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "fever"],
+            [{"alarm": "fever", "raised_t": 38.0,
+              "cleared_t": 62.0}],
+        )
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "tachypnea"],
+            [{"alarm": "tachypnea", "raised_t": 45.0,
+              "cleared_t": 61.0}],
+        )
+
+    def test_drift_recovers_after_crisis_treated(self):
+        ward = self._malignant_hyperthermia_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        # Crisis treated at t=60: all five shrink 0.5
+        # a tick; temperature and spo2 gone at t=65,
+        # resp_rate at t=84, systolic at t=98, and
+        # heart_rate — the largest — at t=158.
+        self.assertEqual(
+            snaps[59]["beds"][0]["malignant_hyperthermia_drift"],
+            {"heart_rate": 49.0, "resp_rate": 11.6,
+             "spo2": -2.25, "systolic": 18.75,
+             "temperature": 2.25},
+        )
+        self.assertEqual(
+            snaps[64]["beds"][0]["malignant_hyperthermia_drift"],
+            {"heart_rate": 46.5, "resp_rate": 9.1,
+             "systolic": 16.25},
+        )
+        self.assertEqual(
+            snaps[83]["beds"][0]["malignant_hyperthermia_drift"],
+            {"heart_rate": 37.0, "systolic": 6.75},
+        )
+        self.assertEqual(
+            snaps[97]["beds"][0]["malignant_hyperthermia_drift"],
+            {"heart_rate": 30.0},
+        )
+        self.assertEqual(
+            snaps[157]["beds"][0]["malignant_hyperthermia_drift"], {}
+        )
+        self.assertFalse(
+            snaps[157]["malignant_hyperthermia"]["beds"][0]["drifting"]
+        )
+        self.assertEqual(
+            snaps[157]["malignant_hyperthermia"]["beds_drifting"], 0
+        )
+        self.assertEqual(
+            snaps[157]["malignant_hyperthermia"]["max_drift"], {}
+        )
+
+    def test_drift_clears_on_new_admission(self):
+        ward = Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "malignant_hyperthermia", at=5, duration=55,
+                    bed=0,
+                    malignant_hyperthermia=self.MALIGNANT_HYPERTHERMIA,
+                )
+            ],
+            seed=42,
+            cleaning_s=1.0,
+        )
+        for _ in range(30):
+            ward.tick()
+        m = ward.monitors[0]
+        self.assertEqual(
+            m.malignant_hyperthermia_drift,
+            {"heart_rate": 23.4, "resp_rate": 5.72,
+             "spo2": -1.3, "systolic": 9.1,
+             "temperature": 1.3},
+        )
+        ward.discharge(0)
+        ward.tick()
+        ward.admit(0, profile="stable")
+        self.assertEqual(m.malignant_hyperthermia_drift, {})
+
+    def test_malignant_hyperthermia_summary_and_endpoint(self):
+        ward = self._malignant_hyperthermia_ward()
+        snaps = [ward.tick() for _ in range(40)]
+        summary = snaps[39]["malignant_hyperthermia"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"heart_rate": 32.4, "resp_rate": 7.92,
+             "spo2": -1.8, "systolic": 12.6,
+             "temperature": 1.8},
+        )
+        server, port = serve_in_thread(ward)
+        try:
+            status, body = get(port, "/malignant-hyperthermia")
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                json.loads(body)["beds"][0]["drift"],
+                summary["max_drift"],
+            )
+            self.assertEqual(
+                json.loads(body)["beds_affected"], 1
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        partitioned = Ward(
+            beds=2,
+            chaos=[ChaosEvent("partition", at=1, duration=5)],
+            seed=4,
+        )
+        partitioned.tick()
+        server, port = serve_in_thread(partitioned)
+        try:
+            status, body = get(port, "/malignant-hyperthermia")
+            self.assertEqual(status, 503)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_websocket_carries_malignant_hyperthermia(self):
+        ward = self._malignant_hyperthermia_ward()
+        for _ in range(10):
+            ward.tick()  # t=10
+        server, port = serve_in_thread(ward)
+        try:
+            ws = WsClient(port)
+            try:
+                msg = json.loads(ws.read_until_opcode(1))
+                # Next tick t=11: one more drift step.
+                self.assertEqual(
+                    msg["malignant_hyperthermia"]["beds_affected"], 1
+                )
+                expected = {"heart_rate": 6.3,
+                            "resp_rate": 1.54,
+                            "spo2": -0.35,
+                            "systolic": 2.45,
+                            "temperature": 0.35}
+                self.assertEqual(
+                    msg["malignant_hyperthermia"]["beds"][0]["drift"],
+                    expected,
+                )
+                self.assertEqual(
+                    msg["beds"][0]["malignant_hyperthermia_drift"],
+                    expected,
+                )
+            finally:
+                ws.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_summary_reports_malignant_hyperthermia(self):
+        ward = self._malignant_hyperthermia_ward()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        with Recorder(path, ward.beds, ward.rate_hz,
+                      seed=42) as rec:
+            ward.recorder = rec
+            for _ in range(40):
+                ward.tick()
+        summary = summarize(path)
+        drift = {"heart_rate": 32.4, "resp_rate": 7.92,
+                 "spo2": -1.8, "systolic": 12.6,
+                 "temperature": 1.8}
+        self.assertEqual(
+            summary["malignant_hyperthermia"],
+            {
+                "beds_affected": 1,
+                "beds_drifting": 1,
+                "max_drift": drift,
+                "beds": {"0": drift},
+            },
+        )
+
+    def test_scenario_file_loads_and_runs(self):
+        cfg = load_scenario("scenarios/malignant-hyperthermia.json")
+        self.assertEqual(len(cfg["chaos"]), 1)
+        self.assertEqual(cfg["chaos"][0].type,
+                         "malignant_hyperthermia")
+        self.assertEqual(
+            cfg["chaos"][0].malignant_hyperthermia,
+            self.MALIGNANT_HYPERTHERMIA,
+        )
+        ward = build_ward(cfg, seed=42)
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertEqual(
+            snaps[58]["malignant_hyperthermia"]["beds_affected"], 1
+        )
+        self.assertEqual(
+            snaps[58]["malignant_hyperthermia"]["beds_drifting"], 1
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0]["malignant_hyperthermia_drift"],
+            {"heart_rate": 49.5, "resp_rate": 12.1,
+             "spo2": -2.75, "systolic": 19.25,
+             "temperature": 2.75},
+        )
+        self.assertEqual(
+            snaps[58]["beds"][1]["malignant_hyperthermia_drift"], {}
+        )
+        self.assertEqual(
+            snaps[157]["beds"][0]["malignant_hyperthermia_drift"], {}
+        )
+        self.assertEqual(
+            [a for a in ward.monitors[0].alarm_history
+             if a["alarm"] == "malignant_hyperthermia"],
+            [{"alarm": "malignant_hyperthermia",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
 
 
 if __name__ == "__main__":

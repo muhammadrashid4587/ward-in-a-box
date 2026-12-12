@@ -209,6 +209,9 @@ def load_scenario(path):
                         "diabetic_ketoacidosis"
                     ),
                     thyroid_storm=ev.get("thyroid_storm"),
+                    malignant_hyperthermia=ev.get(
+                        "malignant_hyperthermia"
+                    ),
                 )
             )
         except KeyError as e:

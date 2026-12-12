@@ -626,6 +626,31 @@ class Monitor:
         self.thyroid_storm_until = None
         self.thyroid_storm_cfg = None
         self.thyroid_storm_drift = {}
+        # Malignant hyperthermia: a triggering
+        # anaesthetic drives a hypermetabolic crisis until
+        # ``malignant_hyperthermia_until`` (elapsed seconds), with
+        # ``malignant_hyperthermia_cfg`` carrying the drift rates
+        # and the recovery rate. While it lasts the
+        # patient's true vitals drift by the configured
+        # rates — the temperature climbing fastest of
+        # any kind, the heart rate, systolic pressure,
+        # and respiratory rate climbing, the saturation
+        # slipping — a real crisis, not a sensor error — held
+        # in ``malignant_hyperthermia_drift`` per vital, in that
+        # vital's own units. Once dantrolene and
+        # cooling treat the crisis the drift shrinks
+        # back toward zero at
+        # the recovery rate, the patient stabilising on
+        # treatment. Only vitals with a non-zero drift
+        # are listed. The drift feeds the alarms and the
+        # NEWS2 score exactly like the
+        # diabetic-ketoacidosis drift does, and it is
+        # cleared on a new admission. There is no device
+        # to gate on — any patient can develop it — so
+        # it drifts whoever the event targets.
+        self.malignant_hyperthermia_until = None
+        self.malignant_hyperthermia_cfg = None
+        self.malignant_hyperthermia_drift = {}
         self.seq = 0
         # False until the ward admits this bed (scenario timeline); an
         # unadmitted bed emits no readings at all.
@@ -1525,6 +1550,36 @@ class Monitor:
             "drifting": bool(self.thyroid_storm_drift),
         }
 
+    def malignant_hyperthermia_detail(self, now):
+        """Per-bed malignant-hyperthermia state as plain JSON data.
+
+        ``malignant_hyperthermia_active`` is True while a
+        patient is in malignant hyperthermia, with when
+        dantrolene and cooling end the window; ``drift``
+        is how far each vital has moved from the
+        patient's walked vitals from the crisis, and
+        ``drifting`` is True while any vital is off —
+        including after the crisis is treated, while the
+        patient is still stabilising.
+        """
+        active = (
+            self.malignant_hyperthermia_until is not None
+            and now < self.malignant_hyperthermia_until
+        )
+        return {
+            "bed": self.bed_id,
+            "admitted": self.admitted,
+            "malignant_hyperthermia_active": active,
+            "malignant_hyperthermia_until": (
+                self.malignant_hyperthermia_until
+                if active else None
+            ),
+            "drift": dict(self.malignant_hyperthermia_drift),
+            "drifting": bool(
+                self.malignant_hyperthermia_drift
+            ),
+        }
+
     def stale_detail(self, now):
         """Per-bed stale-reading state as plain JSON data.
 
@@ -1828,6 +1883,7 @@ class Monitor:
         self.status_epilepticus_drift = {}
         self.diabetic_ketoacidosis_drift = {}
         self.thyroid_storm_drift = {}
+        self.malignant_hyperthermia_drift = {}
         self.power_went_dark = False
         self.power_dark_ticks = 0
         # A new admission starts with an empty network backlog:
@@ -2802,6 +2858,62 @@ class Monitor:
                         drift + step, 3
                     )
 
+    def _step_malignant_hyperthermia(self, now, dt=1.0):
+        """Grow or recover the malignant-hyperthermia drift.
+
+        Any patient can develop malignant hyperthermia
+        after a triggering anaesthetic, so there is no
+        device to gate on: while it lasts, each
+        configured vital drifts by its rate per second —
+        a real hypermetabolic crisis, not a sensor
+        error, so the alarms and the NEWS2 score see it
+        exactly like a patient genuinely in malignant
+        hyperthermia. Once dantrolene and cooling treat
+        the crisis the drift shrinks by the event's
+        ``recovery_rate`` per second until the patient
+        is back to their walked vitals. The drift is
+        pure arithmetic on dt — no RNG — so a seeded
+        run reproduces it exactly.
+        """
+        if self.malignant_hyperthermia_cfg is None:
+            return
+        cfg = self.malignant_hyperthermia_cfg
+        active = (
+            self.malignant_hyperthermia_until is not None
+            and now < self.malignant_hyperthermia_until
+        )
+        if active:
+            for vital, rate in cfg["drift"].items():
+                self.malignant_hyperthermia_drift[vital] = (
+                    round(
+                        self.malignant_hyperthermia_drift.get(
+                            vital, 0.0
+                        )
+                        + rate * dt,
+                        3,
+                    )
+                )
+        elif self.malignant_hyperthermia_drift:
+            step = cfg["recovery_rate"] * dt
+            for vital in list(
+                self.malignant_hyperthermia_drift
+            ):
+                drift = self.malignant_hyperthermia_drift[
+                    vital
+                ]
+                if abs(drift) <= step:
+                    self.malignant_hyperthermia_drift.pop(
+                        vital, None
+                    )
+                elif drift > 0:
+                    self.malignant_hyperthermia_drift[
+                        vital
+                    ] = round(drift - step, 3)
+                else:
+                    self.malignant_hyperthermia_drift[
+                        vital
+                    ] = round(drift + step, 3)
+
     def reported_signs(self):
         """The vitals as the sensor reports them: true vitals
         plus the accumulated drift bias, clamped inside the
@@ -2852,7 +2964,9 @@ class Monitor:
         walked vitals plus the diabetic-ketoacidosis
         drift the same way. A patient in thyroid storm
         reports the walked vitals plus the thyroid-storm
-        drift the same way."""
+        drift the same way. A patient in malignant
+        hyperthermia reports the walked vitals plus the
+        malignant-hyperthermia drift the same way."""
         out = {}
         for key, value in self.signs.items():
             lo, hi = PLAUSIBLE[key]
@@ -2878,6 +2992,9 @@ class Monitor:
                 key, 0.0
             )
             v += self.thyroid_storm_drift.get(key, 0.0)
+            v += self.malignant_hyperthermia_drift.get(
+                key, 0.0
+            )
             if key == "spo2" and self.oxygen_deficit > 0:
                 floor = (
                     self.oxygen_outage_cfg["floor"]
@@ -3166,6 +3283,14 @@ class Monitor:
         # into it.
         self._step_thyroid_storm(now, dt)
 
+        # Malignant hyperthermia takes hold before the
+        # reading is built, so this tick's reading,
+        # alarms, and NEWS2 score already carry the
+        # drift — and a patient treated with dantrolene
+        # and cooling climbs back just as fast. Any
+        # patient can develop it.
+        self._step_malignant_hyperthermia(now, dt)
+
         # Consciousness moves before the reading is built, so this
         # tick's reading, score, and snapshot already carry the new
         # level — a change is visible in the same tick it happens.
@@ -3242,6 +3367,9 @@ class Monitor:
             ),
             "thyroid_storm_drift": dict(
                 self.thyroid_storm_drift
+            ),
+            "malignant_hyperthermia_drift": dict(
+                self.malignant_hyperthermia_drift
             ),
             "labs_pending": self.labs.pending,
             **reported,
@@ -3461,6 +3589,20 @@ class Monitor:
             # their own).
             reading["alarms"] = reading["alarms"] + [
                 "thyroid_storm"
+            ]
+        if (
+            self.malignant_hyperthermia_until is not None
+            and now < self.malignant_hyperthermia_until
+        ):
+            # Malignant hyperthermia raises an alarm until
+            # dantrolene and cooling treat it — the crisis
+            # itself, not the drift it causes (the
+            # climbing heart rate, temperature, and
+            # respiratory rate trip the separate
+            # tachycardia, fever, and tachypnea alarms on
+            # their own).
+            reading["alarms"] = reading["alarms"] + [
+                "malignant_hyperthermia"
             ]
         # NEWS2 early-warning score for this tick's vitals. The
         # score is a parallel track to the alarm list: it never
