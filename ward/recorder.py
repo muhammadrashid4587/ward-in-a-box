@@ -175,6 +175,7 @@ def summarize(path):
     last_hyperkalemia = None
     last_status_epilepticus = None
     last_diabetic_ketoacidosis = None
+    last_thyroid_storm = None
     last_partition = None
     last_dropout = None
     last_stale = None
@@ -296,6 +297,10 @@ def summarize(path):
                 last_diabetic_ketoacidosis = obj[
                     "diabetic_ketoacidosis"
                 ]
+            if isinstance(
+                obj.get("thyroid_storm"), dict
+            ):
+                last_thyroid_storm = obj["thyroid_storm"]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
             if isinstance(obj.get("dropout"), dict):
@@ -1899,6 +1904,32 @@ def summarize(path):
                 ),
             }
             if last_diabetic_ketoacidosis is not None
+            else None
+        ),
+        # Thyroid-storm totals from the last tick: how
+        # many beds have a patient in thyroid storm, how
+        # many are drifting, the largest drift per
+        # vital, and each drifting bed's drift — so a
+        # run's thyroid storm and its clinical cost are
+        # visible without replaying every tick.
+        "thyroid_storm": (
+            {
+                "beds_affected": (
+                    last_thyroid_storm["beds_affected"]
+                ),
+                "beds_drifting": (
+                    last_thyroid_storm["beds_drifting"]
+                ),
+                "max_drift": last_thyroid_storm[
+                    "max_drift"
+                ],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_thyroid_storm["beds"]
+                    if b["drifting"]
+                },
+            }
+            if last_thyroid_storm is not None
             else None
         ),
     }

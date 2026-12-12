@@ -68,6 +68,7 @@ from ward.chaos import (
     validate_hyperkalemia,
     validate_status_epilepticus,
     validate_diabetic_ketoacidosis,
+    validate_thyroid_storm,
 )
 from ward.cli import build_ward, load_scenario, main
 from ward.discharge import DischargePlanner
@@ -33877,6 +33878,393 @@ class TestDiabeticKetoacidosisHooks(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+class TestThyroidStorm(unittest.TestCase):
+    # Thyroid storm: bed 0's patient is in thyroid
+    # storm from t=5 for 55 s — their heart rate climbs
+    # 0.9 bpm a tick, their temperature climbs 0.03 a
+    # tick, their systolic climbs 0.45 mmHg a tick,
+    # their respiratory rate climbs 0.18 a tick and
+    # their saturation falls 0.03 a tick while it
+    # lasts, then all five recover 0.5 a tick once beta
+    # blockade and antithyroid treatment bring the
+    # storm under control — and a thyroid_storm alarm
+    # raises until it does. Bed 1, not targeted, is
+    # untouched.
+    THYROID_STORM = {
+        "drift": {"heart_rate": 0.9, "resp_rate": 0.18,
+                  "spo2": -0.03, "systolic": 0.45,
+                  "temperature": 0.03},
+        "recovery_rate": 0.5,
+    }
+
+    def _thyroid_storm_ward(self):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "thyroid_storm",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    thyroid_storm=self.THYROID_STORM,
+                )
+            ],
+            seed=42,
+        )
+
+    def test_thyroid_storm_config_validation(self):
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "thyroid_storm", at=0, duration=10, bed=0,
+            )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "thyroid_storm", at=0, duration=10,
+                bed=0, thyroid_storm="storming",
+            )
+        with self.assertRaises(ValueError):
+            validate_thyroid_storm(None)
+        for bad_drift in (None, {}, {"spo2": 0},
+                          {"tsh": 1.0}):
+            with self.assertRaises(ValueError):
+                ChaosEvent(
+                    "thyroid_storm", at=0, duration=10,
+                    bed=0,
+                    thyroid_storm={"drift": bad_drift},
+                )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "thyroid_storm", at=0, duration=10, bed=0,
+                thyroid_storm={
+                    "drift": {"heart_rate": 0.9},
+                    "recovery_rate": 0,
+                },
+            )
+        ev = ChaosEvent(
+            "thyroid_storm", at=0, duration=10, bed=0,
+            thyroid_storm={
+                "drift": {"heart_rate": 0.9, "spo2": -0.03}
+            },
+        )
+        self.assertEqual(
+            ev.thyroid_storm,
+            {
+                "drift": {"heart_rate": 0.9, "spo2": -0.03},
+                "recovery_rate": 0.9,
+            },
+        )
+        ev = ChaosEvent(
+            "thyroid_storm", at=0, duration=10, bed=0,
+            thyroid_storm=self.THYROID_STORM,
+        )
+        self.assertEqual(
+            ev.thyroid_storm, self.THYROID_STORM
+        )
+
+    def test_vitals_drift_while_in_thyroid_storm(self):
+        ward = self._thyroid_storm_ward()
+        snaps = [ward.tick() for _ in range(60)]
+        self.assertEqual(
+            snaps[3]["beds"][0]["thyroid_storm_drift"], {}
+        )
+        self.assertEqual(
+            snaps[4]["beds"][0]["thyroid_storm_drift"],
+            {"heart_rate": 0.9, "resp_rate": 0.18,
+             "spo2": -0.03, "systolic": 0.45,
+             "temperature": 0.03},
+        )
+        # 55 ticks of drift by t=59.
+        self.assertEqual(
+            snaps[58]["beds"][0]["thyroid_storm_drift"],
+            {"heart_rate": 49.5, "resp_rate": 9.9,
+             "spo2": -1.65, "systolic": 24.75,
+             "temperature": 1.65},
+        )
+        self.assertEqual(snaps[58]["beds"][0]["heart_rate"],
+                         124.86)
+        self.assertEqual(snaps[58]["beds"][0]["resp_rate"],
+                         23.24)
+        self.assertEqual(snaps[58]["beds"][0]["spo2"], 94.52)
+        self.assertEqual(snaps[58]["beds"][0]["systolic"],
+                         135.05)
+        self.assertEqual(
+            snaps[58]["beds"][0]["temperature"], 38.52
+        )
+        self.assertTrue(
+            all(
+                s["beds"][1]["thyroid_storm_drift"] == {}
+                for s in snaps
+            )
+        )
+        # NEWS2 at t=59: resp 2, spo2 1, heart rate 2,
+        # temperature 1 — score 6, medium, not red.
+        news2 = snaps[58]["beds"][0]["news2"]
+        self.assertEqual(news2["components"]["resp_rate"], 2)
+        self.assertEqual(news2["components"]["spo2"], 1)
+        self.assertEqual(news2["components"]["systolic"], 0)
+        self.assertEqual(news2["components"]["heart_rate"], 2)
+        self.assertEqual(
+            news2["components"]["temperature"], 1
+        )
+        self.assertEqual(news2["score"], 6)
+        self.assertEqual(news2["risk"], "medium")
+        self.assertFalse(news2["red_score"])
+        detail = snaps[29]["thyroid_storm"]["beds"][0]
+        self.assertTrue(detail["thyroid_storm_active"])
+        self.assertEqual(detail["thyroid_storm_until"], 60.0)
+        self.assertEqual(
+            detail["drift"],
+            {"heart_rate": 23.4, "resp_rate": 4.68,
+             "spo2": -0.78, "systolic": 11.7,
+             "temperature": 0.78},
+        )
+        self.assertTrue(detail["drifting"])
+        summary = snaps[29]["thyroid_storm"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(summary["max_drift"], detail["drift"])
+
+    def test_thyroid_storm_alarm(self):
+        ward = self._thyroid_storm_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertNotIn(
+            "thyroid_storm", snaps[3]["beds"][0]["alarms"]
+        )
+        self.assertIn(
+            "thyroid_storm", snaps[4]["beds"][0]["alarms"]
+        )
+        self.assertIn(
+            "thyroid_storm", snaps[58]["beds"][0]["alarms"]
+        )
+        self.assertNotIn(
+            "thyroid_storm", snaps[59]["beds"][0]["alarms"]
+        )
+        self.assertTrue(
+            all(
+                "thyroid_storm" not in s["beds"][1]["alarms"]
+                for s in snaps
+            )
+        )
+        history = list(ward.monitors[0].alarm_history)
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "thyroid_storm"],
+            [{"alarm": "thyroid_storm",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
+        # The hypermetabolic crisis trips tachycardia
+        # and fever.
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "tachycardia"],
+            [{"alarm": "tachycardia", "raised_t": 47.0,
+              "cleared_t": 77.0}],
+        )
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "fever"],
+            [{"alarm": "fever", "raised_t": 59.0,
+              "cleared_t": 60.0}],
+        )
+
+    def test_drift_recovers_after_storm_controlled(self):
+        ward = self._thyroid_storm_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        # Storm controlled at t=60: all five shrink 0.5
+        # a tick; temperature and spo2 gone at t=63,
+        # resp_rate at t=79, systolic at t=109, and
+        # heart_rate — the largest — at t=158.
+        self.assertEqual(
+            snaps[59]["beds"][0]["thyroid_storm_drift"],
+            {"heart_rate": 49.0, "resp_rate": 9.4,
+             "spo2": -1.15, "systolic": 24.25,
+             "temperature": 1.15},
+        )
+        self.assertEqual(
+            snaps[62]["beds"][0]["thyroid_storm_drift"],
+            {"heart_rate": 47.5, "resp_rate": 7.9,
+             "systolic": 22.75},
+        )
+        self.assertEqual(
+            snaps[78]["beds"][0]["thyroid_storm_drift"],
+            {"heart_rate": 39.5, "systolic": 14.75},
+        )
+        self.assertEqual(
+            snaps[108]["beds"][0]["thyroid_storm_drift"],
+            {"heart_rate": 24.5},
+        )
+        self.assertEqual(
+            snaps[157]["beds"][0]["thyroid_storm_drift"], {}
+        )
+        self.assertFalse(
+            snaps[157]["thyroid_storm"]["beds"][0]["drifting"]
+        )
+        self.assertEqual(
+            snaps[157]["thyroid_storm"]["beds_drifting"], 0
+        )
+        self.assertEqual(
+            snaps[157]["thyroid_storm"]["max_drift"], {}
+        )
+
+    def test_drift_clears_on_new_admission(self):
+        ward = Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "thyroid_storm", at=5, duration=55,
+                    bed=0,
+                    thyroid_storm=self.THYROID_STORM,
+                )
+            ],
+            seed=42,
+            cleaning_s=1.0,
+        )
+        for _ in range(30):
+            ward.tick()
+        m = ward.monitors[0]
+        self.assertEqual(
+            m.thyroid_storm_drift,
+            {"heart_rate": 23.4, "resp_rate": 4.68,
+             "spo2": -0.78, "systolic": 11.7,
+             "temperature": 0.78},
+        )
+        ward.discharge(0)
+        ward.tick()
+        ward.admit(0, profile="stable")
+        self.assertEqual(m.thyroid_storm_drift, {})
+
+    def test_thyroid_storm_summary_and_endpoint(self):
+        ward = self._thyroid_storm_ward()
+        snaps = [ward.tick() for _ in range(40)]
+        summary = snaps[39]["thyroid_storm"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"heart_rate": 32.4, "resp_rate": 6.48,
+             "spo2": -1.08, "systolic": 16.2,
+             "temperature": 1.08},
+        )
+        server, port = serve_in_thread(ward)
+        try:
+            status, body = get(port, "/thyroid-storm")
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                json.loads(body)["beds"][0]["drift"],
+                summary["max_drift"],
+            )
+            self.assertEqual(
+                json.loads(body)["beds_affected"], 1
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        partitioned = Ward(
+            beds=2,
+            chaos=[ChaosEvent("partition", at=1, duration=5)],
+            seed=4,
+        )
+        partitioned.tick()
+        server, port = serve_in_thread(partitioned)
+        try:
+            status, body = get(port, "/thyroid-storm")
+            self.assertEqual(status, 503)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_websocket_carries_thyroid_storm(self):
+        ward = self._thyroid_storm_ward()
+        for _ in range(10):
+            ward.tick()  # t=10
+        server, port = serve_in_thread(ward)
+        try:
+            ws = WsClient(port)
+            try:
+                msg = json.loads(ws.read_until_opcode(1))
+                # Next tick t=11: one more drift step.
+                self.assertEqual(
+                    msg["thyroid_storm"]["beds_affected"], 1
+                )
+                expected = {"heart_rate": 6.3,
+                            "resp_rate": 1.26,
+                            "spo2": -0.21,
+                            "systolic": 3.15,
+                            "temperature": 0.21}
+                self.assertEqual(
+                    msg["thyroid_storm"]["beds"][0]["drift"],
+                    expected,
+                )
+                self.assertEqual(
+                    msg["beds"][0]["thyroid_storm_drift"],
+                    expected,
+                )
+            finally:
+                ws.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_summary_reports_thyroid_storm(self):
+        ward = self._thyroid_storm_ward()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        with Recorder(path, ward.beds, ward.rate_hz,
+                      seed=42) as rec:
+            ward.recorder = rec
+            for _ in range(40):
+                ward.tick()
+        summary = summarize(path)
+        drift = {"heart_rate": 32.4, "resp_rate": 6.48,
+                 "spo2": -1.08, "systolic": 16.2,
+                 "temperature": 1.08}
+        self.assertEqual(
+            summary["thyroid_storm"],
+            {
+                "beds_affected": 1,
+                "beds_drifting": 1,
+                "max_drift": drift,
+                "beds": {"0": drift},
+            },
+        )
+
+    def test_scenario_file_loads_and_runs(self):
+        cfg = load_scenario("scenarios/thyroid-storm.json")
+        self.assertEqual(len(cfg["chaos"]), 1)
+        self.assertEqual(cfg["chaos"][0].type,
+                         "thyroid_storm")
+        self.assertEqual(
+            cfg["chaos"][0].thyroid_storm,
+            self.THYROID_STORM,
+        )
+        ward = build_ward(cfg, seed=42)
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertEqual(
+            snaps[58]["thyroid_storm"]["beds_affected"], 1
+        )
+        self.assertEqual(
+            snaps[58]["thyroid_storm"]["beds_drifting"], 1
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0]["thyroid_storm_drift"],
+            {"heart_rate": 49.5, "resp_rate": 9.9,
+             "spo2": -1.65, "systolic": 24.75,
+             "temperature": 1.65},
+        )
+        self.assertEqual(
+            snaps[58]["beds"][1]["thyroid_storm_drift"], {}
+        )
+        self.assertEqual(
+            snaps[157]["beds"][0]["thyroid_storm_drift"], {}
+        )
+        self.assertEqual(
+            [a for a in ward.monitors[0].alarm_history
+             if a["alarm"] == "thyroid_storm"],
+            [{"alarm": "thyroid_storm",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
 
 
 if __name__ == "__main__":

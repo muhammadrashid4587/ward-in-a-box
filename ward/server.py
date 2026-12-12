@@ -264,6 +264,13 @@ def make_handler(ward):
                     200,
                     ward.diabetic_ketoacidosis_summary(),
                 )
+            elif path == "/thyroid-storm":
+                if ward.partitioned:
+                    self._send_json(503, {"error": "partitioned"})
+                    return
+                self._send_json(
+                    200, ward.thyroid_storm_summary()
+                )
             elif path == "/partition":
                 if ward.partitioned:
                     self._send_json(503, {"error": "partitioned"})
@@ -471,6 +478,9 @@ def make_handler(ward):
                         ),
                         "diabetic_ketoacidosis": (
                             ward.diabetic_ketoacidosis_summary()
+                        ),
+                        "thyroid_storm": (
+                            ward.thyroid_storm_summary()
                         ),
                         "partition": ward.partition_summary(),
                         "dropout": ward.dropout_summary(),

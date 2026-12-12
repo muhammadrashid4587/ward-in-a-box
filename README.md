@@ -50,7 +50,10 @@ breathing, and temperature all climb while their
 saturation falls, diabetic ketoacidosis that drives
 a patient's breathing fastest (Kussmaul breathing)
 while dehydration climbs their heart rate and drops
-their blood pressure, and lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
+their blood pressure, thyroid storm that drives a
+patient's heart rate, temperature, blood pressure,
+and breathing climbing while their saturation
+slips, and lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
 CLI runs a scenario file.
 
@@ -686,6 +689,25 @@ python3 -m ward.cli scenarios/status-epilepticus.json --seed 42
 # untouched
 python3 -m ward.cli scenarios/diabetic-ketoacidosis.json --seed 42
 
+# Thyroid storm: bed 0's patient is in thyroid storm
+# from 5 s to 60 s — a thyroid_storm alarm raises at
+# 5 s and clears at 60 s, the heart rate climbs
+# 0.9 bpm a tick to 49.5 by 59 s — reading 124.86,
+# tachycardia from 47 s — the temperature climbs
+# 0.03 a tick to 1.65 — reading 38.52, fever at 59 s
+# — the systolic climbs 0.45 a tick to 24.75 —
+# reading 135.05 — the respiratory rate climbs 0.18
+# a tick to 9.9 — reading 23.24 — and the saturation
+# falls 0.03 a tick to -1.65 — reading 94.52, score
+# 6 (medium) — then all five recover 0.5 a tick once
+# beta blockade and antithyroid treatment bring the
+# storm under control, the temperature and saturation
+# drift gone at 63 s, the respiratory-rate drift at
+# 79 s, the systolic at 109 s, and the heart rate
+# back to zero at 158 s, while bed 1, not targeted,
+# is untouched
+python3 -m ward.cli scenarios/thyroid-storm.json --seed 42
+
 # Hyperkalemia hooks: the same ward, with the
 # potassium climb starting at 5 s and potassium
 # being treated at 60 s also POSTed to a webhook
@@ -1043,6 +1065,14 @@ python3 -m ward.cli scenarios/example.json --seed 42
   diabetic-ketoacidosis event history and the
   diabetic-ketoacidosis hook totals, as JSON
   (503 while partitioned)
+- `GET /thyroid-storm` — per-bed thyroid-storm
+  state: whether the patient is in thyroid storm,
+  when bringing the storm under control ends the
+  window, and how far each vital has drifted from
+  the storm, plus ward totals — how many beds have a
+  patient in thyroid storm, how many beds are
+  drifting, and the largest drift per vital — as
+  JSON (503 while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -1244,7 +1274,8 @@ and the pulmonary-embolism summary from
 `/hyperkalemia`, and the status-epilepticus summary
 from `/status-epilepticus`, and the
 diabetic-ketoacidosis summary from
-`/diabetic-ketoacidosis`,
+`/diabetic-ketoacidosis`, and the thyroid-storm
+summary from `/thyroid-storm`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -1723,6 +1754,29 @@ Chaos types:
   beds. Once the gap closes the drift recovers at
   `recovery_rate` per second, the patient stabilising
   on treatment. See Diabetic ketoacidosis below.
+
+- `thyroid_storm` — a patient is in thyroid storm
+  for `duration` seconds; needs `"thyroid_storm"`, a
+  map with `"drift"` (a map of vital to drift rate
+  per second, required — for example
+  `{"heart_rate": 0.9, "resp_rate": 0.18,
+  "systolic": 0.45, "spo2": -0.03,
+  "temperature": 0.03}`), and `"recovery_rate"` (how
+  fast each vital's drift shrinks back per second
+  once beta blockade and antithyroid treatment bring
+  the storm under control, default the largest
+  absolute drift rate). While the storm lasts the
+  patient drifts: their true vitals move by the
+  configured rates per second, the alarms, the NEWS2
+  score, trend alerts, and escalations all respond,
+  and a `thyroid_storm` alarm raises until the storm
+  is controlled. Any patient can go into thyroid
+  storm — there is no device to be on, so no bed is
+  exempt — and which patient is affected is the
+  event's target beds. Once the storm is controlled
+  the drift recovers at `recovery_rate` per second,
+  the patient stabilising on treatment. See Thyroid
+  storm below.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -4864,6 +4918,90 @@ bed 0's ketoacidosis starts at 5 s and the anion
 gap closes at 60 s — POSTed to the configured
 webhook, with 2 hook deliveries invoked and 0
 failed against a stub server.
+
+## Thyroid storm
+
+A `thyroid_storm` chaos event puts a patient in
+thyroid storm for a window, so the patient
+deteriorates off a stable baseline:
+
+```json
+{"type": "thyroid_storm", "at": 5, "duration": 55,
+ "thyroid_storm": {"drift": {"heart_rate": 0.9,
+                             "resp_rate": 0.18,
+                             "systolic": 0.45,
+                             "spo2": -0.03,
+                             "temperature": 0.03},
+                   "recovery_rate": 0.5}}
+```
+
+Any patient can go into thyroid storm: there is no
+device to be on, so no patient flag gates the event
+— which patient is affected is the event's target
+beds, and a bed the event does not target is
+untouched. While the storm lasts, the patient's
+true vitals move by the configured `drift` rates
+per second — excess thyroid hormone drives a
+hypermetabolic crisis, so the heart rate climbs
+fastest as sinus tachycardia takes hold, the
+temperature climbs with the fever, the systolic
+pressure and respiratory rate climb, and the
+saturation slips slightly — so the tachycardia and
+fever alarms, the NEWS2 score, trend alerts, and
+escalations all respond exactly as they would to a
+patient genuinely in thyroid storm, and a
+`thyroid_storm` alarm raises the tick it starts and
+clears the tick the storm is brought under control.
+It is a real change, not a sensor error: the drift
+is added to the patient's walked vitals, like the
+diabetic-ketoacidosis drift, and the reported
+reading is still clamped inside the plausible
+envelope. Once beta blockade and antithyroid
+treatment bring the storm under control the drift
+shrinks back toward zero at `recovery_rate` per
+second, the patient stabilising on treatment. The
+drift is cleared on a new admission, like the oxygen
+deficit — and a storm still running starts drifting
+the new patient again from zero. Every reading
+carries its drift (`"thyroid_storm_drift"`), every
+snapshot carries a `"thyroid_storm"` object with
+the per-bed state — whether the patient is in
+thyroid storm, when bringing the storm under
+control ends the window, and how far each vital has
+drifted — and ward totals (how many beds have a
+patient in thyroid storm, how many beds are
+drifting, and the largest drift per vital), served
+on its own by `GET /thyroid-storm` and carried in
+every WebSocket frame, and the run summary
+(`--summary`) reports the same totals from the last
+tick. Two honest limitations, shared with diabetic
+ketoacidosis: the drift has no cap of its own — a
+very long storm keeps deteriorating the patient
+until it ends, and only the plausible-envelope
+clamp on the reported reading bounds it, so a
+scenario with a long window should use a modest
+rate — and there is no thyroid-hormone vital of its
+own, so the storm is visible only through the drift
+and the `thyroid_storm` alarm, not a lab number.
+See `scenarios/thyroid-storm.json` for a runnable
+example: over a seeded 220-tick run bed 0's patient
+is in thyroid storm from 5 s to 60 s, the
+`thyroid_storm` alarm raises at 5 s and clears at
+60 s, the heart rate climbs 0.9 bpm a tick to 49.5
+at 59 s — reading 124.86, with tachycardia raised
+at 47 s — the temperature climbs 0.03 a tick to
+1.65 — reading 38.52, with fever raised at 59 s and
+the NEWS2 temperature component at 1 — the systolic
+climbs 0.45 a tick to 24.75 — reading 135.05 — the
+respiratory rate climbs 0.18 a tick to 9.9 —
+reading 23.24 — and the saturation falls 0.03 a
+tick to -1.65 — reading 94.52, score 6 (medium) —
+then all five recover 0.5 a tick once the storm is
+controlled, the temperature and saturation drift
+gone at 63 s, the respiratory-rate drift at 79 s,
+the systolic at 109 s, and the heart rate back to
+zero at 158 s, while bed 1, not targeted, never
+drifts.
 
 ## Hyperkalemia hooks
 
@@ -8181,3 +8319,19 @@ the hook totals.
   totals in `GET /diabetic-ketoacidosis`, every
   snapshot, WebSocket frame, and the run summary)
   — done in v0.123.0
+- Thyroid storm (a chaos event that puts a patient
+  in thyroid storm for a window — the heart rate
+  climbs fastest, the temperature, systolic
+  pressure, and respiratory rate climb, and the
+  saturation slips by configured rates per second,
+  so the tachycardia and fever alarms, the NEWS2
+  score, trend alerts, and escalations all respond,
+  and a `thyroid_storm` alarm raises until beta
+  blockade and antithyroid treatment bring the storm
+  under control, with the drift recovering at a
+  configured rate once it is over; any patient can
+  go into it, so the event targets beds directly
+  with no device flag to gate on; in every snapshot,
+  WebSocket frame, a `GET /thyroid-storm` endpoint,
+  and the run summary)
+  — done in v0.124.0

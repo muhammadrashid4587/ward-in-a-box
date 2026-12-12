@@ -6,12 +6,13 @@ dialysis failures, cardiac arrests, sepsis deterioration, anaphylaxis,
 hemorrhage, cold exposure, heat exposure, smoke inhalation,
 opioid overdose, pulmonary embolism, stroke,
 hypoglycemia, hyperkalemia,
-status epilepticus, diabetic ketoacidosis."""
+status epilepticus, diabetic ketoacidosis,
+thyroid storm."""
 
 from .staffing import ROLES
 from .vitals import NORMAL, PLAUSIBLE
 
-VALID_TYPES = ("dropout", "alarm_storm", "stale", "partition", "discharge", "stockout", "sensor_drift", "staff_shortage", "bed_blocker", "oxygen_outage", "power_outage", "network_outage", "medication_stockout", "pump_failure", "lab_delay", "ventilator_failure", "dialysis_failure", "cardiac_arrest", "sepsis", "anaphylaxis", "hemorrhage", "cold_exposure", "heat_exposure", "smoke_inhalation", "opioid_overdose", "pulmonary_embolism", "stroke", "hypoglycemia", "hyperkalemia", "status_epilepticus", "diabetic_ketoacidosis")
+VALID_TYPES = ("dropout", "alarm_storm", "stale", "partition", "discharge", "stockout", "sensor_drift", "staff_shortage", "bed_blocker", "oxygen_outage", "power_outage", "network_outage", "medication_stockout", "pump_failure", "lab_delay", "ventilator_failure", "dialysis_failure", "cardiac_arrest", "sepsis", "anaphylaxis", "hemorrhage", "cold_exposure", "heat_exposure", "smoke_inhalation", "opioid_overdose", "pulmonary_embolism", "stroke", "hypoglycemia", "hyperkalemia", "status_epilepticus", "diabetic_ketoacidosis", "thyroid_storm")
 
 # Default readings a monitor buffers locally while the network is
 # down, per bed, before the oldest drops off — ten minutes at
@@ -787,6 +788,56 @@ def validate_diabetic_ketoacidosis(diabetic_ketoacidosis):
     }
 
 
+def validate_thyroid_storm(thyroid_storm):
+    """A thyroid-storm config: ``{"drift": ..., "recovery_rate": ...}``.
+
+    ``drift`` is required: a map of vital to drift rate per
+    second (see :func:`validate_drift`) — how fast the
+    patient's true vitals move once excess thyroid hormone
+    drives a hypermetabolic crisis: the heart rate climbs
+    fastest as sinus tachycardia takes hold, the
+    temperature climbs with the fever, the systolic
+    pressure and respiratory rate climb, and the
+    saturation slips slightly. ``recovery_rate`` is how
+    fast each vital's drift shrinks back toward zero per
+    second once beta blockade and antithyroid treatment
+    bring the storm under control — (default the largest
+    absolute drift rate) — a positive finite number. A
+    config with no drift does nothing at all, so it is
+    rejected. Which patient is affected is not part of
+    the config: any patient can go into thyroid storm,
+    so the event targets beds directly, with no device
+    flag to gate on — unlike a ventilator or dialysis
+    failure, there is no machine to be on.
+    """
+    if not isinstance(thyroid_storm, dict):
+        raise ValueError(
+            "thyroid_storm needs a "
+            "thyroid_storm config, got %r"
+            % (thyroid_storm,)
+        )
+    drift = validate_drift(thyroid_storm.get("drift"))
+    recovery_rate = thyroid_storm.get(
+        "recovery_rate", max(abs(r) for r in drift.values())
+    )
+    if (
+        not isinstance(recovery_rate, (int, float))
+        or isinstance(recovery_rate, bool)
+        or recovery_rate != recovery_rate
+        or recovery_rate in (float("inf"), float("-inf"))
+        or recovery_rate <= 0
+    ):
+        raise ValueError(
+            "thyroid_storm: recovery_rate must be a "
+            "positive finite number, got %r"
+            % (recovery_rate,)
+        )
+    return {
+        "drift": drift,
+        "recovery_rate": float(recovery_rate),
+    }
+
+
 def validate_lab_delay(lab):
     """A lab-delay config: ``{"name": ..., "delay_s": ...}``.
 
@@ -1520,9 +1571,29 @@ class ChaosEvent:
     close the anion gap the drift shrinks back toward
     zero at ``recovery_rate`` per second, the patient
     stabilising on treatment.
+    ``thyroid_storm`` needs ``thyroid_storm`` (see
+    :func:`validate_thyroid_storm`): excess thyroid
+    hormone drives a hypermetabolic crisis for the
+    window — so the heart rate climbs fastest, the
+    temperature, systolic pressure, and respiratory
+    rate climb, and the saturation slips: their true
+    vitals move by the configured ``drift`` rates per
+    second while the storm lasts, so the alarms, the
+    NEWS2 score, trend alerts, and escalations all
+    respond exactly as they would to a patient
+    genuinely in thyroid storm, and a
+    ``thyroid_storm`` alarm raises while it is
+    present. Any patient can go into it — there is no
+    device to be on, so no bed is exempt — and which
+    patient is affected is the event's target beds,
+    not a patient flag. Once beta blockade and
+    antithyroid treatment bring the storm under
+    control the drift shrinks back toward zero at
+    ``recovery_rate`` per second, the patient
+    stabilising on treatment.
     """
 
-    def __init__(self, type, at, duration=None, bed=None, beds=None, med=None, drift=None, shortage=None, reason=None, oxygen=None, power=None, network=None, medication=None, pump=None, lab=None, ventilator=None, dialysis=None, cardiac_arrest=None, sepsis=None, anaphylaxis=None, hemorrhage=None, cold_exposure=None, heat_exposure=None, smoke_inhalation=None, opioid_overdose=None, pulmonary_embolism=None, stroke=None, hypoglycemia=None, hyperkalemia=None, status_epilepticus=None, diabetic_ketoacidosis=None):
+    def __init__(self, type, at, duration=None, bed=None, beds=None, med=None, drift=None, shortage=None, reason=None, oxygen=None, power=None, network=None, medication=None, pump=None, lab=None, ventilator=None, dialysis=None, cardiac_arrest=None, sepsis=None, anaphylaxis=None, hemorrhage=None, cold_exposure=None, heat_exposure=None, smoke_inhalation=None, opioid_overdose=None, pulmonary_embolism=None, stroke=None, hypoglycemia=None, hyperkalemia=None, status_epilepticus=None, diabetic_ketoacidosis=None, thyroid_storm=None):
         if type not in VALID_TYPES:
             raise ValueError("unknown chaos type: %r" % type)
         if type == "stockout":
@@ -1575,6 +1646,10 @@ class ChaosEvent:
                     diabetic_ketoacidosis
                 )
             )
+        if type == "thyroid_storm":
+            thyroid_storm = validate_thyroid_storm(
+                thyroid_storm
+            )
         if type == "sensor_drift":
             drift = validate_drift(drift)
         if type == "staff_shortage":
@@ -1626,6 +1701,7 @@ class ChaosEvent:
         self.hyperkalemia = hyperkalemia
         self.status_epilepticus = status_epilepticus
         self.diabetic_ketoacidosis = diabetic_ketoacidosis
+        self.thyroid_storm = thyroid_storm
 
     @property
     def end(self):
@@ -2836,6 +2912,23 @@ class ChaosEngine:
                     m.diabetic_ketoacidosis_cfg = (
                         ev.diabetic_ketoacidosis
                     )
+            elif ev.type == "thyroid_storm":
+                # Excess thyroid hormone drives a storm
+                # for the window. The monitor holds the
+                # thyroid-storm end and the config; the
+                # drift itself grows and recovers in the
+                # monitor tick (see
+                # Monitor._step_thyroid_storm), with no
+                # device to gate on — any patient can go
+                # into thyroid storm, so every targeted
+                # bed drifts. An overlapping event only
+                # extends the window and refreshes the
+                # config, like the diabetic ketoacidosis
+                # above.
+                for b in ev.targets(ward):
+                    m = ward.monitors[b]
+                    m.thyroid_storm_until = ev.end
+                    m.thyroid_storm_cfg = ev.thyroid_storm
             elif ev.type == "dropout":
                 for b in ev.targets(ward):
                     ward.monitors[b].offline_until = ev.end
