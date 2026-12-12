@@ -63,7 +63,11 @@ their saturation and blood pressure fall and their
 heart rate climbs, adrenal crisis that drops a
 patient's blood pressure fastest of any kind while
 their heart rate, breathing, and temperature climb
-and their saturation slips, and lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
+and their saturation slips, cardiogenic shock that
+fails a patient's heart as a pump until their blood
+pressure, saturation, and temperature fall while
+their heart rate and breathing climb to compensate,
+and lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
 CLI runs a scenario file.
 
@@ -831,6 +835,26 @@ python3 -m ward.cli scenarios/adrenal-crisis.json --seed 42
 # a dead endpoint is logged, never fatal)
 python3 -m ward.cli scenarios/adrenal-crisis-hooks.json --seed 42
 
+# Cardiogenic shock: bed 0's patient is in
+# cardiogenic shock from 5 s to 60 s — a
+# cardiogenic_shock alarm raises at 5 s and clears
+# at 60 s, the systolic falls 0.5 a tick to -27.5
+# by 59 s — reading 82.8, hypotension from 56 s —
+# the heart rate climbs 0.6 bpm a tick to 33.0 —
+# reading 108.36 — the respiratory rate climbs
+# 0.22 a tick to 12.1 — reading 25.44, tachypnea
+# from 45 s — the saturation falls 0.08 a tick to
+# -4.4 — reading 91.77 — and the temperature falls
+# 0.015 a tick to -0.825 — reading 36.04, score 9
+# (high) — then all five recover 0.5 a tick once
+# inotrope support and reperfusion stabilise the
+# pump, the temperature drift gone at 61 s, the
+# saturation drift at 68 s, the respiratory-rate
+# drift at 84 s, the systolic at 114 s, and the
+# heart rate back to zero at 125 s, while bed 1,
+# not targeted, is untouched
+python3 -m ward.cli scenarios/cardiogenic-shock.json --seed 42
+
 # Stale-reading hooks: bed 0's monitor freezes on its last
 # reading from 5 s to 35 s — every tick in the window repeats
 # the t=4 s reading, flagged stale, while bed 1 keeps ticking
@@ -1212,6 +1236,16 @@ python3 -m ward.cli scenarios/example.json --seed 42
   adrenal-crisis event history and the
   adrenal-crisis hook totals, as JSON
   (503 while partitioned)
+- `GET /cardiogenic-shock` — per-bed
+  cardiogenic-shock state: whether the patient
+  is in cardiogenic shock, when inotrope support
+  and reperfusion end the window,
+  and how far each vital has drifted from the
+  shock, plus ward totals — how many beds have a
+  patient in cardiogenic shock, how many
+  beds are drifting, and the
+  largest drift per vital — as JSON
+  (503 while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -1418,7 +1452,9 @@ summary from `/thyroid-storm`, and the
 malignant-hyperthermia summary from
 `/malignant-hyperthermia`, the tension-pneumothorax
 summary from `/tension-pneumothorax`, the
-adrenal-crisis summary from `/adrenal-crisis`,
+adrenal-crisis summary from `/adrenal-crisis`, the
+cardiogenic-shock summary from
+`/cardiogenic-shock`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -1994,6 +2030,31 @@ Chaos types:
   treated the drift recovers at `recovery_rate` per
   second, the patient stabilising on treatment. See
   Adrenal crisis below.
+
+- `cardiogenic_shock` — a patient is in
+  cardiogenic shock for `duration` seconds;
+  needs `"cardiogenic_shock"`, a map with
+  `"drift"` (a map of vital to drift rate per
+  second, required — for example
+  `{"heart_rate": 0.6, "resp_rate": 0.22,
+  "systolic": -0.5, "spo2": -0.08,
+  "temperature": -0.015}`), and `"recovery_rate"`
+  (how fast each vital's drift shrinks back per
+  second once inotrope support and reperfusion
+  stabilise the pump, default the largest
+  absolute drift rate). While
+  the shock lasts the patient drifts: their true
+  vitals move by the configured rates per second,
+  the alarms, the NEWS2 score, trend alerts, and
+  escalations all respond, and a
+  `cardiogenic_shock` alarm raises until it is
+  treated. Any patient can go into cardiogenic
+  shock — there is no device to be on, so no
+  bed is exempt — and which patient is affected is
+  the event's target beds. Once the shock is
+  treated the drift recovers at `recovery_rate` per
+  second, the patient stabilising on treatment. See
+  Cardiogenic shock below.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -5763,6 +5824,98 @@ at 60 s — POSTed to the configured webhook, with 2
 hook deliveries invoked and 0 failed against a stub
 server.
 
+## Cardiogenic shock
+
+A `cardiogenic_shock` chaos event puts a
+patient in cardiogenic shock for a window, so
+the patient deteriorates off a stable baseline:
+
+```json
+{"type": "cardiogenic_shock", "at": 5,
+ "duration": 55,
+ "cardiogenic_shock": {"drift": {"heart_rate": 0.6,
+                             "resp_rate": 0.22,
+                             "systolic": -0.5,
+                             "spo2": -0.08,
+                             "temperature": -0.015},
+                   "recovery_rate": 0.5}}
+```
+
+Any patient can go into cardiogenic shock:
+there is no device to be on, so no patient flag
+gates the event — which patient is affected is the
+event's target beds, and a bed the event does not
+target is untouched. While the shock lasts, the
+patient's true vitals move by the configured
+`drift` rates per second — a failing heart can no
+longer maintain cardiac output, so the systolic
+pressure falls, the heart rate and respiratory
+rate climb to compensate, the saturation falls as
+the lungs congest, and the temperature falls as
+the peripheries shut down cool and clammy — so
+the hypotension and tachypnea alarms, the
+NEWS2 score, trend alerts, and escalations all
+respond exactly as they would to a patient
+genuinely in cardiogenic shock, and a
+`cardiogenic_shock` alarm raises the tick it
+starts and clears the tick inotrope support and
+reperfusion stabilise the pump. It is a real
+change, not a sensor error: the drift is added to
+the patient's walked vitals, like the
+adrenal-crisis drift, and the reported
+reading is still clamped inside the plausible
+envelope. Once inotrope support and reperfusion
+stabilise the pump the drift shrinks
+back toward zero at `recovery_rate` per second, the
+patient stabilising on treatment. The drift is
+cleared on a new admission, like the oxygen deficit
+— and a shock still running starts drifting the
+new patient again from zero. Every reading carries
+its drift (`"cardiogenic_shock_drift"`), every
+snapshot carries a `"cardiogenic_shock"` object
+with the per-bed state — whether the patient is
+in cardiogenic shock, when inotrope support and
+reperfusion end the window, and how
+far each vital has drifted — and ward totals (how
+many beds have a patient in cardiogenic shock, how
+many beds are drifting, and the largest drift per
+vital), served on its own
+by `GET /cardiogenic-shock` and carried in
+every WebSocket frame, and the run summary
+(`--summary`) reports the same totals from the last
+tick. Two honest limitations, shared with adrenal
+crisis: the drift has no cap of its own — a very
+long shock keeps deteriorating the patient until
+it ends, and only the plausible-envelope clamp on
+the reported reading bounds it, so a scenario with
+a long window should use a modest rate — and there
+is no cardiac-output or lactate vital of
+its own, so the shock is visible only through the
+drift and the `cardiogenic_shock` alarm, not a
+pump number. See
+`scenarios/cardiogenic-shock.json` for a
+runnable example: over a seeded 220-tick run bed 0's
+patient is in cardiogenic shock from 5 s to
+60 s, the `cardiogenic_shock` alarm raises at
+5 s and clears at 60 s, the systolic
+falls 0.5 a tick to -27.5 at 59 s — reading
+82.8, with hypotension first raised at 56 s and
+the NEWS2 systolic component at 3 — the heart rate
+climbs 0.6 bpm a tick to 33.0 — reading 108.36 —
+the respiratory rate climbs 0.22 a tick to 12.1 —
+reading 25.44, with tachypnea raised at 45 s —
+the saturation falls 0.08 a tick to -4.4 —
+reading 91.77 — and the temperature falls 0.015 a
+tick to -0.825 — reading 36.04, score 9 (high) —
+then all five
+recover 0.5 a tick once inotrope support and
+reperfusion stabilise the pump, the
+temperature drift gone at 61 s, the saturation
+drift at 68 s, the respiratory-rate drift at
+84 s, the systolic at 114 s, and the heart rate back to
+zero at 125 s, while bed 1, not targeted, never
+drifts.
+
 ## Hyperkalemia hooks
 
 A patient's serum potassium climbing is the moment
@@ -9203,3 +9356,21 @@ the hook totals.
   totals in `GET /adrenal-crisis`, every
   snapshot, WebSocket frame, and the run summary)
   — done in v0.131.0
+- Cardiogenic shock (a chaos event that puts a
+  patient in cardiogenic shock for a window —
+  the systolic pressure, saturation, and
+  temperature fall, and the heart rate and
+  respiratory rate climb to compensate by
+  configured rates per second, so the hypotension
+  and tachypnea alarms, the NEWS2
+  score, trend alerts, and escalations all respond,
+  and a `cardiogenic_shock` alarm raises until
+  inotrope support and reperfusion stabilise
+  the pump, with the drift recovering at a
+  configured rate once it is
+  over; any patient can develop it, so the event
+  targets beds directly with no device flag to gate
+  on; in every snapshot, WebSocket frame, a
+  `GET /cardiogenic-shock` endpoint, and the
+  run summary)
+  — done in v0.132.0

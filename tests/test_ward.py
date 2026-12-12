@@ -76,6 +76,7 @@ from ward.chaos import (
     validate_malignant_hyperthermia,
     validate_tension_pneumothorax,
     validate_adrenal_crisis,
+    validate_cardiogenic_shock,
 )
 from ward.cli import build_ward, load_scenario, main
 from ward.discharge import DischargePlanner
@@ -37089,3 +37090,397 @@ class TestAdrenalCrisisHooks(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCardiogenicShock(unittest.TestCase):
+    # Cardiogenic shock: bed 0's patient is in
+    # cardiogenic shock from t=5 for 55 s — their
+    # systolic falls 0.5 mmHg a tick as the failing
+    # heart loses output, their heart rate climbs
+    # 0.6 bpm a tick and their respiratory rate
+    # 0.22 a tick to compensate, their saturation
+    # falls 0.08 a tick as the lungs congest and
+    # their temperature falls 0.015 a tick as the
+    # peripheries shut down while it lasts, then all
+    # five recover 0.5 a tick once inotrope support
+    # and reperfusion stabilise the pump — and a
+    # cardiogenic_shock alarm raises until they do.
+    # Bed 1, not targeted, is untouched.
+    CARDIOGENIC_SHOCK = {
+        "drift": {"heart_rate": 0.6, "resp_rate": 0.22,
+                  "spo2": -0.08, "systolic": -0.5,
+                  "temperature": -0.015},
+        "recovery_rate": 0.5,
+    }
+
+    def _cardiogenic_shock_ward(self):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "cardiogenic_shock",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    cardiogenic_shock=self.CARDIOGENIC_SHOCK,
+                )
+            ],
+            seed=42,
+        )
+
+    def test_cardiogenic_shock_config_validation(self):
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "cardiogenic_shock", at=0, duration=10, bed=0,
+            )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "cardiogenic_shock", at=0, duration=10,
+                bed=0, cardiogenic_shock="collapsed",
+            )
+        with self.assertRaises(ValueError):
+            validate_cardiogenic_shock(None)
+        for bad_drift in (None, {}, {"spo2": 0},
+                          {"cardiac_output": 1.0}):
+            with self.assertRaises(ValueError):
+                ChaosEvent(
+                    "cardiogenic_shock", at=0, duration=10,
+                    bed=0,
+                    cardiogenic_shock={"drift": bad_drift},
+                )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "cardiogenic_shock", at=0, duration=10, bed=0,
+                cardiogenic_shock={
+                    "drift": {"systolic": -0.5},
+                    "recovery_rate": 0,
+                },
+            )
+        ev = ChaosEvent(
+            "cardiogenic_shock", at=0, duration=10, bed=0,
+            cardiogenic_shock={
+                "drift": {"heart_rate": 0.6, "systolic": -0.5}
+            },
+        )
+        self.assertEqual(
+            ev.cardiogenic_shock,
+            {
+                "drift": {"heart_rate": 0.6, "systolic": -0.5},
+                "recovery_rate": 0.6,
+            },
+        )
+        ev = ChaosEvent(
+            "cardiogenic_shock", at=0, duration=10, bed=0,
+            cardiogenic_shock=self.CARDIOGENIC_SHOCK,
+        )
+        self.assertEqual(
+            ev.cardiogenic_shock, self.CARDIOGENIC_SHOCK
+        )
+
+    def test_vitals_drift_while_in_cardiogenic_shock(self):
+        ward = self._cardiogenic_shock_ward()
+        snaps = [ward.tick() for _ in range(60)]
+        self.assertEqual(
+            snaps[3]["beds"][0]["cardiogenic_shock_drift"], {}
+        )
+        self.assertEqual(
+            snaps[4]["beds"][0]["cardiogenic_shock_drift"],
+            {"heart_rate": 0.6, "resp_rate": 0.22,
+             "spo2": -0.08, "systolic": -0.5,
+             "temperature": -0.015},
+        )
+        # 55 ticks of drift by t=59.
+        self.assertEqual(
+            snaps[58]["beds"][0]["cardiogenic_shock_drift"],
+            {"heart_rate": 33.0, "resp_rate": 12.1,
+             "spo2": -4.4, "systolic": -27.5,
+             "temperature": -0.825},
+        )
+        self.assertEqual(snaps[58]["beds"][0]["heart_rate"],
+                         108.36)
+        self.assertEqual(snaps[58]["beds"][0]["resp_rate"],
+                         25.44)
+        self.assertEqual(snaps[58]["beds"][0]["spo2"], 91.77)
+        self.assertEqual(snaps[58]["beds"][0]["systolic"],
+                         82.8)
+        self.assertEqual(
+            snaps[58]["beds"][0]["temperature"], 36.04
+        )
+        self.assertTrue(
+            all(
+                s["beds"][1]["cardiogenic_shock_drift"] == {}
+                for s in snaps
+            )
+        )
+        # NEWS2 at t=59: resp 3, systolic 3, spo2 2,
+        # heart rate 1 — score 9, high, red.
+        news2 = snaps[58]["beds"][0]["news2"]
+        self.assertEqual(news2["components"]["resp_rate"], 3)
+        self.assertEqual(news2["components"]["spo2"], 2)
+        self.assertEqual(news2["components"]["systolic"], 3)
+        self.assertEqual(news2["components"]["heart_rate"], 1)
+        self.assertEqual(
+            news2["components"]["temperature"], 0
+        )
+        self.assertEqual(news2["score"], 9)
+        self.assertEqual(news2["risk"], "high")
+        self.assertTrue(news2["red_score"])
+        detail = snaps[29]["cardiogenic_shock"]["beds"][0]
+        self.assertTrue(detail["cardiogenic_shock_active"])
+        self.assertEqual(detail["cardiogenic_shock_until"], 60.0)
+        self.assertEqual(
+            detail["drift"],
+            {"heart_rate": 15.6, "resp_rate": 5.72,
+             "spo2": -2.08, "systolic": -13.0,
+             "temperature": -0.39},
+        )
+        self.assertTrue(detail["drifting"])
+        summary = snaps[29]["cardiogenic_shock"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(summary["max_drift"], detail["drift"])
+
+    def test_cardiogenic_shock_alarm(self):
+        ward = self._cardiogenic_shock_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertNotIn(
+            "cardiogenic_shock", snaps[3]["beds"][0]["alarms"]
+        )
+        self.assertIn(
+            "cardiogenic_shock", snaps[4]["beds"][0]["alarms"]
+        )
+        self.assertIn(
+            "cardiogenic_shock", snaps[58]["beds"][0]["alarms"]
+        )
+        self.assertNotIn(
+            "cardiogenic_shock", snaps[59]["beds"][0]["alarms"]
+        )
+        self.assertTrue(
+            all(
+                "cardiogenic_shock" not in s["beds"][1]["alarms"]
+                for s in snaps
+            )
+        )
+        history = list(ward.monitors[0].alarm_history)
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "cardiogenic_shock"],
+            [{"alarm": "cardiogenic_shock",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
+        # The lost output trips tachypnea as the lungs
+        # congest and hypotension as the pressure falls.
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "hypotension"],
+            [{"alarm": "hypotension", "raised_t": 56.0,
+              "cleared_t": 71.0}],
+        )
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "tachypnea"],
+            [{"alarm": "tachypnea", "raised_t": 45.0,
+              "cleared_t": 61.0}],
+        )
+
+    def test_drift_recovers_after_shock_treated(self):
+        ward = self._cardiogenic_shock_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        # Shock treated at t=60: all five shrink 0.5
+        # a tick; temperature gone at t=61, spo2 at
+        # t=68, resp_rate at t=84, systolic at t=114,
+        # and heart_rate — the largest — at t=125.
+        self.assertEqual(
+            snaps[59]["beds"][0]["cardiogenic_shock_drift"],
+            {"heart_rate": 32.5, "resp_rate": 11.6,
+             "spo2": -3.9, "systolic": -27.0,
+             "temperature": -0.325},
+        )
+        self.assertEqual(
+            snaps[60]["beds"][0]["cardiogenic_shock_drift"],
+            {"heart_rate": 32.0, "resp_rate": 11.1,
+             "spo2": -3.4, "systolic": -26.5},
+        )
+        self.assertEqual(
+            snaps[67]["beds"][0]["cardiogenic_shock_drift"],
+            {"heart_rate": 28.5, "resp_rate": 7.6,
+             "systolic": -23.0},
+        )
+        self.assertEqual(
+            snaps[83]["beds"][0]["cardiogenic_shock_drift"],
+            {"heart_rate": 20.5, "systolic": -15.0},
+        )
+        self.assertEqual(
+            snaps[113]["beds"][0]["cardiogenic_shock_drift"],
+            {"heart_rate": 5.5},
+        )
+        self.assertEqual(
+            snaps[124]["beds"][0]["cardiogenic_shock_drift"], {}
+        )
+        self.assertFalse(
+            snaps[124]["cardiogenic_shock"]["beds"][0]["drifting"]
+        )
+        self.assertEqual(
+            snaps[124]["cardiogenic_shock"]["beds_drifting"], 0
+        )
+        self.assertEqual(
+            snaps[124]["cardiogenic_shock"]["max_drift"], {}
+        )
+
+    def test_drift_clears_on_new_admission(self):
+        ward = Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "cardiogenic_shock", at=5, duration=55,
+                    bed=0,
+                    cardiogenic_shock=self.CARDIOGENIC_SHOCK,
+                )
+            ],
+            seed=42,
+            cleaning_s=1.0,
+        )
+        for _ in range(30):
+            ward.tick()
+        m = ward.monitors[0]
+        self.assertEqual(
+            m.cardiogenic_shock_drift,
+            {"heart_rate": 15.6, "resp_rate": 5.72,
+             "spo2": -2.08, "systolic": -13.0,
+             "temperature": -0.39},
+        )
+        ward.discharge(0)
+        ward.tick()
+        ward.admit(0, profile="stable")
+        self.assertEqual(m.cardiogenic_shock_drift, {})
+
+    def test_cardiogenic_shock_summary_and_endpoint(self):
+        ward = self._cardiogenic_shock_ward()
+        snaps = [ward.tick() for _ in range(40)]
+        summary = snaps[39]["cardiogenic_shock"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"heart_rate": 21.6, "resp_rate": 7.92,
+             "spo2": -2.88, "systolic": -18.0,
+             "temperature": -0.54},
+        )
+        server, port = serve_in_thread(ward)
+        try:
+            status, body = get(port, "/cardiogenic-shock")
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                json.loads(body)["beds"][0]["drift"],
+                summary["max_drift"],
+            )
+            self.assertEqual(
+                json.loads(body)["beds_affected"], 1
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        partitioned = Ward(
+            beds=2,
+            chaos=[ChaosEvent("partition", at=1, duration=5)],
+            seed=4,
+        )
+        partitioned.tick()
+        server, port = serve_in_thread(partitioned)
+        try:
+            status, body = get(port, "/cardiogenic-shock")
+            self.assertEqual(status, 503)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_websocket_carries_cardiogenic_shock(self):
+        ward = self._cardiogenic_shock_ward()
+        for _ in range(10):
+            ward.tick()  # t=10
+        server, port = serve_in_thread(ward)
+        try:
+            ws = WsClient(port)
+            try:
+                msg = json.loads(ws.read_until_opcode(1))
+                # Next tick t=11: one more drift step.
+                self.assertEqual(
+                    msg["cardiogenic_shock"]["beds_affected"], 1
+                )
+                expected = {"heart_rate": 4.2,
+                            "resp_rate": 1.54,
+                            "spo2": -0.56,
+                            "systolic": -3.5,
+                            "temperature": -0.105}
+                self.assertEqual(
+                    msg["cardiogenic_shock"]["beds"][0]["drift"],
+                    expected,
+                )
+                self.assertEqual(
+                    msg["beds"][0]["cardiogenic_shock_drift"],
+                    expected,
+                )
+            finally:
+                ws.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_summary_reports_cardiogenic_shock(self):
+        ward = self._cardiogenic_shock_ward()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        with Recorder(path, ward.beds, ward.rate_hz,
+                      seed=42) as rec:
+            ward.recorder = rec
+            for _ in range(40):
+                ward.tick()
+        summary = summarize(path)
+        drift = {"heart_rate": 21.6, "resp_rate": 7.92,
+                 "spo2": -2.88, "systolic": -18.0,
+                 "temperature": -0.54}
+        self.assertEqual(
+            summary["cardiogenic_shock"],
+            {
+                "beds_affected": 1,
+                "beds_drifting": 1,
+                "max_drift": drift,
+                "beds": {"0": drift},
+            },
+        )
+
+    def test_scenario_file_loads_and_runs(self):
+        cfg = load_scenario("scenarios/cardiogenic-shock.json")
+        self.assertEqual(len(cfg["chaos"]), 1)
+        self.assertEqual(cfg["chaos"][0].type,
+                         "cardiogenic_shock")
+        self.assertEqual(
+            cfg["chaos"][0].cardiogenic_shock,
+            self.CARDIOGENIC_SHOCK,
+        )
+        ward = build_ward(cfg, seed=42)
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertEqual(
+            snaps[58]["cardiogenic_shock"]["beds_affected"], 1
+        )
+        self.assertEqual(
+            snaps[58]["cardiogenic_shock"]["beds_drifting"], 1
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0]["cardiogenic_shock_drift"],
+            {"heart_rate": 33.0, "resp_rate": 12.1,
+             "spo2": -4.4, "systolic": -27.5,
+             "temperature": -0.825},
+        )
+        self.assertEqual(
+            snaps[58]["beds"][1]["cardiogenic_shock_drift"], {}
+        )
+        self.assertEqual(
+            snaps[124]["beds"][0]["cardiogenic_shock_drift"], {}
+        )
+        self.assertEqual(
+            [a for a in ward.monitors[0].alarm_history
+             if a["alarm"] == "cardiogenic_shock"],
+            [{"alarm": "cardiogenic_shock",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )

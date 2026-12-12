@@ -179,6 +179,7 @@ def summarize(path):
     last_malignant_hyperthermia = None
     last_tension_pneumothorax = None
     last_adrenal_crisis = None
+    last_cardiogenic_shock = None
     last_partition = None
     last_dropout = None
     last_stale = None
@@ -321,6 +322,12 @@ def summarize(path):
             ):
                 last_adrenal_crisis = obj[
                     "adrenal_crisis"
+                ]
+            if isinstance(
+                obj.get("cardiogenic_shock"), dict
+            ):
+                last_cardiogenic_shock = obj[
+                    "cardiogenic_shock"
                 ]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
@@ -2118,6 +2125,33 @@ def summarize(path):
                 ),
             }
             if last_adrenal_crisis is not None
+            else None
+        ),
+        # Cardiogenic-shock totals from the last tick:
+        # how many beds have a patient in cardiogenic
+        # shock, how many are drifting, the largest
+        # drift per vital, and each drifting bed's
+        # drift — so a run's cardiogenic shock and its
+        # clinical cost are visible without replaying
+        # every tick.
+        "cardiogenic_shock": (
+            {
+                "beds_affected": (
+                    last_cardiogenic_shock["beds_affected"]
+                ),
+                "beds_drifting": (
+                    last_cardiogenic_shock["beds_drifting"]
+                ),
+                "max_drift": last_cardiogenic_shock[
+                    "max_drift"
+                ],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_cardiogenic_shock["beds"]
+                    if b["drifting"]
+                },
+            }
+            if last_cardiogenic_shock is not None
             else None
         ),
     }
