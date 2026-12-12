@@ -229,6 +229,9 @@ def load_scenario(path):
                     pericardial_tamponade=ev.get(
                         "pericardial_tamponade"
                     ),
+                    asthma_exacerbation=ev.get(
+                        "asthma_exacerbation"
+                    ),
                 )
             )
         except KeyError as e:

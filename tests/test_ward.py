@@ -80,6 +80,7 @@ from ward.chaos import (
     validate_adrenal_crisis,
     validate_cardiogenic_shock,
     validate_pericardial_tamponade,
+    validate_asthma_exacerbation,
 )
 from ward.cli import build_ward, load_scenario, main
 from ward.discharge import DischargePlanner
@@ -38774,3 +38775,477 @@ class TestPericardialTamponadeHooks(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+class TestAsthmaExacerbation(unittest.TestCase):
+    # Asthma exacerbation: bed 0's patient is in a
+    # severe asthma exacerbation from t=5 for 55 s —
+    # their respiratory rate climbs 0.35 a tick
+    # (fastest of any kind) as narrowed airways
+    # obstruct airflow, their saturation falls 0.18
+    # a tick, their heart rate climbs 0.65 bpm a
+    # tick, their systolic climbs 0.3 a tick, and
+    # their temperature edges up 0.01 a tick while
+    # it lasts, then all five recover 0.5 a tick
+    # once bronchodilators and steroids open the
+    # airways — and an asthma_exacerbation alarm
+    # raises until they do. Bed 1, not targeted, is
+    # untouched.
+    ASTHMA_EXACERBATION = {
+        "drift": {"heart_rate": 0.65, "resp_rate": 0.35,
+                  "spo2": -0.18, "systolic": 0.3,
+                  "temperature": 0.01},
+        "recovery_rate": 0.5,
+    }
+
+    def _asthma_exacerbation_ward(self):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "asthma_exacerbation",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    asthma_exacerbation=(
+                        self.ASTHMA_EXACERBATION
+                    ),
+                )
+            ],
+            seed=42,
+        )
+
+    def test_asthma_exacerbation_config_validation(self):
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "asthma_exacerbation", at=0, duration=10,
+                bed=0,
+            )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "asthma_exacerbation", at=0, duration=10,
+                bed=0, asthma_exacerbation="narrowed",
+            )
+        with self.assertRaises(ValueError):
+            validate_asthma_exacerbation(None)
+        for bad_drift in (None, {}, {"spo2": 0},
+                          {"airflow": 1.0}):
+            with self.assertRaises(ValueError):
+                ChaosEvent(
+                    "asthma_exacerbation", at=0,
+                    duration=10, bed=0,
+                    asthma_exacerbation={
+                        "drift": bad_drift
+                    },
+                )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "asthma_exacerbation", at=0, duration=10,
+                bed=0,
+                asthma_exacerbation={
+                    "drift": {"resp_rate": 0.35},
+                    "recovery_rate": 0,
+                },
+            )
+        ev = ChaosEvent(
+            "asthma_exacerbation", at=0, duration=10,
+            bed=0,
+            asthma_exacerbation={
+                "drift": {"heart_rate": 0.65,
+                          "resp_rate": 0.35}
+            },
+        )
+        self.assertEqual(
+            ev.asthma_exacerbation,
+            {
+                "drift": {"heart_rate": 0.65,
+                          "resp_rate": 0.35},
+                "recovery_rate": 0.65,
+            },
+        )
+        ev = ChaosEvent(
+            "asthma_exacerbation", at=0, duration=10,
+            bed=0,
+            asthma_exacerbation=(
+                self.ASTHMA_EXACERBATION
+            ),
+        )
+        self.assertEqual(
+            ev.asthma_exacerbation,
+            self.ASTHMA_EXACERBATION,
+        )
+
+    def test_vitals_drift_while_in_asthma_exacerbation(self):
+        ward = self._asthma_exacerbation_ward()
+        snaps = [ward.tick() for _ in range(60)]
+        self.assertEqual(
+            snaps[3]["beds"][0][
+                "asthma_exacerbation_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            snaps[4]["beds"][0][
+                "asthma_exacerbation_drift"
+            ],
+            {"heart_rate": 0.65, "resp_rate": 0.35,
+             "spo2": -0.18, "systolic": 0.3,
+             "temperature": 0.01},
+        )
+        # 55 ticks of drift by t=59.
+        self.assertEqual(
+            snaps[58]["beds"][0][
+                "asthma_exacerbation_drift"
+            ],
+            {"heart_rate": 35.75, "resp_rate": 19.25,
+             "spo2": -9.9, "systolic": 16.5,
+             "temperature": 0.55},
+        )
+        self.assertEqual(snaps[58]["beds"][0]["heart_rate"],
+                         111.11)
+        self.assertEqual(snaps[58]["beds"][0]["resp_rate"],
+                         32.59)
+        self.assertEqual(snaps[58]["beds"][0]["spo2"], 86.27)
+        self.assertEqual(snaps[58]["beds"][0]["systolic"],
+                         126.8)
+        self.assertEqual(
+            snaps[58]["beds"][0]["temperature"], 37.42
+        )
+        self.assertTrue(
+            all(
+                s["beds"][1][
+                    "asthma_exacerbation_drift"
+                ] == {}
+                for s in snaps
+            )
+        )
+        # NEWS2 at t=59: resp 3, spo2 3, heart rate 2
+        # — score 8, high, red.
+        news2 = snaps[58]["beds"][0]["news2"]
+        self.assertEqual(news2["components"]["resp_rate"], 3)
+        self.assertEqual(news2["components"]["spo2"], 3)
+        self.assertEqual(news2["components"]["systolic"], 0)
+        self.assertEqual(news2["components"]["heart_rate"], 2)
+        self.assertEqual(
+            news2["components"]["temperature"], 0
+        )
+        self.assertEqual(news2["score"], 8)
+        self.assertEqual(news2["risk"], "high")
+        self.assertTrue(news2["red_score"])
+        detail = snaps[29]["asthma_exacerbation"]["beds"][0]
+        self.assertTrue(
+            detail["asthma_exacerbation_active"]
+        )
+        self.assertEqual(
+            detail["asthma_exacerbation_until"], 60.0
+        )
+        self.assertEqual(
+            detail["drift"],
+            {"heart_rate": 16.9, "resp_rate": 9.1,
+             "spo2": -4.68, "systolic": 7.8,
+             "temperature": 0.26},
+        )
+        self.assertTrue(detail["drifting"])
+        summary = snaps[29]["asthma_exacerbation"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(summary["max_drift"], detail["drift"])
+
+    def test_asthma_exacerbation_alarm(self):
+        ward = self._asthma_exacerbation_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertNotIn(
+            "asthma_exacerbation",
+            snaps[3]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "asthma_exacerbation",
+            snaps[4]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "asthma_exacerbation",
+            snaps[58]["beds"][0]["alarms"],
+        )
+        self.assertNotIn(
+            "asthma_exacerbation",
+            snaps[59]["beds"][0]["alarms"],
+        )
+        self.assertTrue(
+            all(
+                "asthma_exacerbation"
+                not in s["beds"][1]["alarms"]
+                for s in snaps
+            )
+        )
+        history = list(ward.monitors[0].alarm_history)
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "asthma_exacerbation"],
+            [{"alarm": "asthma_exacerbation",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
+        # The obstructed airflow trips tachypnea and
+        # low_spo2 as the saturation falls.
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "tachypnea"],
+            [{"alarm": "tachypnea", "raised_t": 25.0,
+              "cleared_t": 28.0},
+             {"alarm": "tachypnea", "raised_t": 29.0,
+              "cleared_t": 79.0}],
+        )
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "low_spo2"],
+            [{"alarm": "low_spo2", "raised_t": 44.0,
+              "cleared_t": 64.0}],
+        )
+
+    def test_drift_recovers_after_airways_open(self):
+        ward = self._asthma_exacerbation_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        # Airways open at t=60: all five shrink 0.5
+        # a tick; temperature gone at t=61, spo2 at
+        # t=79, systolic at t=92, resp_rate at t=98,
+        # and heart_rate — the largest — at t=131.
+        self.assertEqual(
+            snaps[59]["beds"][0][
+                "asthma_exacerbation_drift"
+            ],
+            {"heart_rate": 35.25, "resp_rate": 18.75,
+             "spo2": -9.4, "systolic": 16.0,
+             "temperature": 0.05},
+        )
+        self.assertEqual(
+            snaps[60]["beds"][0][
+                "asthma_exacerbation_drift"
+            ],
+            {"heart_rate": 34.75, "resp_rate": 18.25,
+             "spo2": -8.9, "systolic": 15.5},
+        )
+        self.assertEqual(
+            snaps[78]["beds"][0][
+                "asthma_exacerbation_drift"
+            ],
+            {"heart_rate": 25.75, "resp_rate": 9.25,
+             "systolic": 6.5},
+        )
+        self.assertEqual(
+            snaps[91]["beds"][0][
+                "asthma_exacerbation_drift"
+            ],
+            {"heart_rate": 19.25, "resp_rate": 2.75},
+        )
+        self.assertEqual(
+            snaps[97]["beds"][0][
+                "asthma_exacerbation_drift"
+            ],
+            {"heart_rate": 16.25},
+        )
+        self.assertEqual(
+            snaps[130]["beds"][0][
+                "asthma_exacerbation_drift"
+            ],
+            {},
+        )
+        self.assertFalse(
+            snaps[130]["asthma_exacerbation"]["beds"][0][
+                "drifting"
+            ]
+        )
+        self.assertEqual(
+            snaps[130]["asthma_exacerbation"][
+                "beds_drifting"
+            ],
+            0,
+        )
+        self.assertEqual(
+            snaps[130]["asthma_exacerbation"]["max_drift"],
+            {},
+        )
+
+    def test_drift_clears_on_new_admission(self):
+        ward = Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "asthma_exacerbation", at=5,
+                    duration=55, bed=0,
+                    asthma_exacerbation=(
+                        self.ASTHMA_EXACERBATION
+                    ),
+                )
+            ],
+            seed=42,
+            cleaning_s=1.0,
+        )
+        for _ in range(30):
+            ward.tick()
+        m = ward.monitors[0]
+        self.assertEqual(
+            m.asthma_exacerbation_drift,
+            {"heart_rate": 16.9, "resp_rate": 9.1,
+             "spo2": -4.68, "systolic": 7.8,
+             "temperature": 0.26},
+        )
+        ward.discharge(0)
+        ward.tick()
+        ward.admit(0, profile="stable")
+        self.assertEqual(m.asthma_exacerbation_drift, {})
+
+    def test_asthma_exacerbation_summary_and_endpoint(self):
+        ward = self._asthma_exacerbation_ward()
+        snaps = [ward.tick() for _ in range(40)]
+        summary = snaps[39]["asthma_exacerbation"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"heart_rate": 23.4, "resp_rate": 12.6,
+             "spo2": -6.48, "systolic": 10.8,
+             "temperature": 0.36},
+        )
+        server, port = serve_in_thread(ward)
+        try:
+            status, body = get(
+                port, "/asthma-exacerbation"
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                json.loads(body)["beds"][0]["drift"],
+                summary["max_drift"],
+            )
+            self.assertEqual(
+                json.loads(body)["beds_affected"], 1
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        partitioned = Ward(
+            beds=2,
+            chaos=[ChaosEvent("partition", at=1, duration=5)],
+            seed=4,
+        )
+        partitioned.tick()
+        server, port = serve_in_thread(partitioned)
+        try:
+            status, body = get(
+                port, "/asthma-exacerbation"
+            )
+            self.assertEqual(status, 503)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_websocket_carries_asthma_exacerbation(self):
+        ward = self._asthma_exacerbation_ward()
+        for _ in range(10):
+            ward.tick()  # t=10
+        server, port = serve_in_thread(ward)
+        try:
+            ws = WsClient(port)
+            try:
+                msg = json.loads(ws.read_until_opcode(1))
+                # Next tick t=11: one more drift step.
+                self.assertEqual(
+                    msg["asthma_exacerbation"][
+                        "beds_affected"
+                    ],
+                    1,
+                )
+                expected = {"heart_rate": 4.55,
+                            "resp_rate": 2.45,
+                            "spo2": -1.26,
+                            "systolic": 2.1,
+                            "temperature": 0.07}
+                self.assertEqual(
+                    msg["asthma_exacerbation"]["beds"][0][
+                        "drift"
+                    ],
+                    expected,
+                )
+                self.assertEqual(
+                    msg["beds"][0][
+                        "asthma_exacerbation_drift"
+                    ],
+                    expected,
+                )
+            finally:
+                ws.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_summary_reports_asthma_exacerbation(self):
+        ward = self._asthma_exacerbation_ward()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        with Recorder(path, ward.beds, ward.rate_hz,
+                      seed=42) as rec:
+            ward.recorder = rec
+            for _ in range(40):
+                ward.tick()
+        summary = summarize(path)
+        drift = {"heart_rate": 23.4, "resp_rate": 12.6,
+                 "spo2": -6.48, "systolic": 10.8,
+                 "temperature": 0.36}
+        self.assertEqual(
+            summary["asthma_exacerbation"],
+            {
+                "beds_affected": 1,
+                "beds_drifting": 1,
+                "max_drift": drift,
+                "beds": {"0": drift},
+            },
+        )
+
+    def test_scenario_file_loads_and_runs(self):
+        cfg = load_scenario(
+            "scenarios/asthma-exacerbation.json"
+        )
+        self.assertEqual(len(cfg["chaos"]), 1)
+        self.assertEqual(cfg["chaos"][0].type,
+                         "asthma_exacerbation")
+        self.assertEqual(
+            cfg["chaos"][0].asthma_exacerbation,
+            self.ASTHMA_EXACERBATION,
+        )
+        ward = build_ward(cfg, seed=42)
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertEqual(
+            snaps[58]["asthma_exacerbation"][
+                "beds_affected"
+            ],
+            1,
+        )
+        self.assertEqual(
+            snaps[58]["asthma_exacerbation"][
+                "beds_drifting"
+            ],
+            1,
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0][
+                "asthma_exacerbation_drift"
+            ],
+            {"heart_rate": 35.75, "resp_rate": 19.25,
+             "spo2": -9.9, "systolic": 16.5,
+             "temperature": 0.55},
+        )
+        self.assertEqual(
+            snaps[58]["beds"][1][
+                "asthma_exacerbation_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            snaps[130]["beds"][0][
+                "asthma_exacerbation_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            [a for a in ward.monitors[0].alarm_history
+             if a["alarm"] == "asthma_exacerbation"],
+            [{"alarm": "asthma_exacerbation",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )

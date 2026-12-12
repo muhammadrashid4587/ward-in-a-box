@@ -181,6 +181,7 @@ def summarize(path):
     last_adrenal_crisis = None
     last_cardiogenic_shock = None
     last_pericardial_tamponade = None
+    last_asthma_exacerbation = None
     last_partition = None
     last_dropout = None
     last_stale = None
@@ -335,6 +336,12 @@ def summarize(path):
             ):
                 last_pericardial_tamponade = obj[
                     "pericardial_tamponade"
+                ]
+            if isinstance(
+                obj.get("asthma_exacerbation"), dict
+            ):
+                last_asthma_exacerbation = obj[
+                    "asthma_exacerbation"
                 ]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
@@ -2235,6 +2242,39 @@ def summarize(path):
                 ),
             }
             if last_pericardial_tamponade is not None
+            else None
+        ),
+        # Asthma-exacerbation totals from the last
+        # tick: how many beds have a patient in a
+        # severe asthma exacerbation, how many are
+        # drifting, the largest drift per vital, and
+        # each drifting bed's drift — so a run's
+        # asthma exacerbation and its clinical cost
+        # are visible without replaying every tick.
+        "asthma_exacerbation": (
+            {
+                "beds_affected": (
+                    last_asthma_exacerbation[
+                        "beds_affected"
+                    ]
+                ),
+                "beds_drifting": (
+                    last_asthma_exacerbation[
+                        "beds_drifting"
+                    ]
+                ),
+                "max_drift": last_asthma_exacerbation[
+                    "max_drift"
+                ],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_asthma_exacerbation[
+                        "beds"
+                    ]
+                    if b["drifting"]
+                },
+            }
+            if last_asthma_exacerbation is not None
             else None
         ),
     }

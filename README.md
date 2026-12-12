@@ -70,7 +70,11 @@ their heart rate and breathing climb to compensate,
 pericardial tamponade that compresses a patient's
 heart until their blood pressure, saturation, and
 temperature fall while their heart rate and
-breathing climb to compensate,
+breathing climb to compensate, an asthma
+exacerbation that narrows a patient's airways
+until their breathing climbs fastest of any kind
+and their saturation falls while their heart rate
+and blood pressure climb,
 and lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
 CLI runs a scenario file.
@@ -896,6 +900,27 @@ python3 -m ward.cli scenarios/pericardial-tamponade.json --seed 42
 # endpoint is logged, never fatal)
 python3 -m ward.cli scenarios/pericardial-tamponade-hooks.json --seed 42
 
+# Asthma exacerbation: bed 0's patient is in a
+# severe asthma exacerbation from 5 s to 60 s — an
+# asthma_exacerbation alarm raises at 5 s and
+# clears at 60 s, the respiratory rate climbs 0.35
+# a tick (fastest of any kind) to 19.25 by 59 s —
+# reading 32.59, tachypnea first from 25 s — the
+# saturation falls 0.18 a tick to -9.9 — reading
+# 86.27, low_spo2 from 44 s to 64 s — the heart
+# rate climbs 0.65 bpm a tick to 35.75 — reading
+# 111.11 — the systolic climbs 0.3 a tick to 16.5
+# — reading 126.8 — and the temperature edges up
+# 0.01 a tick to 0.55 — reading 37.42, score 8
+# (high) — then all five recover 0.5 a tick once
+# bronchodilators and steroids open the airways,
+# the temperature drift gone at 61 s, the
+# saturation drift at 79 s, the systolic at 92 s,
+# the respiratory-rate drift at 98 s, and the
+# heart rate back to zero at 131 s, while bed 1,
+# not targeted, is untouched
+python3 -m ward.cli scenarios/asthma-exacerbation.json --seed 42
+
 # Stale-reading hooks: bed 0's monitor freezes on its last
 # reading from 5 s to 35 s — every tick in the window repeats
 # the t=4 s reading, flagged stale, while bed 1 keeps ticking
@@ -1299,6 +1324,16 @@ python3 -m ward.cli scenarios/example.json --seed 42
   many beds are drifting, and the
   largest drift per vital — as JSON
   (503 while partitioned)
+- `GET /asthma-exacerbation` — per-bed
+  asthma-exacerbation state: whether the
+  patient is in a severe asthma exacerbation,
+  when bronchodilators and steroids end the
+  window, and how far each vital has drifted
+  from the exacerbation, plus ward totals — how
+  many beds have a patient in an asthma
+  exacerbation, how many beds are drifting, and
+  the largest drift per vital — as JSON
+  (503 while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -1509,7 +1544,9 @@ adrenal-crisis summary from `/adrenal-crisis`, the
 cardiogenic-shock summary from
 `/cardiogenic-shock`, the
 pericardial-tamponade summary from
-`/pericardial-tamponade`,
+`/pericardial-tamponade`, the
+asthma-exacerbation summary from
+`/asthma-exacerbation`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -2134,6 +2171,31 @@ Chaos types:
   drained the drift recovers at `recovery_rate`
   per second, the patient stabilising on
   treatment. See Pericardial tamponade below.
+
+- `asthma_exacerbation` — a patient is in a
+  severe asthma exacerbation for `duration`
+  seconds; needs `"asthma_exacerbation"`, a map
+  with `"drift"` (a map of vital to drift rate
+  per second, required — for example
+  `{"heart_rate": 0.65, "resp_rate": 0.35,
+  "systolic": 0.3, "spo2": -0.18,
+  "temperature": 0.01}`), and `"recovery_rate"`
+  (how fast each vital's drift shrinks back per
+  second once bronchodilators and steroids open
+  the airways, default the largest absolute drift
+  rate). While the exacerbation lasts the patient
+  drifts: their true vitals move by the
+  configured rates per second, the alarms, the
+  NEWS2 score, trend alerts, and escalations all
+  respond, and an `asthma_exacerbation` alarm
+  raises until the airways open. Any patient can
+  develop an asthma exacerbation — there is no
+  device to be on, so no bed is exempt — and
+  which patient is affected is the event's target
+  beds. Once the airways open the drift recovers
+  at `recovery_rate` per second, the patient
+  stabilising on treatment. See Asthma
+  exacerbation below.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -6225,6 +6287,104 @@ POSTed to the configured webhook, with 2
 hook deliveries invoked and 0 failed against a stub
 server.
 
+
+## Asthma exacerbation
+
+An `asthma_exacerbation` chaos event puts a
+patient in a severe asthma exacerbation for a
+window, so the patient deteriorates off a stable
+baseline:
+
+```json
+{"type": "asthma_exacerbation", "at": 5,
+ "duration": 55,
+ "asthma_exacerbation":
+   {"drift": {"heart_rate": 0.65,
+              "resp_rate": 0.35,
+              "systolic": 0.3,
+              "spo2": -0.18,
+              "temperature": 0.01},
+    "recovery_rate": 0.5}}
+```
+
+Any patient can develop an asthma exacerbation:
+there is no device to be on, so no patient flag
+gates the event — which patient is affected is
+the event's target beds, and a bed the event does
+not target is untouched. While the exacerbation
+lasts, the patient's true vitals move by the
+configured `drift` rates per second — narrowed,
+inflamed airways obstruct airflow, so the
+respiratory rate climbs fastest of any kind as
+the patient works to move air, the saturation
+falls as ventilation fails to match perfusion,
+the heart rate and systolic pressure climb with
+the sympathetic surge and the work of breathing,
+and the temperature edges up — so the tachypnea
+and low_spo2 alarms, the NEWS2 score, trend
+alerts, and escalations all respond exactly as
+they would to a patient genuinely in a severe
+asthma exacerbation, and an
+`asthma_exacerbation` alarm raises the tick it
+starts and clears the tick bronchodilators and
+steroids open the airways. It is a real change,
+not a sensor error: the drift is added to the
+patient's walked vitals, like the
+pericardial-tamponade drift, and the reported
+reading is still clamped inside the plausible
+envelope. Once the airways open the drift shrinks
+back toward zero at `recovery_rate` per second,
+the patient stabilising on treatment. The drift
+is cleared on a new admission, like the oxygen
+deficit — and an exacerbation still running
+starts drifting the new patient again from zero.
+Every reading carries its drift
+(`"asthma_exacerbation_drift"`), every snapshot
+carries an `"asthma_exacerbation"` object with
+the per-bed state — whether the patient is in a
+severe asthma exacerbation, when
+bronchodilators and steroids end the window, and
+how far each vital has drifted — and ward totals
+(how many beds have a patient in an asthma
+exacerbation, how many beds are drifting, and
+the largest drift per vital), served on its own
+by `GET /asthma-exacerbation` and carried in
+every WebSocket frame, and the run summary
+(`--summary`) reports the same totals from the
+last tick. Two honest limitations, shared with
+pericardial tamponade: the drift has no cap of
+its own — a very long exacerbation keeps
+deteriorating the patient until it ends, and
+only the plausible-envelope clamp on the
+reported reading bounds it, so a scenario with a
+long window should use a modest rate — and there
+is no airflow or peak-flow vital of its own, so
+the exacerbation is visible only through the
+drift and the `asthma_exacerbation` alarm, not
+an obstruction number. See
+`scenarios/asthma-exacerbation.json` for a
+runnable example: over a seeded 220-tick run bed
+0's patient is in a severe asthma exacerbation
+from 5 s to 60 s, the `asthma_exacerbation`
+alarm raises at 5 s and clears at 60 s, the
+respiratory rate climbs 0.35 a tick to 19.25 at
+59 s — reading 32.59, with tachypnea first
+raised at 25 s and the NEWS2 respiratory
+component at 3 — the saturation falls 0.18 a
+tick to -9.9 — reading 86.27, with low_spo2
+raised at 44 s and cleared at 64 s — the heart
+rate climbs 0.65 bpm a tick to 35.75 — reading
+111.11 — the systolic climbs 0.3 a tick to 16.5
+— reading 126.8 — and the temperature edges up
+0.01 a tick to 0.55 — reading 37.42, score 8
+(high) — then all five recover 0.5 a tick once
+bronchodilators and steroids open the airways,
+the temperature drift gone at 61 s, the
+saturation drift at 79 s, the systolic at 92 s,
+the respiratory-rate drift at 98 s, and the
+heart rate back to zero at 131 s, while bed 1,
+not targeted, never drifts.
+
 ## Hyperkalemia hooks
 
 A patient's serum potassium climbing is the moment
@@ -9728,3 +9888,21 @@ the hook totals.
   totals in `GET /pericardial-tamponade`, every
   snapshot, WebSocket frame, and the run summary)
   — done in v0.135.0
+- Asthma exacerbation (a chaos event that puts
+  a patient in a severe asthma exacerbation for
+  a window — the respiratory rate climbs fastest
+  of any kind, the saturation falls, and the
+  heart rate, systolic pressure, and temperature
+  climb by configured rates per second, so the
+  tachypnea and low_spo2 alarms, the NEWS2
+  score, trend alerts, and escalations all
+  respond, and an `asthma_exacerbation` alarm
+  raises until bronchodilators and steroids open
+  the airways, with the drift recovering at a
+  configured rate once it is over; any patient
+  can develop it, so the event targets beds
+  directly with no device flag to gate on; in
+  every snapshot, WebSocket frame, a
+  `GET /asthma-exacerbation` endpoint, and the
+  run summary)
+  — done in v0.136.0

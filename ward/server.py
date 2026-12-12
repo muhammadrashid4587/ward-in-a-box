@@ -311,6 +311,14 @@ def make_handler(ward):
                     200,
                     ward.pericardial_tamponade_summary(),
                 )
+            elif path == "/asthma-exacerbation":
+                if ward.partitioned:
+                    self._send_json(503, {"error": "partitioned"})
+                    return
+                self._send_json(
+                    200,
+                    ward.asthma_exacerbation_summary(),
+                )
             elif path == "/partition":
                 if ward.partitioned:
                     self._send_json(503, {"error": "partitioned"})
@@ -536,6 +544,9 @@ def make_handler(ward):
                         ),
                         "pericardial_tamponade": (
                             ward.pericardial_tamponade_summary()
+                        ),
+                        "asthma_exacerbation": (
+                            ward.asthma_exacerbation_summary()
                         ),
                         "partition": ward.partition_summary(),
                         "dropout": ward.dropout_summary(),

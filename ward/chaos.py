@@ -10,12 +10,12 @@ status epilepticus, diabetic ketoacidosis,
 thyroid storm, malignant hyperthermia,
 tension pneumothorax, adrenal crisis,
 cardiogenic shock,
-pericardial tamponade."""
+pericardial tamponade, asthma exacerbation."""
 
 from .staffing import ROLES
 from .vitals import NORMAL, PLAUSIBLE
 
-VALID_TYPES = ("dropout", "alarm_storm", "stale", "partition", "discharge", "stockout", "sensor_drift", "staff_shortage", "bed_blocker", "oxygen_outage", "power_outage", "network_outage", "medication_stockout", "pump_failure", "lab_delay", "ventilator_failure", "dialysis_failure", "cardiac_arrest", "sepsis", "anaphylaxis", "hemorrhage", "cold_exposure", "heat_exposure", "smoke_inhalation", "opioid_overdose", "pulmonary_embolism", "stroke", "hypoglycemia", "hyperkalemia", "status_epilepticus", "diabetic_ketoacidosis", "thyroid_storm", "malignant_hyperthermia", "tension_pneumothorax", "adrenal_crisis", "cardiogenic_shock", "pericardial_tamponade")
+VALID_TYPES = ("dropout", "alarm_storm", "stale", "partition", "discharge", "stockout", "sensor_drift", "staff_shortage", "bed_blocker", "oxygen_outage", "power_outage", "network_outage", "medication_stockout", "pump_failure", "lab_delay", "ventilator_failure", "dialysis_failure", "cardiac_arrest", "sepsis", "anaphylaxis", "hemorrhage", "cold_exposure", "heat_exposure", "smoke_inhalation", "opioid_overdose", "pulmonary_embolism", "stroke", "hypoglycemia", "hyperkalemia", "status_epilepticus", "diabetic_ketoacidosis", "thyroid_storm", "malignant_hyperthermia", "tension_pneumothorax", "adrenal_crisis", "cardiogenic_shock", "pericardial_tamponade", "asthma_exacerbation")
 
 # Default readings a monitor buffers locally while the network is
 # down, per bed, before the oldest drops off — ten minutes at
@@ -1097,6 +1097,58 @@ def validate_pericardial_tamponade(pericardial_tamponade):
     }
 
 
+def validate_asthma_exacerbation(asthma_exacerbation):
+    """An asthma-exacerbation config: ``{"drift": ..., "recovery_rate": ...}``.
+
+    ``drift`` is required: a map of vital to drift rate per
+    second (see :func:`validate_drift`) — how fast the
+    patient's true vitals move once narrowed, inflamed
+    airways obstruct airflow in a severe asthma
+    exacerbation: the respiratory rate climbs fastest of
+    any kind as the patient works to move air, the
+    saturation falls as ventilation fails to match
+    perfusion, the heart rate and systolic pressure climb
+    with the sympathetic surge and the work of breathing,
+    and the temperature edges up. ``recovery_rate`` is how
+    fast each vital's drift shrinks back toward zero per
+    second once bronchodilators and steroids open the
+    airways again — (default the largest absolute drift
+    rate) — a positive finite number. A config with no
+    drift does nothing at all, so it is rejected. Which
+    patient is affected is not part of the config: any
+    patient can develop an asthma exacerbation, so the
+    event targets beds directly, with no device flag to
+    gate on — unlike a ventilator or dialysis failure,
+    there is no machine to be on.
+    """
+    if not isinstance(asthma_exacerbation, dict):
+        raise ValueError(
+            "asthma_exacerbation needs a "
+            "asthma_exacerbation config, got %r"
+            % (asthma_exacerbation,)
+        )
+    drift = validate_drift(asthma_exacerbation.get("drift"))
+    recovery_rate = asthma_exacerbation.get(
+        "recovery_rate", max(abs(r) for r in drift.values())
+    )
+    if (
+        not isinstance(recovery_rate, (int, float))
+        or isinstance(recovery_rate, bool)
+        or recovery_rate != recovery_rate
+        or recovery_rate in (float("inf"), float("-inf"))
+        or recovery_rate <= 0
+    ):
+        raise ValueError(
+            "asthma_exacerbation: recovery_rate must be a "
+            "positive finite number, got %r"
+            % (recovery_rate,)
+        )
+    return {
+        "drift": drift,
+        "recovery_rate": float(recovery_rate),
+    }
+
+
 
 def validate_lab_delay(lab):
     """A lab-delay config: ``{"name": ..., "delay_s": ...}``.
@@ -1960,9 +2012,29 @@ class ChaosEvent:
     drains the sac the drift shrinks back toward zero
     at ``recovery_rate`` per second, the patient
     stabilising on treatment.
+    ``asthma_exacerbation`` needs
+    ``asthma_exacerbation`` (see
+    :func:`validate_asthma_exacerbation`): narrowed,
+    inflamed airways obstruct airflow for the window —
+    so the respiratory rate climbs fastest of any kind,
+    the saturation falls, the heart rate and systolic
+    pressure climb, and the temperature edges up: their
+    true vitals move by the configured ``drift`` rates
+    per second while the exacerbation lasts, so the
+    alarms, the NEWS2 score, trend alerts, and
+    escalations all respond exactly as they would
+    to a patient genuinely in a severe asthma
+    exacerbation, and an ``asthma_exacerbation`` alarm
+    raises while it is present. Any patient can develop
+    it — there is no device to be on, so no bed is
+    exempt — and which patient is affected is the
+    event's target beds, not a patient flag. Once
+    bronchodilators and steroids open the airways the
+    drift shrinks back toward zero at ``recovery_rate``
+    per second, the patient stabilising on treatment.
     """
 
-    def __init__(self, type, at, duration=None, bed=None, beds=None, med=None, drift=None, shortage=None, reason=None, oxygen=None, power=None, network=None, medication=None, pump=None, lab=None, ventilator=None, dialysis=None, cardiac_arrest=None, sepsis=None, anaphylaxis=None, hemorrhage=None, cold_exposure=None, heat_exposure=None, smoke_inhalation=None, opioid_overdose=None, pulmonary_embolism=None, stroke=None, hypoglycemia=None, hyperkalemia=None, status_epilepticus=None, diabetic_ketoacidosis=None, thyroid_storm=None, malignant_hyperthermia=None, tension_pneumothorax=None, adrenal_crisis=None, cardiogenic_shock=None, pericardial_tamponade=None):
+    def __init__(self, type, at, duration=None, bed=None, beds=None, med=None, drift=None, shortage=None, reason=None, oxygen=None, power=None, network=None, medication=None, pump=None, lab=None, ventilator=None, dialysis=None, cardiac_arrest=None, sepsis=None, anaphylaxis=None, hemorrhage=None, cold_exposure=None, heat_exposure=None, smoke_inhalation=None, opioid_overdose=None, pulmonary_embolism=None, stroke=None, hypoglycemia=None, hyperkalemia=None, status_epilepticus=None, diabetic_ketoacidosis=None, thyroid_storm=None, malignant_hyperthermia=None, tension_pneumothorax=None, adrenal_crisis=None, cardiogenic_shock=None, pericardial_tamponade=None, asthma_exacerbation=None):
         if type not in VALID_TYPES:
             raise ValueError("unknown chaos type: %r" % type)
         if type == "stockout":
@@ -2049,6 +2121,12 @@ class ChaosEvent:
                     pericardial_tamponade
                 )
             )
+        if type == "asthma_exacerbation":
+            asthma_exacerbation = (
+                validate_asthma_exacerbation(
+                    asthma_exacerbation
+                )
+            )
         if type == "sensor_drift":
             drift = validate_drift(drift)
         if type == "staff_shortage":
@@ -2106,6 +2184,7 @@ class ChaosEvent:
         self.adrenal_crisis = adrenal_crisis
         self.cardiogenic_shock = cardiogenic_shock
         self.pericardial_tamponade = pericardial_tamponade
+        self.asthma_exacerbation = asthma_exacerbation
 
     @property
     def end(self):
@@ -3622,6 +3701,26 @@ class ChaosEngine:
                     m.pericardial_tamponade_until = ev.end
                     m.pericardial_tamponade_cfg = (
                         ev.pericardial_tamponade
+                    )
+            elif ev.type == "asthma_exacerbation":
+                # Narrowed, inflamed airways obstruct
+                # airflow for the window.
+                # The monitor holds the
+                # asthma-exacerbation end and the
+                # config; the drift itself grows and
+                # recovers in the monitor tick (see
+                # Monitor._step_asthma_exacerbation),
+                # with no device to gate on — any patient
+                # can develop it, so every targeted bed
+                # drifts. An overlapping event only
+                # extends the window and refreshes the
+                # config, like the pericardial tamponade
+                # above.
+                for b in ev.targets(ward):
+                    m = ward.monitors[b]
+                    m.asthma_exacerbation_until = ev.end
+                    m.asthma_exacerbation_cfg = (
+                        ev.asthma_exacerbation
                     )
             elif ev.type == "dropout":
                 for b in ev.targets(ward):
