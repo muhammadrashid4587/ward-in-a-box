@@ -2444,6 +2444,14 @@ class ChaosEngine:
         # event, so it fires again.
         self._pericardial_tamponade_started = set()
         self._pericardial_tamponade_ended = set()
+        # Asthma-exacerbation events fire their start
+        # hook once, on the first tick inside the
+        # window, and their end hook once, on the first
+        # tick after it — a second asthma
+        # exacerbation window on the same beds is a new
+        # event, so it fires again.
+        self._asthma_exacerbation_started = set()
+        self._asthma_exacerbation_ended = set()
 
     def stockouts(self, ward, now):
         """Active pharmacy stockouts: ``{bed_id: {med, ...}}``.
@@ -3139,6 +3147,30 @@ class ChaosEngine:
                 ):
                     self._pericardial_tamponade_ended.add(id(ev))
                     ward._pericardial_tamponade_ended(ev, now)
+            # Asthma exacerbation: the start hook fires
+            # once, on the first tick inside the window,
+            # and the end hook once, on the first tick
+            # after it — so scenario code hears the
+            # asthma exacerbation start and
+            # bronchodilators and steroids opening the
+            # airways exactly once per event, even across
+            # a run that ticks past the end. The check
+            # runs before the active gate below, so an
+            # end is caught on the tick the window
+            # closes. An asthma-exacerbation window is
+            # per-bed, so the payload names the beds the
+            # event covers, not the whole ward.
+            if ev.type == "asthma_exacerbation":
+                if ev.active(now):
+                    if id(ev) not in self._asthma_exacerbation_started:
+                        self._asthma_exacerbation_started.add(id(ev))
+                        ward._asthma_exacerbation_started(ev, now)
+                elif (
+                    id(ev) in self._asthma_exacerbation_started
+                    and id(ev) not in self._asthma_exacerbation_ended
+                ):
+                    self._asthma_exacerbation_ended.add(id(ev))
+                    ward._asthma_exacerbation_ended(ev, now)
             # Staff shortage: the start hook fires once, on the
             # first tick inside the window, and the end hook
             # once, on the first tick after it — so scenario

@@ -1,6 +1,6 @@
 """ward-in-a-box: a simulated hospital ward as a load/chaos generator."""
 
-__version__ = "0.136.0"
+__version__ = "0.137.0"
 
 from .alert_hooks import (
     AlertHooks,

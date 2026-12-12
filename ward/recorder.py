@@ -2248,9 +2248,14 @@ def summarize(path):
         # tick: how many beds have a patient in a
         # severe asthma exacerbation, how many are
         # drifting, the largest drift per vital, and
-        # each drifting bed's drift — so a run's
-        # asthma exacerbation and its clinical cost
-        # are visible without replaying every tick.
+        # each drifting bed's drift — plus how many
+        # asthma-exacerbation hook events fired this
+        # run, and whether the asthma-exacerbation
+        # hooks are configured and how many hook
+        # deliveries were invoked, failed, retried,
+        # and delivered — so a run's asthma
+        # exacerbation and its clinical cost are
+        # visible without replaying every tick.
         "asthma_exacerbation": (
             {
                 "beds_affected": (
@@ -2273,6 +2278,23 @@ def summarize(path):
                     ]
                     if b["drifting"]
                 },
+                "event_count": (
+                    last_asthma_exacerbation.get(
+                        "event_count", 0
+                    )
+                ),
+                "asthma_exacerbation_hooks": (
+                    last_asthma_exacerbation.get(
+                        "asthma_exacerbation_hooks",
+                        {
+                            "configured": False,
+                            "invoked": 0,
+                            "failed": 0,
+                            "retries": 0,
+                            "delivered": 0,
+                        },
+                    )
+                ),
             }
             if last_asthma_exacerbation is not None
             else None

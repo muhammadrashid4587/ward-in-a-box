@@ -57,6 +57,7 @@ from ward.alert_hooks import (
     validate_adrenal_crisis_hooks,
     validate_cardiogenic_shock_hooks,
     validate_pericardial_tamponade_hooks,
+    validate_asthma_exacerbation_hooks,
     validate_staff_shortage_hooks,
     validate_stale_hooks,
     validate_trend_alert_hooks,
@@ -39195,6 +39196,12 @@ class TestAsthmaExacerbation(unittest.TestCase):
                 "beds_drifting": 1,
                 "max_drift": drift,
                 "beds": {"0": drift},
+                "event_count": 1,
+                "asthma_exacerbation_hooks": {
+                    "configured": False, "invoked": 0,
+                    "failed": 0, "retries": 0,
+                    "delivered": 0,
+                },
             },
         )
 
@@ -39249,3 +39256,403 @@ class TestAsthmaExacerbation(unittest.TestCase):
             [{"alarm": "asthma_exacerbation",
               "raised_t": 5.0, "cleared_t": 60.0}],
         )
+
+
+class TestAsthmaExacerbationHooks(unittest.TestCase):
+    # Asthma-exacerbation hooks: a patient
+    # going into a severe asthma exacerbation or
+    # bronchodilators and steroids opening the
+    # airways fires
+    # the ward's asthma_exacerbation_hooks, the
+    # same webhook/callback machinery as the NEWS2
+    # hooks, so something outside the ward hears a
+    # patient go into a severe asthma exacerbation
+    # and stabilise once the airways open. A
+    # callback can use the start to page the team:
+    # the patient is in a severe asthma
+    # exacerbation now, and they will keep drifting
+    # until the airways open.
+    ASTHMA_EXACERBATION = {
+        "drift": {"heart_rate": 0.65, "resp_rate": 0.35,
+                  "spo2": -0.18, "systolic": 0.3,
+                  "temperature": 0.01},
+        "recovery_rate": 0.5,
+    }
+
+    def _asthma_exacerbation_hook_ward(self, hooks=None):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "asthma_exacerbation",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    asthma_exacerbation=(
+                        self.ASTHMA_EXACERBATION
+                    ),
+                )
+            ],
+            seed=42,
+            asthma_exacerbation_hooks=hooks,
+        )
+
+    def test_validate_asthma_exacerbation_hooks(self):
+        hooks = validate_asthma_exacerbation_hooks(None)
+        self.assertIsInstance(hooks, TrendAlertHooks)
+        self.assertFalse(hooks.configured)
+        self.assertEqual(hooks.kind, "asthma_exacerbation")
+        custom = validate_asthma_exacerbation_hooks(
+            {"webhook_url": "https://example.invalid/hooks",
+             "timeout_s": 2}
+        )
+        self.assertTrue(custom.configured)
+        self.assertEqual(custom.kind, "asthma_exacerbation")
+        self.assertEqual(custom.timeout_s, 2.0)
+        seen = []
+        append = seen.append
+        cb = validate_asthma_exacerbation_hooks(
+            {"callback": append}
+        )
+        self.assertTrue(cb.configured)
+        self.assertIs(cb.callback, append)
+        with self.assertRaises(ValueError):
+            validate_asthma_exacerbation_hooks(
+                {"webhook_url": "ftp://x/hooks"}
+            )
+        with self.assertRaises(ValueError):
+            validate_asthma_exacerbation_hooks(
+                {"callback": "not callable"}
+            )
+        with self.assertRaises(ValueError):
+            validate_asthma_exacerbation_hooks(
+                {"timeout_s": 0}
+            )
+        with self.assertRaises(ValueError):
+            validate_asthma_exacerbation_hooks(
+                {"url": "http://x/hooks"}
+            )
+        with self.assertRaises(ValueError):
+            validate_asthma_exacerbation_hooks(
+                "http://x/hooks"
+            )
+
+    def test_hooks_off_by_default(self):
+        # No hooks configured: the patient still
+        # goes into a severe asthma exacerbation and
+        # the airways still open,
+        # and each event is recorded with no hook
+        # invoked.
+        ward = self._asthma_exacerbation_hook_ward()
+        self.assertFalse(
+            ward.asthma_exacerbation_hooks.configured
+        )
+        for _ in range(65):
+            ward.tick()
+        summary = ward.asthma_exacerbation_summary()
+        self.assertEqual(summary["event_count"], 2)
+        self.assertEqual(
+            [(e["event"], e["t"]) for e in summary["events"]],
+            [
+                ("asthma_exacerbation_started", 5.0),
+                ("asthma_exacerbation_ended", 60.0),
+            ],
+        )
+        for event in summary["events"]:
+            self.assertFalse(event["hook_invoked"])
+            self.assertEqual(event["hook_errors"], [])
+            self.assertEqual(event["hook_retries"], 0)
+            self.assertEqual(
+                event["hook_final_status"], "not_invoked"
+            )
+        self.assertEqual(
+            summary["asthma_exacerbation_hooks"],
+            {"configured": False, "invoked": 0, "failed": 0,
+             "retries": 0, "delivered": 0},
+        )
+        self.assertEqual(
+            ward.snapshot()["asthma_exacerbation"][
+                "event_count"
+            ],
+            2,
+        )
+
+    def test_callback_hook_fires_for_start_and_end(self):
+        seen = []
+        ward = self._asthma_exacerbation_hook_ward(
+            {"callback": seen.append}
+        )
+        self.assertTrue(
+            ward.asthma_exacerbation_hooks.configured
+        )
+        snap = None
+        for _ in range(65):
+            snap = ward.tick()
+        # Two events over the run: the asthma
+        # exacerbation starts at 5 s and the airways
+        # open at 60 s. The vitals
+        # drift every tick in between, but the event
+        # fires once on start and once on end, not once
+        # a tick.
+        self.assertEqual(
+            [(p["event"], p["t"]) for p in seen],
+            [
+                ("asthma_exacerbation_started", 5.0),
+                ("asthma_exacerbation_ended", 60.0),
+            ],
+        )
+        start, end = seen
+        self.assertEqual(
+            {k: v for k, v in start.items()
+             if k not in ("hook_retries", "hook_final_status")},
+            {
+                "event": "asthma_exacerbation_started",
+                "t": 5.0,
+                "at": 5.0,
+                "ends": 60.0,
+                "duration": 55,
+                "beds": [0],
+                "asthma_exacerbation": (
+                    self.ASTHMA_EXACERBATION
+                ),
+            },
+        )
+        self.assertEqual(
+            end["event"], "asthma_exacerbation_ended"
+        )
+        self.assertEqual(end["t"], 60.0)
+        self.assertEqual(end["beds"], [0])
+        self.assertEqual(
+            end["asthma_exacerbation"],
+            self.ASTHMA_EXACERBATION,
+        )
+        summary = ward.asthma_exacerbation_summary()
+        self.assertEqual(summary["event_count"], 2)
+        for event in summary["events"]:
+            self.assertTrue(event["hook_invoked"])
+            self.assertEqual(event["hook_errors"], [])
+            self.assertEqual(
+                event["hook_final_status"], "delivered"
+            )
+        self.assertEqual(
+            summary["asthma_exacerbation_hooks"],
+            {"configured": True, "invoked": 2, "failed": 0,
+             "retries": 0, "delivered": 2},
+        )
+        # The asthma exacerbation really ran: at the
+        # end of the run the patient is stabilising
+        # and no bed is still in an asthma
+        # exacerbation.
+        self.assertEqual(summary["beds_affected"], 0)
+        self.assertFalse(
+            snap["asthma_exacerbation"]["beds"][0][
+                "asthma_exacerbation_active"
+            ]
+        )
+
+    def test_start_and_end_fire_again_for_a_second_window(self):
+        seen = []
+        ward = Ward(
+            beds=1,
+            profiles=["stable"],
+            chaos=[
+                ChaosEvent(
+                    "asthma_exacerbation", at=5,
+                    duration=10, bed=0,
+                    asthma_exacerbation=(
+                        self.ASTHMA_EXACERBATION
+                    ),
+                ),
+                ChaosEvent(
+                    "asthma_exacerbation", at=30,
+                    duration=10, bed=0,
+                    asthma_exacerbation=(
+                        self.ASTHMA_EXACERBATION
+                    ),
+                ),
+            ],
+            seed=42,
+            asthma_exacerbation_hooks={
+                "callback": seen.append
+            },
+        )
+        for _ in range(45):
+            ward.tick()
+        self.assertEqual(
+            [(p["event"], p["t"]) for p in seen],
+            [
+                ("asthma_exacerbation_started", 5.0),
+                ("asthma_exacerbation_ended", 15.0),
+                ("asthma_exacerbation_started", 30.0),
+                ("asthma_exacerbation_ended", 40.0),
+            ],
+        )
+        self.assertEqual(
+            ward.asthma_exacerbation_summary()[
+                "asthma_exacerbation_hooks"
+            ],
+            {"configured": True, "invoked": 4, "failed": 0,
+             "retries": 0, "delivered": 4},
+        )
+
+    def test_callback_failure_is_not_fatal(self):
+        def boom(payload):
+            raise ValueError("bronchodilator team is down")
+
+        ward = self._asthma_exacerbation_hook_ward(
+            {"callback": boom}
+        )
+        for _ in range(5):
+            ward.tick()  # t=5: window opens, hook raises
+        snap = ward.tick()  # t=6: tick still completes
+        self.assertIn(
+            "asthma_exacerbation", snap["beds"][0]["alarms"]
+        )
+        event = ward.asthma_exacerbation_summary()[
+            "events"
+        ][0]
+        self.assertEqual(
+            event["event"], "asthma_exacerbation_started"
+        )
+        self.assertTrue(event["hook_invoked"])
+        self.assertEqual(
+            event["hook_errors"], ["bronchodilator team is down"]
+        )
+        self.assertEqual(event["hook_final_status"], "failed")
+        summary = ward.asthma_exacerbation_summary()[
+            "asthma_exacerbation_hooks"
+        ]
+        self.assertEqual(summary["invoked"], 1)
+        self.assertEqual(summary["failed"], 1)
+
+    def test_webhook_posts_to_stub_server(self):
+        server, port, received = capture_server()
+        try:
+            ward = self._asthma_exacerbation_hook_ward(
+                {"webhook_url":
+                 "http://127.0.0.1:%d/hooks" % port}
+            )
+            for _ in range(65):
+                ward.tick()
+            self.assertTrue(
+                ward.asthma_exacerbation_hooks.wait(timeout=5)
+            )
+            self.assertEqual(len(received), 2)
+            payloads = sorted(
+                (json.loads(r[2]) for r in received),
+                key=lambda p: p["t"],
+            )
+            self.assertEqual(
+                [(p["event"], p["t"]) for p in payloads],
+                [
+                    ("asthma_exacerbation_started", 5.0),
+                    ("asthma_exacerbation_ended", 60.0),
+                ],
+            )
+            path, content_type, body = received[0]
+            self.assertEqual(path, "/hooks")
+            self.assertEqual(content_type, "application/json")
+            start = payloads[0]
+            self.assertEqual(start["beds"], [0])
+            self.assertEqual(
+                start["asthma_exacerbation"],
+                self.ASTHMA_EXACERBATION,
+            )
+            summary = ward.asthma_exacerbation_summary()
+            self.assertEqual(
+                summary["asthma_exacerbation_hooks"],
+                {"configured": True, "invoked": 2,
+                 "failed": 0, "retries": 0, "delivered": 2},
+            )
+            # GET endpoint carries the same totals.
+            http_server, http_port = serve_in_thread(ward)
+            try:
+                status, body = get(
+                    http_port, "/asthma-exacerbation"
+                )
+                self.assertEqual(status, 200)
+                payload = json.loads(body)
+                self.assertEqual(payload["event_count"], 2)
+                self.assertEqual(
+                    payload["asthma_exacerbation_hooks"],
+                    summary["asthma_exacerbation_hooks"],
+                )
+            finally:
+                http_server.shutdown()
+                http_server.server_close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_scenario_asthma_exacerbation_hooks(self):
+        cfg = load_scenario(
+            os.path.join(
+                HERE, "..", "scenarios",
+                "asthma-exacerbation-hooks.json",
+            )
+        )
+        self.assertTrue(
+            cfg["asthma_exacerbation_hooks"].configured
+        )
+        server, port, received = capture_server()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        try:
+            cfg["asthma_exacerbation_hooks"] = (
+                validate_asthma_exacerbation_hooks(
+                    {"webhook_url":
+                     "http://127.0.0.1:%d/hooks" % port}
+                )
+            )
+            ward = build_ward(cfg, seed=42)
+            with Recorder(
+                path, ward.beds, ward.rate_hz, seed=42
+            ) as rec:
+                ward.recorder = rec
+                for _ in range(65):
+                    snap = ward.tick()
+            self.assertTrue(
+                ward.asthma_exacerbation_hooks.wait(timeout=5)
+            )
+            self.assertEqual(len(received), 2)
+            payloads = sorted(
+                (json.loads(r[2]) for r in received),
+                key=lambda p: p["t"],
+            )
+            self.assertEqual(
+                [(p["event"], p["t"], p.get("bed"))
+                 for p in payloads],
+                [
+                    ("asthma_exacerbation_started", 5.0, None),
+                    ("asthma_exacerbation_ended", 60.0, None),
+                ],
+            )
+            for event in snap["asthma_exacerbation"][
+                "events"
+            ]:
+                self.assertTrue(event["hook_invoked"])
+            summary = ward.asthma_exacerbation_summary()
+            self.assertEqual(summary["event_count"], 2)
+            self.assertEqual(
+                summary["asthma_exacerbation_hooks"],
+                {"configured": True, "invoked": 2,
+                 "failed": 0, "retries": 0, "delivered": 2},
+            )
+            run = summarize(path)
+            self.assertEqual(
+                run["asthma_exacerbation"]["event_count"], 2
+            )
+            self.assertTrue(
+                run["asthma_exacerbation"][
+                    "asthma_exacerbation_hooks"
+                ]["configured"]
+            )
+            self.assertEqual(
+                run["asthma_exacerbation"][
+                    "asthma_exacerbation_hooks"
+                ]["invoked"],
+                2,
+            )
+        finally:
+            server.shutdown()
+            server.server_close()

@@ -121,14 +121,18 @@ shock starting or ending — fires the ward's
 pericardial sac compressing the heart or
 pericardiocentesis draining the sac — a pericardial
 tamponade starting or ending — fires the ward's
-``pericardial_tamponade_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+``pericardial_tamponade_hooks``; a patient's airways
+narrowing in a severe asthma exacerbation or
+bronchodilators and steroids opening them again —
+an asthma exacerbation starting or ending — fires
+the ward's ``asthma_exacerbation_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All forty-three share
+All forty-four share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -770,6 +774,22 @@ def validate_pericardial_tamponade_hooks(value):
     return _validate_hooks(
         value, "pericardial_tamponade",
         "pericardial_tamponade_hooks",
+    )
+
+
+def validate_asthma_exacerbation_hooks(value):
+    """Normalize an asthma-exacerbation hook config (see
+    :func:`_validate_hooks`).
+
+    Fires when a severe asthma exacerbation starts or
+    ends — when a patient's narrowed, inflamed airways
+    obstruct airflow and when bronchodilators and
+    steroids open the airways again — rather than when
+    a NEWS2 event fires.
+    """
+    return _validate_hooks(
+        value, "asthma_exacerbation",
+        "asthma_exacerbation_hooks",
     )
 
 
