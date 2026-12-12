@@ -98,14 +98,17 @@ status epilepticus starting or ending — fires the
 ward's ``status_epilepticus_hooks``; a patient's
 ketoacidosis taking hold or the anion gap closing —
 a diabetic ketoacidosis starting or ending — fires
-the ward's ``diabetic_ketoacidosis_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+the ward's ``diabetic_ketoacidosis_hooks``; a patient's
+thyroid storm taking hold or the storm being brought
+under control — a thyroid storm starting or ending —
+fires the ward's ``thyroid_storm_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All thirty-seven share
+All thirty-eight share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -655,6 +658,22 @@ def validate_diabetic_ketoacidosis_hooks(value):
     return _validate_hooks(
         value, "diabetic_ketoacidosis",
         "diabetic_ketoacidosis_hooks",
+    )
+
+
+def validate_thyroid_storm_hooks(value):
+    """Normalize a thyroid-storm hook config (see
+    :func:`_validate_hooks`).
+
+    Fires when a thyroid storm starts or ends —
+    when a patient goes into thyroid storm and when
+    beta blockade and antithyroid treatment bring
+    the storm under control — rather than when a
+    NEWS2 event fires.
+    """
+    return _validate_hooks(
+        value, "thyroid_storm",
+        "thyroid_storm_hooks",
     )
 
 

@@ -1909,9 +1909,14 @@ def summarize(path):
         # Thyroid-storm totals from the last tick: how
         # many beds have a patient in thyroid storm, how
         # many are drifting, the largest drift per
-        # vital, and each drifting bed's drift — so a
-        # run's thyroid storm and its clinical cost are
-        # visible without replaying every tick.
+        # vital, and each drifting bed's drift — plus
+        # how many thyroid-storm hook events fired
+        # this run, and whether the thyroid-storm
+        # hooks are configured and how many hook
+        # deliveries were invoked, failed, retried,
+        # and delivered — so a run's thyroid storm
+        # and its clinical cost are visible without
+        # replaying every tick.
         "thyroid_storm": (
             {
                 "beds_affected": (
@@ -1928,6 +1933,23 @@ def summarize(path):
                     for b in last_thyroid_storm["beds"]
                     if b["drifting"]
                 },
+                "event_count": (
+                    last_thyroid_storm.get(
+                        "event_count", 0
+                    )
+                ),
+                "thyroid_storm_hooks": (
+                    last_thyroid_storm.get(
+                        "thyroid_storm_hooks",
+                        {
+                            "configured": False,
+                            "invoked": 0,
+                            "failed": 0,
+                            "retries": 0,
+                            "delivered": 0,
+                        },
+                    )
+                ),
             }
             if last_thyroid_storm is not None
             else None
