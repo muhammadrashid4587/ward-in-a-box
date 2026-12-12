@@ -49,6 +49,7 @@ from ward.alert_hooks import (
     validate_stroke_hooks,
     validate_hypoglycemia_hooks,
     validate_hyperkalemia_hooks,
+    validate_status_epilepticus_hooks,
     validate_staff_shortage_hooks,
     validate_stale_hooks,
     validate_trend_alert_hooks,
@@ -32597,6 +32598,14 @@ class TestStatusEpilepticus(unittest.TestCase):
                 "beds_drifting": 1,
                 "max_drift": drift,
                 "beds": {"0": drift},
+                "event_count": 1,
+                "status_epilepticus_hooks": {
+                    "configured": False,
+                    "invoked": 0,
+                    "failed": 0,
+                    "retries": 0,
+                    "delivered": 0,
+                },
             },
         )
 
@@ -32637,6 +32646,367 @@ class TestStatusEpilepticus(unittest.TestCase):
               "cleared_t": 60.0}],
         )
 
+
+
+class TestStatusEpilepticusHooks(unittest.TestCase):
+    # Status-epilepticus hooks: a patient's seizure
+    # that will not stop or the seizure being stopped
+    # fires the ward's status_epilepticus_hooks —
+    # the same webhook/callback machinery as the NEWS2 hooks
+    # — so something outside the ward hears a patient
+    # start seizing and stabilise once the seizure
+    # is stopped. A callback can use the start to page
+    # the team: the patient's seizure will not stop
+    # now, and they will keep drifting until it is
+    # stopped.
+    STATUS_EPILEPTICUS = {
+        "drift": {"heart_rate": 0.8, "resp_rate": 0.2,
+                  "spo2": -0.08, "systolic": 0.6,
+                  "temperature": 0.02},
+        "recovery_rate": 0.5,
+    }
+
+    def _status_epilepticus_hook_ward(self, hooks=None):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "status_epilepticus",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    status_epilepticus=self.STATUS_EPILEPTICUS,
+                )
+            ],
+            seed=42,
+            status_epilepticus_hooks=hooks,
+        )
+
+    def test_validate_status_epilepticus_hooks(self):
+        hooks = validate_status_epilepticus_hooks(None)
+        self.assertIsInstance(hooks, TrendAlertHooks)
+        self.assertFalse(hooks.configured)
+        self.assertEqual(hooks.kind, "status_epilepticus")
+        custom = validate_status_epilepticus_hooks(
+            {"webhook_url": "https://example.invalid/hooks", "timeout_s": 2}
+        )
+        self.assertTrue(custom.configured)
+        self.assertEqual(custom.kind, "status_epilepticus")
+        self.assertEqual(custom.timeout_s, 2.0)
+        seen = []
+        append = seen.append
+        cb = validate_status_epilepticus_hooks({"callback": append})
+        self.assertTrue(cb.configured)
+        self.assertIs(cb.callback, append)
+        with self.assertRaises(ValueError):
+            validate_status_epilepticus_hooks(
+                {"webhook_url": "ftp://x/hooks"}
+            )
+        with self.assertRaises(ValueError):
+            validate_status_epilepticus_hooks({"callback": "not callable"})
+        with self.assertRaises(ValueError):
+            validate_status_epilepticus_hooks({"timeout_s": 0})
+        with self.assertRaises(ValueError):
+            validate_status_epilepticus_hooks({"url": "http://x/hooks"})
+        with self.assertRaises(ValueError):
+            validate_status_epilepticus_hooks("http://x/hooks")
+
+    def test_hooks_off_by_default(self):
+        # No hooks configured: the patient still seizes
+        # and the seizure is still stopped, and each event is
+        # recorded with no hook invoked.
+        ward = self._status_epilepticus_hook_ward()
+        self.assertFalse(ward.status_epilepticus_hooks.configured)
+        for _ in range(65):
+            ward.tick()
+        summary = ward.status_epilepticus_summary()
+        self.assertEqual(summary["event_count"], 2)
+        self.assertEqual(
+            [
+                (e["event"], e["t"])
+                for e in summary["events"]
+            ],
+            [
+                ("status_epilepticus_started", 5.0),
+                ("status_epilepticus_ended", 60.0),
+            ],
+        )
+        for event in summary["events"]:
+            self.assertFalse(event["hook_invoked"])
+            self.assertEqual(event["hook_errors"], [])
+            self.assertEqual(event["hook_retries"], 0)
+            self.assertEqual(
+                event["hook_final_status"], "not_invoked"
+            )
+        self.assertEqual(
+            summary["status_epilepticus_hooks"],
+            {"configured": False, "invoked": 0, "failed": 0, "retries": 0, "delivered": 0},
+        )
+        self.assertEqual(
+            ward.snapshot()["status_epilepticus"]["event_count"], 2
+        )
+
+    def test_callback_hook_fires_for_start_and_end(self):
+        seen = []
+        ward = self._status_epilepticus_hook_ward({"callback": seen.append})
+        self.assertTrue(ward.status_epilepticus_hooks.configured)
+        snap = None
+        for _ in range(65):
+            snap = ward.tick()
+        # Two events over the run: the status epilepticus
+        # starts at 5 s and the seizure is stopped at 60 s. The vitals
+        # drift every tick in between, but the event fires
+        # once on start and once on end, not once a tick.
+        self.assertEqual(
+            [(p["event"], p["t"]) for p in seen],
+            [
+                ("status_epilepticus_started", 5.0),
+                ("status_epilepticus_ended", 60.0),
+            ],
+        )
+        start, end = seen
+        self.assertEqual(
+            {k: v for k, v in start.items() if k != "hook_retries"
+             and k != "hook_final_status"},
+            {
+                "event": "status_epilepticus_started",
+                "t": 5.0,
+                "at": 5.0,
+                "ends": 60.0,
+                "duration": 55,
+                "beds": [0],
+                "status_epilepticus": self.STATUS_EPILEPTICUS,
+            },
+        )
+        self.assertEqual(end["event"], "status_epilepticus_ended")
+        self.assertEqual(end["t"], 60.0)
+        self.assertEqual(end["beds"], [0])
+        self.assertEqual(end["status_epilepticus"], self.STATUS_EPILEPTICUS)
+        # Every event records the invocation.
+        summary = ward.status_epilepticus_summary()
+        self.assertEqual(summary["event_count"], 2)
+        for event in summary["events"]:
+            self.assertTrue(event["hook_invoked"])
+            self.assertEqual(event["hook_errors"], [])
+            self.assertEqual(event["hook_final_status"], "delivered")
+        self.assertEqual(
+            summary["status_epilepticus_hooks"],
+            {"configured": True, "invoked": 2, "failed": 0, "retries": 0, "delivered": 2},
+        )
+        # The status epilepticus really ran: at the end of
+        # the run the patient is stabilising, the drift is
+        # shrinking back toward zero, and no bed is
+        # still seizing.
+        self.assertEqual(summary["beds_affected"], 0)
+        self.assertFalse(snap["status_epilepticus"]["beds"][0]["status_epilepticus_active"])
+
+    def test_status_epilepticus_window_drifts_the_patient(self):
+        # While the window is open the bed's patient is
+        # seizing and the status_epilepticus alarm is raised; bed 1
+        # keeps ticking untouched.
+        ward = self._status_epilepticus_hook_ward()
+        live = None
+        for _ in range(4):
+            live = ward.tick()
+        self.assertEqual(live["beds"][0]["status_epilepticus_drift"], {})
+        self.assertNotIn("status_epilepticus", live["beds"][0]["alarms"])
+        seizing = None
+        for _ in range(6):
+            seizing = ward.tick()
+        self.assertIn(
+            "status_epilepticus", seizing["beds"][0]["alarms"]
+        )
+        self.assertNotIn(
+            "status_epilepticus", seizing["beds"][1]["alarms"]
+        )
+        self.assertEqual(
+            seizing["beds"][0]["status_epilepticus_drift"],
+            {"heart_rate": 4.8, "resp_rate": 1.2,
+             "spo2": -0.48, "systolic": 3.6,
+             "temperature": 0.12},
+        )
+        summary = ward.status_epilepticus_summary()
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertTrue(summary["beds"][0]["status_epilepticus_active"])
+        self.assertEqual(summary["beds"][0]["status_epilepticus_until"], 60.0)
+
+    def test_start_and_end_fire_again_for_a_second_window(self):
+        # Two status-epilepticus windows on the same bed: the start
+        # and the end fire once per window — the engine tracks
+        # each event separately, so the second window fires
+        # again.
+        seen = []
+        ward = Ward(
+            beds=1,
+            profiles=["stable"],
+            chaos=[
+                ChaosEvent(
+                    "status_epilepticus",
+                    at=5,
+                    duration=10,
+                    bed=0,
+                    status_epilepticus=self.STATUS_EPILEPTICUS,
+                ),
+                ChaosEvent(
+                    "status_epilepticus",
+                    at=30,
+                    duration=10,
+                    bed=0,
+                    status_epilepticus=self.STATUS_EPILEPTICUS,
+                ),
+            ],
+            seed=42,
+            status_epilepticus_hooks={"callback": seen.append},
+        )
+        for _ in range(45):
+            ward.tick()
+        self.assertEqual(
+            [(p["event"], p["t"]) for p in seen],
+            [
+                ("status_epilepticus_started", 5.0),
+                ("status_epilepticus_ended", 15.0),
+                ("status_epilepticus_started", 30.0),
+                ("status_epilepticus_ended", 40.0),
+            ],
+        )
+        self.assertEqual(
+            ward.status_epilepticus_summary()[
+                "status_epilepticus_hooks"
+            ],
+            {"configured": True, "invoked": 4, "failed": 0, "retries": 0, "delivered": 4},
+        )
+
+    def test_callback_failure_is_not_fatal(self):
+        def boom(payload):
+            raise ValueError("seizure team is down")
+
+        ward = self._status_epilepticus_hook_ward({"callback": boom})
+        for _ in range(5):
+            ward.tick()  # t=5: the window opens, hook raises
+        snap = ward.tick()  # t=6: the tick still completes
+        self.assertIn("status_epilepticus", snap["beds"][0]["alarms"])
+        event = ward.status_epilepticus_summary()["events"][0]
+        self.assertEqual(event["event"], "status_epilepticus_started")
+        self.assertTrue(event["hook_invoked"])
+        self.assertEqual(event["hook_errors"], ["seizure team is down"])
+        self.assertEqual(event["hook_final_status"], "failed")
+        summary = ward.status_epilepticus_summary()[
+            "status_epilepticus_hooks"
+        ]
+        self.assertEqual(summary["invoked"], 1)
+        self.assertEqual(summary["failed"], 1)
+
+    def test_webhook_posts_to_stub_server(self):
+        server, port, received = capture_server()
+        try:
+            ward = self._status_epilepticus_hook_ward(
+                {"webhook_url": "http://127.0.0.1:%d/hooks" % port}
+            )
+            for _ in range(65):
+                ward.tick()
+            self.assertTrue(ward.status_epilepticus_hooks.wait(timeout=5))
+            self.assertEqual(len(received), 2)
+            payloads = sorted(
+                (json.loads(r[2]) for r in received),
+                key=lambda p: p["t"],
+            )
+            self.assertEqual(
+                [(p["event"], p["t"]) for p in payloads],
+                [
+                    ("status_epilepticus_started", 5.0),
+                    ("status_epilepticus_ended", 60.0),
+                ],
+            )
+            path, content_type, body = received[0]
+            self.assertEqual(path, "/hooks")
+            self.assertEqual(content_type, "application/json")
+            start = [p for p in payloads if p["event"] == "status_epilepticus_started"][0]
+            self.assertEqual(start["beds"], [0])
+            self.assertEqual(start["status_epilepticus"], self.STATUS_EPILEPTICUS)
+            summary = ward.status_epilepticus_summary()
+            self.assertEqual(
+                summary["status_epilepticus_hooks"],
+                {"configured": True, "invoked": 2, "failed": 0, "retries": 0, "delivered": 2},
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_scenario_status_epilepticus_hooks(self):
+        cfg = load_scenario(
+            os.path.join(
+                HERE, "..", "scenarios", "status-epilepticus-hooks.json"
+            )
+        )
+        self.assertTrue(cfg["status_epilepticus_hooks"].configured)
+        server, port, received = capture_server()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        try:
+            # The scenario's URL is a placeholder; point it at
+            # the stub server for this run.
+            cfg["status_epilepticus_hooks"] = (
+                validate_status_epilepticus_hooks(
+                    {"webhook_url": "http://127.0.0.1:%d/hooks" % port}
+                )
+            )
+            ward = build_ward(cfg, seed=42)
+            with Recorder(path, ward.beds, ward.rate_hz, seed=42) as rec:
+                ward.recorder = rec
+                for _ in range(65):
+                    snap = ward.tick()
+            self.assertTrue(ward.status_epilepticus_hooks.wait(timeout=5))
+            # Two events over the run: the status epilepticus
+            # starts at 5 s and the seizure is stopped at 60 s. The
+            # deliveries
+            # run in separate daemon threads, so their arrival
+            # order at the stub is not guaranteed — sort by
+            # event time before asserting.
+            self.assertEqual(len(received), 2)
+            payloads = sorted(
+                (json.loads(r[2]) for r in received),
+                key=lambda p: p["t"],
+            )
+            self.assertEqual(
+                [
+                    (p["event"], p["t"], p.get("bed"))
+                    for p in payloads
+                ],
+                [
+                    ("status_epilepticus_started", 5.0, None),
+                    ("status_epilepticus_ended", 60.0, None),
+                ],
+            )
+            # Every event records that its hook was invoked.
+            for event in snap["status_epilepticus"]["events"]:
+                self.assertTrue(event["hook_invoked"])
+            summary = ward.status_epilepticus_summary()
+            self.assertEqual(summary["event_count"], 2)
+            self.assertEqual(
+                summary["status_epilepticus_hooks"],
+                {"configured": True, "invoked": 2, "failed": 0, "retries": 0, "delivered": 2},
+            )
+            # The run summary carries the event count and the
+            # hook totals from the last tick — but only as of
+            # that tick: the snapshot in the file was recorded
+            # before the last delivery settled, so delivered is
+            # read from the live summary above, not from here.
+            run = summarize(path)
+            self.assertEqual(run["status_epilepticus"]["event_count"], 2)
+            self.assertTrue(
+                run["status_epilepticus"]["status_epilepticus_hooks"][
+                    "configured"
+                ]
+            )
+            self.assertEqual(
+                run["status_epilepticus"]["status_epilepticus_hooks"][
+                    "invoked"
+                ],
+                2,
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
 
 if __name__ == "__main__":
     unittest.main()

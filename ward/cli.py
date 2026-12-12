@@ -33,6 +33,7 @@ from .alert_hooks import (
     validate_stroke_hooks,
     validate_hypoglycemia_hooks,
     validate_hyperkalemia_hooks,
+    validate_status_epilepticus_hooks,
     validate_staff_shortage_hooks,
     validate_stale_hooks,
     validate_trend_alert_hooks,
@@ -692,6 +693,20 @@ def load_scenario(path):
             raise ValueError(
                 "hyperkalemia_hooks: %s" % e
             )
+    status_epilepticus_hooks = None
+    if "status_epilepticus_hooks" in data:
+        if not isinstance(data["status_epilepticus_hooks"], dict):
+            raise ValueError(
+                "status_epilepticus_hooks must be an object"
+            )
+        try:
+            status_epilepticus_hooks = validate_status_epilepticus_hooks(
+                data["status_epilepticus_hooks"]
+            )
+        except ValueError as e:
+            raise ValueError(
+                "status_epilepticus_hooks: %s" % e
+            )
     staff_shortage_hooks = None
     if "staff_shortage_hooks" in data:
         if not isinstance(data["staff_shortage_hooks"], dict):
@@ -799,6 +814,7 @@ def load_scenario(path):
         "stroke_hooks": stroke_hooks,
         "hypoglycemia_hooks": hypoglycemia_hooks,
         "hyperkalemia_hooks": hyperkalemia_hooks,
+        "status_epilepticus_hooks": status_epilepticus_hooks,
         "staff_shortage_hooks": staff_shortage_hooks,
         "partition_hooks": partition_hooks,
         "dropout_hooks": dropout_hooks,
@@ -880,6 +896,9 @@ def build_ward(cfg, seed=None, recorder=None):
         ),
         hyperkalemia_hooks=cfg.get(
             "hyperkalemia_hooks"
+        ),
+        status_epilepticus_hooks=cfg.get(
+            "status_epilepticus_hooks"
         ),
         staff_shortage_hooks=cfg.get(
             "staff_shortage_hooks"

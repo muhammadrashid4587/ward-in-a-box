@@ -92,14 +92,17 @@ hypoglycemia starting or ending — fires the ward's
 ``hypoglycemia_hooks``; a patient's
 serum potassium climbing or potassium being treated
 — a hyperkalemia starting or ending — fires the
-ward's ``hyperkalemia_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+ward's ``hyperkalemia_hooks``; a patient's seizure
+that will not stop or the seizure being stopped — a
+status epilepticus starting or ending — fires the
+ward's ``status_epilepticus_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All thirty-five share
+All thirty-six share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -620,6 +623,20 @@ def validate_hyperkalemia_hooks(value):
     """
     return _validate_hooks(
         value, "hyperkalemia", "hyperkalemia_hooks"
+    )
+
+
+def validate_status_epilepticus_hooks(value):
+    """Normalize a status-epilepticus hook config (see
+    :func:`_validate_hooks`).
+
+    Fires when a status epilepticus starts or ends —
+    when a patient's seizure will not stop and when
+    the seizure is stopped — rather than when a NEWS2
+    event fires.
+    """
+    return _validate_hooks(
+        value, "status_epilepticus", "status_epilepticus_hooks"
     )
 
 

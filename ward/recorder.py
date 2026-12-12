@@ -1796,9 +1796,14 @@ def summarize(path):
         # Status-epilepticus totals from the last tick:
         # how many beds have a seizing patient, how many
         # are drifting, the largest drift per vital, and
-        # each drifting bed's drift — so a run's status
-        # epilepticus and its clinical cost are visible
-        # without replaying every tick.
+        # each drifting bed's drift — plus how many
+        # status-epilepticus hook events fired this
+        # run, and whether the status-epilepticus
+        # hooks are configured and how many hook
+        # deliveries were invoked, failed, retried,
+        # and delivered — so a run's status epilepticus
+        # and its clinical cost are visible without
+        # replaying every tick.
         "status_epilepticus": (
             {
                 "beds_affected": last_status_epilepticus[
@@ -1815,6 +1820,21 @@ def summarize(path):
                     for b in last_status_epilepticus["beds"]
                     if b["drifting"]
                 },
+                "event_count": last_status_epilepticus.get(
+                    "event_count", 0
+                ),
+                "status_epilepticus_hooks": (
+                    last_status_epilepticus.get(
+                        "status_epilepticus_hooks",
+                        {
+                            "configured": False,
+                            "invoked": 0,
+                            "failed": 0,
+                            "retries": 0,
+                            "delivered": 0,
+                        },
+                    )
+                ),
             }
             if last_status_epilepticus is not None
             else None
