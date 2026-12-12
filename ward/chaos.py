@@ -10,12 +10,13 @@ status epilepticus, diabetic ketoacidosis,
 thyroid storm, malignant hyperthermia,
 tension pneumothorax, adrenal crisis,
 cardiogenic shock,
-pericardial tamponade, asthma exacerbation."""
+pericardial tamponade, asthma exacerbation,
+serotonin syndrome."""
 
 from .staffing import ROLES
 from .vitals import NORMAL, PLAUSIBLE
 
-VALID_TYPES = ("dropout", "alarm_storm", "stale", "partition", "discharge", "stockout", "sensor_drift", "staff_shortage", "bed_blocker", "oxygen_outage", "power_outage", "network_outage", "medication_stockout", "pump_failure", "lab_delay", "ventilator_failure", "dialysis_failure", "cardiac_arrest", "sepsis", "anaphylaxis", "hemorrhage", "cold_exposure", "heat_exposure", "smoke_inhalation", "opioid_overdose", "pulmonary_embolism", "stroke", "hypoglycemia", "hyperkalemia", "status_epilepticus", "diabetic_ketoacidosis", "thyroid_storm", "malignant_hyperthermia", "tension_pneumothorax", "adrenal_crisis", "cardiogenic_shock", "pericardial_tamponade", "asthma_exacerbation")
+VALID_TYPES = ("dropout", "alarm_storm", "stale", "partition", "discharge", "stockout", "sensor_drift", "staff_shortage", "bed_blocker", "oxygen_outage", "power_outage", "network_outage", "medication_stockout", "pump_failure", "lab_delay", "ventilator_failure", "dialysis_failure", "cardiac_arrest", "sepsis", "anaphylaxis", "hemorrhage", "cold_exposure", "heat_exposure", "smoke_inhalation", "opioid_overdose", "pulmonary_embolism", "stroke", "hypoglycemia", "hyperkalemia", "status_epilepticus", "diabetic_ketoacidosis", "thyroid_storm", "malignant_hyperthermia", "tension_pneumothorax", "adrenal_crisis", "cardiogenic_shock", "pericardial_tamponade", "asthma_exacerbation", "serotonin_syndrome")
 
 # Default readings a monitor buffers locally while the network is
 # down, per bed, before the oldest drops off — ten minutes at
@@ -1149,6 +1150,59 @@ def validate_asthma_exacerbation(asthma_exacerbation):
     }
 
 
+def validate_serotonin_syndrome(serotonin_syndrome):
+    """A serotonin-syndrome config: ``{"drift": ..., "recovery_rate": ...}``.
+
+    ``drift`` is required: a map of vital to drift rate per
+    second (see :func:`validate_drift`) — how fast the
+    patient's true vitals move once excess serotonergic
+    activity drives hyperthermia in severe
+    serotonin syndrome: the respiratory rate
+    climbs as the patient struggles to shed heat,
+    the saturation falls as rigidity and
+    hyperthermia raise demand, the heart rate and
+    systolic pressure climb
+    with the autonomic instability and muscle rigidity,
+    and the temperature climbs. ``recovery_rate`` is how
+    fast each vital's drift shrinks back toward zero per
+    second once benzodiazepines and cooling settle
+    it again — (default the largest absolute drift
+    rate) — a positive finite number. A config with no
+    drift does nothing at all, so it is rejected. Which
+    patient is affected is not part of the config: any
+    patient can develop a serotonin syndrome, so the
+    event targets beds directly, with no device flag to
+    gate on — unlike a ventilator or dialysis failure,
+    there is no machine to be on.
+    """
+    if not isinstance(serotonin_syndrome, dict):
+        raise ValueError(
+            "serotonin_syndrome needs a "
+            "serotonin_syndrome config, got %r"
+            % (serotonin_syndrome,)
+        )
+    drift = validate_drift(serotonin_syndrome.get("drift"))
+    recovery_rate = serotonin_syndrome.get(
+        "recovery_rate", max(abs(r) for r in drift.values())
+    )
+    if (
+        not isinstance(recovery_rate, (int, float))
+        or isinstance(recovery_rate, bool)
+        or recovery_rate != recovery_rate
+        or recovery_rate in (float("inf"), float("-inf"))
+        or recovery_rate <= 0
+    ):
+        raise ValueError(
+            "serotonin_syndrome: recovery_rate must be a "
+            "positive finite number, got %r"
+            % (recovery_rate,)
+        )
+    return {
+        "drift": drift,
+        "recovery_rate": float(recovery_rate),
+    }
+
+
 
 def validate_lab_delay(lab):
     """A lab-delay config: ``{"name": ..., "delay_s": ...}``.
@@ -2032,9 +2086,29 @@ class ChaosEvent:
     bronchodilators and steroids open the airways the
     drift shrinks back toward zero at ``recovery_rate``
     per second, the patient stabilising on treatment.
+    ``serotonin_syndrome`` needs
+    ``serotonin_syndrome`` (see
+    :func:`validate_serotonin_syndrome`): excess
+    serotonin drives hyperthermia for the window —
+    so the respiratory rate climbs of any kind,
+    the saturation falls, the heart rate and systolic
+    pressure climb, and the temperature climbs: their
+    true vitals move by the configured ``drift`` rates
+    per second while the syndrome lasts, so the
+    alarms, the NEWS2 score, trend alerts, and
+    escalations all respond exactly as they would
+    to a patient genuinely in a severe serotonin
+    syndrome, and an ``serotonin_syndrome`` alarm
+    raises while it is present. Any patient can develop
+    it — there is no device to be on, so no bed is
+    exempt — and which patient is affected is the
+    event's target beds, not a patient flag. Once
+    benzodiazepines and cooling settle it the
+    drift shrinks back toward zero at ``recovery_rate``
+    per second, the patient stabilising on treatment.
     """
 
-    def __init__(self, type, at, duration=None, bed=None, beds=None, med=None, drift=None, shortage=None, reason=None, oxygen=None, power=None, network=None, medication=None, pump=None, lab=None, ventilator=None, dialysis=None, cardiac_arrest=None, sepsis=None, anaphylaxis=None, hemorrhage=None, cold_exposure=None, heat_exposure=None, smoke_inhalation=None, opioid_overdose=None, pulmonary_embolism=None, stroke=None, hypoglycemia=None, hyperkalemia=None, status_epilepticus=None, diabetic_ketoacidosis=None, thyroid_storm=None, malignant_hyperthermia=None, tension_pneumothorax=None, adrenal_crisis=None, cardiogenic_shock=None, pericardial_tamponade=None, asthma_exacerbation=None):
+    def __init__(self, type, at, duration=None, bed=None, beds=None, med=None, drift=None, shortage=None, reason=None, oxygen=None, power=None, network=None, medication=None, pump=None, lab=None, ventilator=None, dialysis=None, cardiac_arrest=None, sepsis=None, anaphylaxis=None, hemorrhage=None, cold_exposure=None, heat_exposure=None, smoke_inhalation=None, opioid_overdose=None, pulmonary_embolism=None, stroke=None, hypoglycemia=None, hyperkalemia=None, status_epilepticus=None, diabetic_ketoacidosis=None, thyroid_storm=None, malignant_hyperthermia=None, tension_pneumothorax=None, adrenal_crisis=None, cardiogenic_shock=None, pericardial_tamponade=None, asthma_exacerbation=None, serotonin_syndrome=None):
         if type not in VALID_TYPES:
             raise ValueError("unknown chaos type: %r" % type)
         if type == "stockout":
@@ -2127,6 +2201,12 @@ class ChaosEvent:
                     asthma_exacerbation
                 )
             )
+        if type == "serotonin_syndrome":
+            serotonin_syndrome = (
+                validate_serotonin_syndrome(
+                    serotonin_syndrome
+                )
+            )
         if type == "sensor_drift":
             drift = validate_drift(drift)
         if type == "staff_shortage":
@@ -2185,6 +2265,7 @@ class ChaosEvent:
         self.cardiogenic_shock = cardiogenic_shock
         self.pericardial_tamponade = pericardial_tamponade
         self.asthma_exacerbation = asthma_exacerbation
+        self.serotonin_syndrome = serotonin_syndrome
 
     @property
     def end(self):
@@ -3753,6 +3834,26 @@ class ChaosEngine:
                     m.asthma_exacerbation_until = ev.end
                     m.asthma_exacerbation_cfg = (
                         ev.asthma_exacerbation
+                    )
+            elif ev.type == "serotonin_syndrome":
+                # Excess serotonergic activity drives
+                # hyperthermia for the window.
+                # The monitor holds the
+                # serotonin-syndrome end and the
+                # config; the drift itself grows and
+                # recovers in the monitor tick (see
+                # Monitor._step_serotonin_syndrome),
+                # with no device to gate on — any patient
+                # can develop it, so every targeted bed
+                # drifts. An overlapping event only
+                # extends the window and refreshes the
+                # config, like the asthma exacerbation
+                # above.
+                for b in ev.targets(ward):
+                    m = ward.monitors[b]
+                    m.serotonin_syndrome_until = ev.end
+                    m.serotonin_syndrome_cfg = (
+                        ev.serotonin_syndrome
                     )
             elif ev.type == "dropout":
                 for b in ev.targets(ward):

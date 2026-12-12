@@ -233,6 +233,9 @@ def load_scenario(path):
                     asthma_exacerbation=ev.get(
                         "asthma_exacerbation"
                     ),
+                    serotonin_syndrome=ev.get(
+                        "serotonin_syndrome"
+                    ),
                 )
             )
         except KeyError as e:

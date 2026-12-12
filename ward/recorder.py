@@ -182,6 +182,7 @@ def summarize(path):
     last_cardiogenic_shock = None
     last_pericardial_tamponade = None
     last_asthma_exacerbation = None
+    last_serotonin_syndrome = None
     last_partition = None
     last_dropout = None
     last_stale = None
@@ -342,6 +343,12 @@ def summarize(path):
             ):
                 last_asthma_exacerbation = obj[
                     "asthma_exacerbation"
+                ]
+            if isinstance(
+                obj.get("serotonin_syndrome"), dict
+            ):
+                last_serotonin_syndrome = obj[
+                    "serotonin_syndrome"
                 ]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
@@ -2297,6 +2304,39 @@ def summarize(path):
                 ),
             }
             if last_asthma_exacerbation is not None
+            else None
+        ),
+        # Serotonin-syndrome totals from the last
+        # tick: how many beds have a patient in a
+        # severe serotonin syndrome, how many are
+        # drifting, the largest drift per vital, and
+        # each drifting bed's drift — so a run's
+        # serotonin syndrome and its clinical cost
+        # are visible without replaying every tick.
+        "serotonin_syndrome": (
+            {
+                "beds_affected": (
+                    last_serotonin_syndrome[
+                        "beds_affected"
+                    ]
+                ),
+                "beds_drifting": (
+                    last_serotonin_syndrome[
+                        "beds_drifting"
+                    ]
+                ),
+                "max_drift": last_serotonin_syndrome[
+                    "max_drift"
+                ],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_serotonin_syndrome[
+                        "beds"
+                    ]
+                    if b["drifting"]
+                },
+            }
+            if last_serotonin_syndrome is not None
             else None
         ),
     }

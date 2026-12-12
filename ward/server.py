@@ -319,6 +319,14 @@ def make_handler(ward):
                     200,
                     ward.asthma_exacerbation_summary(),
                 )
+            elif path == "/serotonin-syndrome":
+                if ward.partitioned:
+                    self._send_json(503, {"error": "partitioned"})
+                    return
+                self._send_json(
+                    200,
+                    ward.serotonin_syndrome_summary(),
+                )
             elif path == "/partition":
                 if ward.partitioned:
                     self._send_json(503, {"error": "partitioned"})
@@ -547,6 +555,9 @@ def make_handler(ward):
                         ),
                         "asthma_exacerbation": (
                             ward.asthma_exacerbation_summary()
+                        ),
+                        "serotonin_syndrome": (
+                            ward.serotonin_syndrome_summary()
                         ),
                         "partition": ward.partition_summary(),
                         "dropout": ward.dropout_summary(),

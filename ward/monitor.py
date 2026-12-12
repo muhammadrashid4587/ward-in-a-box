@@ -786,6 +786,35 @@ class Monitor:
         self.asthma_exacerbation_until = None
         self.asthma_exacerbation_cfg = None
         self.asthma_exacerbation_drift = {}
+        # Serotonin syndrome: excess serotonergic
+        # activity drives hyperthermia until
+        # ``serotonin_syndrome_until`` (elapsed
+        # seconds), with ``serotonin_syndrome_cfg``
+        # carrying the drift rates and the recovery
+        # rate. While it lasts the patient's true
+        # vitals drift by the configured rates — the
+        # respiratory rate climbing as the
+        # patient struggles to shed heat, the
+        # saturation falling, the heart rate and
+        # systolic pressure climbing, the temperature
+        # climbing — a real hyperthermia, not
+        # a sensor error — held in
+        # ``serotonin_syndrome_drift`` per vital, in
+        # that vital's own units. Once
+        # benzodiazepines and cooling settle it
+        # the drift shrinks back toward zero
+        # at the recovery rate, the patient
+        # stabilising on treatment. Only vitals with
+        # a non-zero drift are listed. The drift
+        # feeds the alarms and the NEWS2 score exactly
+        # like the asthma-exacerbation drift does,
+        # and it is cleared on a new admission. There
+        # is no device to gate on — any patient can
+        # develop it — so it drifts whoever the event
+        # targets.
+        self.serotonin_syndrome_until = None
+        self.serotonin_syndrome_cfg = None
+        self.serotonin_syndrome_drift = {}
         self.seq = 0
         # False until the ward admits this bed (scenario timeline); an
         # unadmitted bed emits no readings at all.
@@ -1868,6 +1897,36 @@ class Monitor:
             ),
         }
 
+    def serotonin_syndrome_detail(self, now):
+        """Per-bed serotonin-syndrome state as plain JSON data.
+
+        ``serotonin_syndrome_active`` is True while a
+        patient is in a severe serotonin syndrome, with
+        when benzodiazepines and cooling end the window;
+        ``drift`` is how far each vital has moved from
+        the patient's walked vitals from the
+        syndrome, and ``drifting`` is True while any
+        vital is off — including after the syndrome settles,
+        while the patient is still stabilising.
+        """
+        active = (
+            self.serotonin_syndrome_until is not None
+            and now < self.serotonin_syndrome_until
+        )
+        return {
+            "bed": self.bed_id,
+            "admitted": self.admitted,
+            "serotonin_syndrome_active": active,
+            "serotonin_syndrome_until": (
+                self.serotonin_syndrome_until
+                if active else None
+            ),
+            "drift": dict(self.serotonin_syndrome_drift),
+            "drifting": bool(
+                self.serotonin_syndrome_drift
+            ),
+        }
+
     def stale_detail(self, now):
         """Per-bed stale-reading state as plain JSON data.
 
@@ -2177,6 +2236,7 @@ class Monitor:
         self.cardiogenic_shock_drift = {}
         self.pericardial_tamponade_drift = {}
         self.asthma_exacerbation_drift = {}
+        self.serotonin_syndrome_drift = {}
         self.power_went_dark = False
         self.power_dark_ticks = 0
         # A new admission starts with an empty network backlog:
@@ -3494,6 +3554,63 @@ class Monitor:
                         vital
                     ] = round(drift + step, 3)
 
+    def _step_serotonin_syndrome(self, now, dt=1.0):
+        """Grow or recover the serotonin-syndrome drift.
+
+        Any patient can develop a severe serotonin
+        syndrome when excess serotonergic activity
+        drives hyperthermia, so there is no device to gate
+        on: while it lasts, each configured vital drifts
+        by its rate per second — a real hyperthermia,
+        not a sensor error, so the alarms
+        and the NEWS2 score see it exactly like a patient
+        genuinely in a severe serotonin syndrome. Once
+        benzodiazepines and cooling settle it the
+        drift shrinks by the event's ``recovery_rate``
+        per second until the patient is back to their
+        walked vitals. The drift is pure arithmetic on
+        dt — no RNG — so a seeded run reproduces it
+        exactly.
+        """
+        if self.serotonin_syndrome_cfg is None:
+            return
+        cfg = self.serotonin_syndrome_cfg
+        active = (
+            self.serotonin_syndrome_until is not None
+            and now < self.serotonin_syndrome_until
+        )
+        if active:
+            for vital, rate in cfg["drift"].items():
+                self.serotonin_syndrome_drift[vital] = (
+                    round(
+                        self.serotonin_syndrome_drift.get(
+                            vital, 0.0
+                        )
+                        + rate * dt,
+                        3,
+                    )
+                )
+        elif self.serotonin_syndrome_drift:
+            step = cfg["recovery_rate"] * dt
+            for vital in list(
+                self.serotonin_syndrome_drift
+            ):
+                drift = self.serotonin_syndrome_drift[
+                    vital
+                ]
+                if abs(drift) <= step:
+                    self.serotonin_syndrome_drift.pop(
+                        vital, None
+                    )
+                elif drift > 0:
+                    self.serotonin_syndrome_drift[
+                        vital
+                    ] = round(drift - step, 3)
+                else:
+                    self.serotonin_syndrome_drift[
+                        vital
+                    ] = round(drift + step, 3)
+
     def reported_signs(self):
         """The vitals as the sensor reports them: true vitals
         plus the accumulated drift bias, clamped inside the
@@ -3559,7 +3676,9 @@ class Monitor:
         pericardial-tamponade drift the same way. A
         patient in an asthma exacerbation reports the
         walked vitals plus the asthma-exacerbation
-        drift the same way."""
+        drift the same way. A patient in serotonin
+        syndrome reports the walked vitals plus the
+        serotonin-syndrome drift the same way."""
         out = {}
         for key, value in self.signs.items():
             lo, hi = PLAUSIBLE[key]
@@ -3601,6 +3720,9 @@ class Monitor:
                 key, 0.0
             )
             v += self.asthma_exacerbation_drift.get(
+                key, 0.0
+            )
+            v += self.serotonin_syndrome_drift.get(
                 key, 0.0
             )
             if key == "spo2" and self.oxygen_deficit > 0:
@@ -3941,6 +4063,14 @@ class Monitor:
         # as fast. Any patient can develop it.
         self._step_asthma_exacerbation(now, dt)
 
+        # Serotonin syndrome takes hold before the
+        # reading is built, so this tick's reading,
+        # alarms, and NEWS2 score already carry the
+        # drift — and a patient whose syndrome settles on
+        # benzodiazepines and cooling climbs back just
+        # as fast. Any patient can develop it.
+        self._step_serotonin_syndrome(now, dt)
+
         # Consciousness moves before the reading is built, so this
         # tick's reading, score, and snapshot already carry the new
         # level — a change is visible in the same tick it happens.
@@ -4035,6 +4165,9 @@ class Monitor:
             ),
             "asthma_exacerbation_drift": dict(
                 self.asthma_exacerbation_drift
+            ),
+            "serotonin_syndrome_drift": dict(
+                self.serotonin_syndrome_drift
             ),
             "labs_pending": self.labs.pending,
             **reported,
@@ -4343,6 +4476,21 @@ class Monitor:
             # their own).
             reading["alarms"] = reading["alarms"] + [
                 "asthma_exacerbation"
+            ]
+        if (
+            self.serotonin_syndrome_until is not None
+            and now < self.serotonin_syndrome_until
+        ):
+            # Serotonin syndrome raises an alarm
+            # until benzodiazepines and cooling settle
+            # it — the syndrome itself,
+            # not the drift it causes (the climbing
+            # respiratory and heart rates and falling
+            # saturation trip the separate tachypnea,
+            # tachycardia, and low_spo2 alarms on
+            # their own).
+            reading["alarms"] = reading["alarms"] + [
+                "serotonin_syndrome"
             ]
         # NEWS2 early-warning score for this tick's vitals. The
         # score is a parallel track to the alarm list: it never
