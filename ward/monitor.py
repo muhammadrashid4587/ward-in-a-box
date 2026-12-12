@@ -533,6 +533,28 @@ class Monitor:
         self.hypoglycemia_until = None
         self.hypoglycemia_cfg = None
         self.hypoglycemia_drift = {}
+        # Hyperkalemia: the patient's serum potassium
+        # climbs until ``hyperkalemia_until`` (elapsed
+        # seconds), with ``hyperkalemia_cfg`` carrying
+        # the drift rates and the recovery rate. While
+        # it lasts the patient's true vitals drift by
+        # the configured rates — a real electrolyte
+        # emergency slowing cardiac conduction, not a
+        # sensor error — held in ``hyperkalemia_drift``
+        # per vital, in that vital's own units. Once
+        # potassium is shifted or removed the drift
+        # shrinks back toward zero at the recovery rate,
+        # the patient stabilising on treatment. Only
+        # vitals with a non-zero drift are listed. The
+        # drift feeds the alarms and the NEWS2 score
+        # exactly like the hypoglycemia drift does, and
+        # it is cleared on a new admission. There is no
+        # device to gate on — any patient can become
+        # hyperkalemic — so it drifts whoever the event
+        # targets.
+        self.hyperkalemia_until = None
+        self.hyperkalemia_cfg = None
+        self.hyperkalemia_drift = {}
         self.seq = 0
         # False until the ward admits this bed (scenario timeline); an
         # unadmitted bed emits no readings at all.
@@ -1320,6 +1342,33 @@ class Monitor:
             "drifting": bool(self.hypoglycemia_drift),
         }
 
+
+    def hyperkalemia_detail(self, now):
+        """Per-bed hyperkalemia state as plain JSON data.
+
+        ``hyperkalemia_active`` is True while a patient
+        is hyperkalemic, with when potassium treatment
+        ends the window; ``drift`` is how far each vital
+        has moved from the patient's walked vitals from
+        the hyperkalemia, and ``drifting`` is True while
+        any vital is off — including after treatment,
+        while the patient is still stabilising.
+        """
+        active = (
+            self.hyperkalemia_until is not None
+            and now < self.hyperkalemia_until
+        )
+        return {
+            "bed": self.bed_id,
+            "admitted": self.admitted,
+            "hyperkalemia_active": active,
+            "hyperkalemia_until": (
+                self.hyperkalemia_until if active else None
+            ),
+            "drift": dict(self.hyperkalemia_drift),
+            "drifting": bool(self.hyperkalemia_drift),
+        }
+
     def stale_detail(self, now):
         """Per-bed stale-reading state as plain JSON data.
 
@@ -1619,6 +1668,7 @@ class Monitor:
         self.pulmonary_embolism_drift = {}
         self.stroke_drift = {}
         self.hypoglycemia_drift = {}
+        self.hyperkalemia_drift = {}
         self.power_went_dark = False
         self.power_dark_ticks = 0
         # A new admission starts with an empty network backlog:
@@ -2399,6 +2449,52 @@ class Monitor:
                         drift + step, 3
                     )
 
+
+    def _step_hyperkalemia(self, now, dt=1.0):
+        """Grow or recover the hyperkalemia drift.
+
+        Any patient can become hyperkalemic, so there
+        is no device to gate on: while it lasts, each
+        configured vital drifts by its rate per second
+        — a real electrolyte emergency, not a sensor
+        error, so the alarms and the NEWS2 score see it
+        exactly like a patient genuinely hyperkalemic
+        would. Once potassium is shifted or removed the
+        drift shrinks by the event's ``recovery_rate``
+        per second until the patient is back to their
+        walked vitals. The drift is pure arithmetic on
+        dt — no RNG — so a seeded run reproduces it
+        exactly.
+        """
+        if self.hyperkalemia_cfg is None:
+            return
+        cfg = self.hyperkalemia_cfg
+        active = (
+            self.hyperkalemia_until is not None
+            and now < self.hyperkalemia_until
+        )
+        if active:
+            for vital, rate in cfg["drift"].items():
+                self.hyperkalemia_drift[vital] = round(
+                    self.hyperkalemia_drift.get(vital, 0.0)
+                    + rate * dt,
+                    3,
+                )
+        elif self.hyperkalemia_drift:
+            step = cfg["recovery_rate"] * dt
+            for vital in list(self.hyperkalemia_drift):
+                drift = self.hyperkalemia_drift[vital]
+                if abs(drift) <= step:
+                    self.hyperkalemia_drift.pop(vital, None)
+                elif drift > 0:
+                    self.hyperkalemia_drift[vital] = round(
+                        drift - step, 3
+                    )
+                else:
+                    self.hyperkalemia_drift[vital] = round(
+                        drift + step, 3
+                    )
+
     def reported_signs(self):
         """The vitals as the sensor reports them: true vitals
         plus the accumulated drift bias, clamped inside the
@@ -2441,6 +2537,8 @@ class Monitor:
         the walked vitals plus the stroke drift the same
         way. A hypoglycemic patient reports the walked
         vitals plus the hypoglycemia drift the same
+        way. A hyperkalemic patient reports the walked
+        vitals plus the hyperkalemia drift the same
         way."""
         out = {}
         for key, value in self.signs.items():
@@ -2461,6 +2559,7 @@ class Monitor:
             v += self.pulmonary_embolism_drift.get(key, 0.0)
             v += self.stroke_drift.get(key, 0.0)
             v += self.hypoglycemia_drift.get(key, 0.0)
+            v += self.hyperkalemia_drift.get(key, 0.0)
             if key == "spo2" and self.oxygen_deficit > 0:
                 floor = (
                     self.oxygen_outage_cfg["floor"]
@@ -2717,6 +2816,14 @@ class Monitor:
         # hypoglycemic.
         self._step_hypoglycemia(now, dt)
 
+        # Hyperkalemia climbs the patient's potassium
+        # before the reading is built, so this tick's
+        # reading, alarms, and NEWS2 score already carry
+        # the drift — and a patient whose potassium is
+        # treated climbs back just as fast. Any patient
+        # can become hyperkalemic.
+        self._step_hyperkalemia(now, dt)
+
         # Consciousness moves before the reading is built, so this
         # tick's reading, score, and snapshot already carry the new
         # level — a change is visible in the same tick it happens.
@@ -2781,6 +2888,9 @@ class Monitor:
             "stroke_drift": dict(self.stroke_drift),
             "hypoglycemia_drift": dict(
                 self.hypoglycemia_drift
+            ),
+            "hyperkalemia_drift": dict(
+                self.hyperkalemia_drift
             ),
             "labs_pending": self.labs.pending,
             **reported,
@@ -2946,6 +3056,19 @@ class Monitor:
             # tachypnea alarms on their own).
             reading["alarms"] = reading["alarms"] + [
                 "hypoglycemia"
+            ]
+        if (
+            self.hyperkalemia_until is not None
+            and now < self.hyperkalemia_until
+        ):
+            # Hyperkalemia raises an alarm until potassium
+            # is treated — the electrolyte emergency
+            # itself, not the drift it causes (the
+            # falling heart rate and pressure trip the
+            # separate bradycardia and hypotension alarms
+            # on their own).
+            reading["alarms"] = reading["alarms"] + [
+                "hyperkalemia"
             ]
         # NEWS2 early-warning score for this tick's vitals. The
         # score is a parallel track to the alarm list: it never

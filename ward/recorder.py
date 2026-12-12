@@ -172,6 +172,7 @@ def summarize(path):
     last_pulmonary_embolism = None
     last_stroke = None
     last_hypoglycemia = None
+    last_hyperkalemia = None
     last_partition = None
     last_dropout = None
     last_stale = None
@@ -279,6 +280,8 @@ def summarize(path):
                 last_stroke = obj["stroke"]
             if isinstance(obj.get("hypoglycemia"), dict):
                 last_hypoglycemia = obj["hypoglycemia"]
+            if isinstance(obj.get("hyperkalemia"), dict):
+                last_hyperkalemia = obj["hyperkalemia"]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
             if isinstance(obj.get("dropout"), dict):
@@ -1738,6 +1741,30 @@ def summarize(path):
                 ),
             }
             if last_hypoglycemia is not None
+            else None
+        ),
+        # Hyperkalemia totals from the last tick: how
+        # many beds have a hyperkalemic patient, how
+        # many are drifting, the largest drift per
+        # vital, and each drifting bed's drift — so a
+        # run's hyperkalemia and its clinical cost are
+        # visible without replaying every tick.
+        "hyperkalemia": (
+            {
+                "beds_affected": last_hyperkalemia[
+                    "beds_affected"
+                ],
+                "beds_drifting": last_hyperkalemia[
+                    "beds_drifting"
+                ],
+                "max_drift": last_hyperkalemia["max_drift"],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_hyperkalemia["beds"]
+                    if b["drifting"]
+                },
+            }
+            if last_hyperkalemia is not None
             else None
         ),
     }

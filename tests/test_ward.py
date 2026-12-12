@@ -62,6 +62,7 @@ from ward.chaos import (
     validate_pulmonary_embolism,
     validate_stroke,
     validate_hypoglycemia,
+    validate_hyperkalemia,
 )
 from ward.cli import build_ward, load_scenario, main
 from ward.discharge import DischargePlanner
@@ -31517,6 +31518,366 @@ class TestHypoglycemiaHooks(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+class TestHyperkalemia(unittest.TestCase):
+    # Hyperkalemia: bed 0's patient's serum potassium
+    # climbs at t=5 for 55 s — their heart rate falls
+    # 0.6 bpm a tick, their respiratory rate falls 0.1
+    # a tick, their systolic falls 0.4 mmHg a tick,
+    # their temperature falls 0.01 a tick, and their
+    # saturation falls 0.05 a tick while it lasts, then
+    # all five recover 0.5 a tick once potassium is
+    # treated — and a hyperkalemia alarm raises until
+    # it is. Bed 1, not targeted, is untouched.
+    HYPERKALEMIA = {
+        "drift": {"heart_rate": -0.6, "resp_rate": -0.1,
+                  "spo2": -0.05, "systolic": -0.4,
+                  "temperature": -0.01},
+        "recovery_rate": 0.5,
+    }
+
+    def _hyperkalemia_ward(self):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "hyperkalemia",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    hyperkalemia=self.HYPERKALEMIA,
+                )
+            ],
+            seed=42,
+        )
+
+    def test_hyperkalemia_config_validation(self):
+        with self.assertRaises(ValueError):
+            ChaosEvent("hyperkalemia", at=0, duration=10, bed=0)
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "hyperkalemia", at=0, duration=10, bed=0,
+                hyperkalemia="high potassium",
+            )
+        with self.assertRaises(ValueError):
+            validate_hyperkalemia(None)
+        for bad_drift in (None, {}, {"spo2": 0}, {"potassium": 1.0}):
+            with self.assertRaises(ValueError):
+                ChaosEvent(
+                    "hyperkalemia", at=0, duration=10, bed=0,
+                    hyperkalemia={"drift": bad_drift},
+                )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "hyperkalemia", at=0, duration=10, bed=0,
+                hyperkalemia={
+                    "drift": {"heart_rate": -0.6},
+                    "recovery_rate": 0,
+                },
+            )
+        ev = ChaosEvent(
+            "hyperkalemia", at=0, duration=10, bed=0,
+            hyperkalemia={
+                "drift": {"heart_rate": -0.6, "spo2": -0.05}
+            },
+        )
+        self.assertEqual(
+            ev.hyperkalemia,
+            {
+                "drift": {"heart_rate": -0.6, "spo2": -0.05},
+                "recovery_rate": 0.6,
+            },
+        )
+        ev = ChaosEvent(
+            "hyperkalemia", at=0, duration=10, bed=0,
+            hyperkalemia=self.HYPERKALEMIA,
+        )
+        self.assertEqual(ev.hyperkalemia, self.HYPERKALEMIA)
+
+    def test_vitals_drift_while_hyperkalemic(self):
+        ward = self._hyperkalemia_ward()
+        snaps = [ward.tick() for _ in range(60)]
+        self.assertEqual(
+            snaps[3]["beds"][0]["hyperkalemia_drift"], {}
+        )
+        self.assertEqual(
+            snaps[4]["beds"][0]["hyperkalemia_drift"],
+            {"heart_rate": -0.6, "resp_rate": -0.1,
+             "spo2": -0.05, "systolic": -0.4,
+             "temperature": -0.01},
+        )
+        # 55 ticks of drift by t=59.
+        self.assertEqual(
+            snaps[58]["beds"][0]["hyperkalemia_drift"],
+            {"heart_rate": -33.0, "resp_rate": -5.5,
+             "spo2": -2.75, "systolic": -22.0,
+             "temperature": -0.55},
+        )
+        self.assertEqual(snaps[58]["beds"][0]["heart_rate"], 42.36)
+        self.assertEqual(snaps[58]["beds"][0]["resp_rate"], 7.84)
+        self.assertEqual(snaps[58]["beds"][0]["spo2"], 93.42)
+        self.assertEqual(snaps[58]["beds"][0]["systolic"], 88.3)
+        self.assertEqual(
+            snaps[58]["beds"][0]["temperature"], 36.32
+        )
+        self.assertTrue(
+            all(
+                s["beds"][1]["hyperkalemia_drift"] == {}
+                for s in snaps
+            )
+        )
+        # NEWS2 at t=59: resp 3, spo2 1, systolic 3,
+        # heart rate 1 — score 8, high, red.
+        news2 = snaps[58]["beds"][0]["news2"]
+        self.assertEqual(news2["components"]["resp_rate"], 3)
+        self.assertEqual(news2["components"]["spo2"], 1)
+        self.assertEqual(news2["components"]["systolic"], 3)
+        self.assertEqual(news2["components"]["heart_rate"], 1)
+        self.assertEqual(news2["score"], 8)
+        self.assertEqual(news2["risk"], "high")
+        self.assertTrue(news2["red_score"])
+        detail = snaps[29]["hyperkalemia"]["beds"][0]
+        self.assertTrue(detail["hyperkalemia_active"])
+        self.assertEqual(detail["hyperkalemia_until"], 60.0)
+        self.assertEqual(
+            detail["drift"],
+            {"heart_rate": -15.6, "resp_rate": -2.6,
+             "spo2": -1.3, "systolic": -10.4,
+             "temperature": -0.26},
+        )
+        self.assertTrue(detail["drifting"])
+        summary = snaps[29]["hyperkalemia"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(summary["max_drift"], detail["drift"])
+
+    def test_hyperkalemia_alarm(self):
+        ward = self._hyperkalemia_ward()
+        snaps = [ward.tick() for _ in range(200)]
+        self.assertNotIn(
+            "hyperkalemia", snaps[3]["beds"][0]["alarms"]
+        )
+        self.assertIn(
+            "hyperkalemia", snaps[4]["beds"][0]["alarms"]
+        )
+        self.assertIn(
+            "hyperkalemia", snaps[58]["beds"][0]["alarms"]
+        )
+        self.assertNotIn(
+            "hyperkalemia", snaps[59]["beds"][0]["alarms"]
+        )
+        self.assertTrue(
+            all(
+                "hyperkalemia" not in s["beds"][1]["alarms"]
+                for s in snaps
+            )
+        )
+        history = list(ward.monitors[0].alarm_history)
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "hyperkalemia"],
+            [{"alarm": "hyperkalemia", "raised_t": 5.0,
+              "cleared_t": 60.0}],
+        )
+        # The falling heart rate trips bradycardia.
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "bradycardia"][0],
+            {"alarm": "bradycardia", "raised_t": 52.0,
+             "cleared_t": 66.0},
+        )
+
+    def test_drift_recovers_after_treatment(self):
+        ward = self._hyperkalemia_ward()
+        snaps = [ward.tick() for _ in range(200)]
+        # Treatment at t=60: all five shrink 0.5 a tick;
+        # temperature gone at t=61, spo2 at t=65,
+        # resp_rate at t=70, systolic at t=103, and
+        # heart_rate — the largest — at t=125.
+        self.assertEqual(
+            snaps[59]["beds"][0]["hyperkalemia_drift"],
+            {"heart_rate": -32.5, "resp_rate": -5.0,
+             "spo2": -2.25, "systolic": -21.5,
+             "temperature": -0.05},
+        )
+        self.assertEqual(
+            snaps[64]["beds"][0]["hyperkalemia_drift"],
+            {"heart_rate": -30.0, "resp_rate": -2.5,
+             "systolic": -19.0},
+        )
+        self.assertEqual(
+            snaps[80]["beds"][0]["hyperkalemia_drift"],
+            {"heart_rate": -22.0, "systolic": -11.0},
+        )
+        self.assertEqual(
+            snaps[102]["beds"][0]["hyperkalemia_drift"],
+            {"heart_rate": -11.0},
+        )
+        self.assertEqual(
+            snaps[124]["beds"][0]["hyperkalemia_drift"], {}
+        )
+        self.assertFalse(
+            snaps[124]["hyperkalemia"]["beds"][0]["drifting"]
+        )
+        self.assertEqual(
+            snaps[124]["hyperkalemia"]["beds_drifting"], 0
+        )
+        self.assertEqual(
+            snaps[124]["hyperkalemia"]["max_drift"], {}
+        )
+
+    def test_drift_clears_on_new_admission(self):
+        ward = Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "hyperkalemia", at=5, duration=55, bed=0,
+                    hyperkalemia=self.HYPERKALEMIA,
+                )
+            ],
+            seed=42,
+            cleaning_s=1.0,
+        )
+        for _ in range(30):
+            ward.tick()
+        m = ward.monitors[0]
+        self.assertEqual(
+            m.hyperkalemia_drift,
+            {"heart_rate": -15.6, "resp_rate": -2.6,
+             "spo2": -1.3, "systolic": -10.4,
+             "temperature": -0.26},
+        )
+        ward.discharge(0)
+        ward.tick()
+        ward.admit(0, profile="stable")
+        self.assertEqual(m.hyperkalemia_drift, {})
+
+    def test_hyperkalemia_summary_and_endpoint(self):
+        ward = self._hyperkalemia_ward()
+        snaps = [ward.tick() for _ in range(40)]
+        summary = snaps[39]["hyperkalemia"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"heart_rate": -21.6, "resp_rate": -3.6,
+             "spo2": -1.8, "systolic": -14.4,
+             "temperature": -0.36},
+        )
+        server, port = serve_in_thread(ward)
+        try:
+            status, body = get(port, "/hyperkalemia")
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                json.loads(body)["beds"][0]["drift"],
+                summary["max_drift"],
+            )
+            self.assertEqual(
+                json.loads(body)["beds_affected"], 1
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        partitioned = Ward(
+            beds=2,
+            chaos=[ChaosEvent("partition", at=1, duration=5)],
+            seed=4,
+        )
+        partitioned.tick()
+        server, port = serve_in_thread(partitioned)
+        try:
+            status, body = get(port, "/hyperkalemia")
+            self.assertEqual(status, 503)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_websocket_carries_hyperkalemia(self):
+        ward = self._hyperkalemia_ward()
+        for _ in range(10):
+            ward.tick()  # t=10
+        server, port = serve_in_thread(ward)
+        try:
+            ws = WsClient(port)
+            try:
+                msg = json.loads(ws.read_until_opcode(1))
+                # Next tick t=11: one more drift step.
+                self.assertEqual(
+                    msg["hyperkalemia"]["beds_affected"], 1
+                )
+                expected = {"heart_rate": -4.2, "resp_rate": -0.7,
+                            "spo2": -0.35, "systolic": -2.8,
+                            "temperature": -0.07}
+                self.assertEqual(
+                    msg["hyperkalemia"]["beds"][0]["drift"],
+                    expected,
+                )
+                self.assertEqual(
+                    msg["beds"][0]["hyperkalemia_drift"],
+                    expected,
+                )
+            finally:
+                ws.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_summary_reports_hyperkalemia(self):
+        ward = self._hyperkalemia_ward()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        with Recorder(path, ward.beds, ward.rate_hz, seed=42) as rec:
+            ward.recorder = rec
+            for _ in range(40):
+                ward.tick()
+        summary = summarize(path)
+        drift = {"heart_rate": -21.6, "resp_rate": -3.6,
+                 "spo2": -1.8, "systolic": -14.4,
+                 "temperature": -0.36}
+        self.assertEqual(
+            summary["hyperkalemia"],
+            {
+                "beds_affected": 1,
+                "beds_drifting": 1,
+                "max_drift": drift,
+                "beds": {"0": drift},
+            },
+        )
+
+    def test_scenario_file_loads_and_runs(self):
+        cfg = load_scenario("scenarios/hyperkalemia.json")
+        self.assertEqual(len(cfg["chaos"]), 1)
+        self.assertEqual(cfg["chaos"][0].type, "hyperkalemia")
+        self.assertEqual(
+            cfg["chaos"][0].hyperkalemia, self.HYPERKALEMIA
+        )
+        ward = build_ward(cfg, seed=42)
+        snaps = [ward.tick() for _ in range(200)]
+        self.assertEqual(
+            snaps[58]["hyperkalemia"]["beds_affected"], 1
+        )
+        self.assertEqual(
+            snaps[58]["hyperkalemia"]["beds_drifting"], 1
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0]["hyperkalemia_drift"],
+            {"heart_rate": -33.0, "resp_rate": -5.5,
+             "spo2": -2.75, "systolic": -22.0,
+             "temperature": -0.55},
+        )
+        self.assertEqual(
+            snaps[58]["beds"][1]["hyperkalemia_drift"], {}
+        )
+        self.assertEqual(
+            snaps[124]["beds"][0]["hyperkalemia_drift"], {}
+        )
+        self.assertEqual(
+            [a for a in ward.monitors[0].alarm_history
+             if a["alarm"] == "hyperkalemia"],
+            [{"alarm": "hyperkalemia", "raised_t": 5.0,
+              "cleared_t": 60.0}],
+        )
+
 
 
 if __name__ == "__main__":

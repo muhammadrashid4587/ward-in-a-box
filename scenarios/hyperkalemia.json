@@ -1,0 +1,1 @@
+{"beds":2,"chaos":[{"at":5,"bed":0,"duration":55,"hyperkalemia":{"drift":{"heart_rate":-0.6,"resp_rate":-0.1,"spo2":-0.05,"systolic":-0.4,"temperature":-0.01},"recovery_rate":0.5},"type":"hyperkalemia"}],"host":"127.0.0.1","patients":[{"bed":0,"profile":"stable"},{"bed":1,"profile":"stable"}],"port":8080,"rate_hz":1.0}

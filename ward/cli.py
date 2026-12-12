@@ -197,6 +197,7 @@ def load_scenario(path):
                     ),
                     stroke=ev.get("stroke"),
                     hypoglycemia=ev.get("hypoglycemia"),
+                    hyperkalemia=ev.get("hyperkalemia"),
                 )
             )
         except KeyError as e:

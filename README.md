@@ -40,7 +40,10 @@ blood pressure climbs while their heart rate,
 breathing, and saturation fall, hypoglycemia that
 crashes a patient's blood glucose until their heart
 rate, breathing, and blood pressure climb while their
-temperature and saturation fall, and
+temperature and saturation fall, hyperkalemia that
+climbs a patient's serum potassium until their heart
+rate, blood pressure, breathing, saturation, and
+temperature all fall as cardiac conduction slows, and
 lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
 CLI runs a scenario file.
@@ -620,6 +623,25 @@ python3 -m ward.cli scenarios/hypoglycemia.json --seed 42
 # endpoint is logged, never fatal)
 python3 -m ward.cli scenarios/hypoglycemia-hooks.json --seed 42
 
+# Hyperkalemia: bed 0's patient's serum potassium
+# climbs from 5 s to 60 s — a hyperkalemia alarm
+# raises at 5 s and clears at 60 s, the heart rate
+# falls 0.6 bpm a tick to -33.0 by 59 s — reading
+# 42.36, bradycardia from 52 s — the respiratory rate
+# falls 0.1 a tick to -5.5 — reading 7.84, NEWS2
+# component 3 — the systolic falls 0.4 a tick to
+# -22.0 — reading 88.3, hypotension at 58 s — the
+# temperature falls 0.01 a tick to -0.55 — reading
+# 36.32 — and the saturation falls 0.05 a tick to
+# -2.75 — reading 93.42, score 8 (high, red) — then
+# all five recover 0.5 a tick once potassium is
+# treated, the temperature drift gone at 61 s, the
+# saturation drift at 65 s, the respiratory-rate
+# drift at 70 s, the systolic at 103 s, and the heart
+# rate back to zero at 125 s, while bed 1, not
+# targeted, is untouched
+python3 -m ward.cli scenarios/hyperkalemia.json --seed 42
+
 # Stale-reading hooks: bed 0's monitor freezes on its last
 # reading from 5 s to 35 s — every tick in the window repeats
 # the t=4 s reading, flagged stale, while bed 1 keeps ticking
@@ -927,6 +949,13 @@ python3 -m ward.cli scenarios/example.json --seed 42
   drifting, and the largest drift per vital — plus the
   hypoglycemia event history and the hypoglycemia
   hook totals, as JSON (503 while partitioned)
+- `GET /hyperkalemia` — per-bed hyperkalemia state:
+  whether the patient is hyperkalemic, when potassium
+  treatment ends the window, and how far each vital
+  has drifted from the hyperkalemia, plus ward totals
+  — how many beds have a hyperkalemic patient, how
+  many beds are drifting, and the largest drift per
+  vital, as JSON (503 while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -1124,7 +1153,8 @@ and the opioid-overdose summary from `/opioid-overdose`,
 and the pulmonary-embolism summary from
 `/pulmonary-embolism`, and the stroke summary from
 `/stroke`, and the hypoglycemia summary from
-`/hypoglycemia`,
+`/hypoglycemia`, and the hyperkalemia summary from
+`/hyperkalemia`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -1538,6 +1568,27 @@ Chaos types:
   beds. Once glucose is given the drift recovers at
   `recovery_rate` per second, the patient stabilising
   on treatment. See Hypoglycemia below.
+
+- `hyperkalemia` — a patient's serum potassium climbs
+  for `duration` seconds; needs `"hyperkalemia"`, a
+  map with `"drift"` (a map of vital to drift rate
+  per second, required — for example
+  `{"heart_rate": -0.6, "resp_rate": -0.1,
+  "systolic": -0.4, "temperature": -0.01,
+  "spo2": -0.05}`), and `"recovery_rate"` (how fast
+  each vital's drift shrinks back per second once
+  potassium is treated, default the largest absolute
+  drift rate). While the hyperkalemia lasts the
+  patient drifts: their true vitals move by the
+  configured rates per second, the alarms, the NEWS2
+  score, trend alerts, and escalations all respond,
+  and a `hyperkalemia` alarm raises until potassium
+  is treated. Any patient can become hyperkalemic —
+  there is no device to be on, so no bed is exempt —
+  and which patient is affected is the event's target
+  beds. Once potassium is treated the drift recovers
+  at `recovery_rate` per second, the patient
+  stabilising on treatment. See Hyperkalemia below.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -4301,6 +4352,90 @@ crash starts at 5 s and glucose is given at 60 s —
 POSTed to the configured webhook, with 2 hook
 deliveries invoked and 0 failed against a stub
 server.
+
+## Hyperkalemia
+
+A `hyperkalemia` chaos event climbs a patient's
+serum potassium for a window, so the patient
+deteriorates off a stable baseline:
+
+```json
+{"type": "hyperkalemia", "at": 5, "duration": 55,
+ "hyperkalemia": {"drift": {"heart_rate": -0.6,
+                            "resp_rate": -0.1,
+                            "systolic": -0.4,
+                            "temperature": -0.01,
+                            "spo2": -0.05},
+                  "recovery_rate": 0.5}}
+```
+
+Any patient can become hyperkalemic: there is no
+device to be on, so no patient flag gates the event
+— which patient is affected is the event's target
+beds, and a bed the event does not target is
+untouched. While the hyperkalemia lasts, the
+patient's true vitals move by the configured
+`drift` rates per second — the heart rate falls as
+cardiac conduction slows, the systolic pressure
+falls with the slowing heart, and the respiratory
+rate, saturation, and temperature dip as the
+patient weakens — so the bradycardia and
+hypotension alarms, the NEWS2 score, trend alerts,
+and escalations all respond exactly as they would
+to a patient genuinely hyperkalemic, and a
+`hyperkalemia` alarm raises the tick it starts and
+clears the tick potassium is treated. It is a real
+change, not a sensor error: the drift is added to
+the patient's walked vitals, like the hypoglycemia
+drift, and the reported reading is still clamped
+inside the plausible envelope. Once potassium is
+shifted or removed the drift shrinks back toward
+zero at `recovery_rate` per second, the patient
+stabilising on treatment. The drift is cleared on
+a new admission, like the oxygen deficit — and
+hyperkalemia still running starts drifting the new
+patient again from zero. Every reading carries its
+drift (`"hyperkalemia_drift"`), every snapshot
+carries a `"hyperkalemia"` object with the per-bed
+state — whether the patient is hyperkalemic, when
+potassium treatment ends the window, and how far
+each vital has drifted — and ward totals (how many
+beds have a hyperkalemic patient, how many beds
+are drifting, and the largest drift per vital),
+served on its own by `GET /hyperkalemia` and
+carried in every WebSocket frame, and the run
+summary (`--summary`) reports the same totals from
+the last tick. Two honest limitations, shared with
+hypoglycemia: the drift has no cap of its own — a
+very long hyperkalemia keeps deteriorating the
+patient until it ends, and only the
+plausible-envelope clamp on the reported reading
+bounds it, so a scenario with a long window should
+use a modest rate — and there is no potassium
+vital of its own (and no ECG morphology), so the
+climb is visible only through the conduction drift
+and the `hyperkalemia` alarm, not a rising
+potassium number. See
+`scenarios/hyperkalemia.json` for a runnable
+example: over a seeded 200-tick run bed 0's patient
+is hyperkalemic from 5 s to 60 s, the
+`hyperkalemia` alarm raises at 5 s and clears at
+60 s, the heart rate falls 0.6 bpm a tick to -33.0
+at 59 s — reading 42.36, with bradycardia raised
+at 52 s — the respiratory rate falls 0.1 a tick to
+-5.5 — reading 7.84, with the NEWS2
+respiratory-rate component at 3 — the systolic
+falls 0.4 a tick to -22.0 — reading 88.3, with
+hypotension raised at 58 s and the NEWS2 systolic
+component at 3 — the temperature falls 0.01 a tick
+to -0.55 — reading 36.32 — and the saturation
+falls 0.05 a tick to -2.75 — reading 93.42, score
+8 (high, red) — then all five recover 0.5 a tick
+once potassium is treated, the temperature drift
+gone at 61 s, the saturation drift at 65 s, the
+respiratory-rate drift at 70 s, the systolic at
+103 s, and the heart rate back to zero at 125 s,
+while bed 1, not targeted, never drifts.
 
 ## Sepsis hooks
 
@@ -7469,3 +7604,18 @@ the hook totals.
   `GET /hypoglycemia`, every snapshot, WebSocket
   frame, and the run summary)
   — done in v0.117.0
+- Hyperkalemia (a chaos event that climbs a
+  patient's serum potassium for a window — the heart
+  rate, respiratory rate, systolic pressure,
+  temperature, and saturation all fall by configured
+  rates per second as cardiac conduction slows, so
+  the bradycardia and hypotension alarms, the NEWS2
+  score, trend alerts, and escalations all respond,
+  and a `hyperkalemia` alarm raises until potassium
+  is treated, with the drift recovering at a
+  configured rate once it is over; any patient can
+  become hyperkalemic, so the event targets beds
+  directly with no device flag to gate on; in every
+  snapshot, WebSocket frame, a `GET /hyperkalemia`
+  endpoint, and the run summary)
+  — done in v0.118.0
