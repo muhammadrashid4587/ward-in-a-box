@@ -2075,9 +2075,14 @@ def summarize(path):
         # Adrenal-crisis totals from the last tick: how
         # many beds have a patient in adrenal crisis, how
         # many are drifting, the largest drift per
-        # vital, and each drifting bed's drift — so a
-        # run's adrenal crisis and its clinical cost are
-        # visible without replaying every tick.
+        # vital, and each drifting bed's drift — plus how
+        # many adrenal-crisis hook events fired
+        # this run, and whether the
+        # adrenal-crisis hooks are configured and
+        # how many hook deliveries were invoked, failed,
+        # retried, and delivered — so a run's adrenal
+        # crisis and its clinical cost are visible
+        # without replaying every tick.
         "adrenal_crisis": (
             {
                 "beds_affected": (
@@ -2094,6 +2099,23 @@ def summarize(path):
                     for b in last_adrenal_crisis["beds"]
                     if b["drifting"]
                 },
+                "event_count": (
+                    last_adrenal_crisis.get(
+                        "event_count", 0
+                    )
+                ),
+                "adrenal_crisis_hooks": (
+                    last_adrenal_crisis.get(
+                        "adrenal_crisis_hooks",
+                        {
+                            "configured": False,
+                            "invoked": 0,
+                            "failed": 0,
+                            "retries": 0,
+                            "delivered": 0,
+                        },
+                    )
+                ),
             }
             if last_adrenal_crisis is not None
             else None

@@ -109,14 +109,18 @@ hyperthermia starting or ending — fires the ward's
 collapsing under tension or needle decompression and
 chest drainage relieving it — a tension pneumothorax
 starting or ending — fires the ward's
-``tension_pneumothorax_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+``tension_pneumothorax_hooks``; a patient's
+cortisol deficiency tipping into crisis or stress-dose
+hydrocortisone and fluids treating it — an adrenal
+crisis starting or ending — fires the ward's
+``adrenal_crisis_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All forty share
+All forty-one share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -712,6 +716,21 @@ def validate_tension_pneumothorax_hooks(value):
     return _validate_hooks(
         value, "tension_pneumothorax",
         "tension_pneumothorax_hooks",
+    )
+
+
+def validate_adrenal_crisis_hooks(value):
+    """Normalize an adrenal-crisis hook config (see
+    :func:`_validate_hooks`).
+
+    Fires when an adrenal crisis starts or ends —
+    when a patient goes into adrenal crisis and
+    when stress-dose hydrocortisone and fluids treat
+    the crisis — rather than when a NEWS2 event fires.
+    """
+    return _validate_hooks(
+        value, "adrenal_crisis",
+        "adrenal_crisis_hooks",
     )
 
 

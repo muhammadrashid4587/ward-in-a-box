@@ -823,6 +823,14 @@ python3 -m ward.cli scenarios/tension-pneumothorax-hooks.json --seed 42
 # is untouched
 python3 -m ward.cli scenarios/adrenal-crisis.json --seed 42
 
+# Adrenal-crisis hooks: the same ward, with
+# the adrenal crisis starting at 5 s and stress-dose
+# hydrocortisone and fluids treating the crisis
+# at 60 s also POSTed to a webhook (here a
+# placeholder URL — point it at your own endpoint;
+# a dead endpoint is logged, never fatal)
+python3 -m ward.cli scenarios/adrenal-crisis-hooks.json --seed 42
+
 # Stale-reading hooks: bed 0's monitor freezes on its last
 # reading from 5 s to 35 s — every tick in the window repeats
 # the t=4 s reading, flagged stale, while bed 1 keeps ticking
@@ -1200,7 +1208,9 @@ python3 -m ward.cli scenarios/example.json --seed 42
   crisis, plus ward totals — how many beds have a
   patient in adrenal crisis, how many
   beds are drifting, and the
-  largest drift per vital — as JSON
+  largest drift per vital — plus the
+  adrenal-crisis event history and the
+  adrenal-crisis hook totals, as JSON
   (503 while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
@@ -5685,6 +5695,74 @@ drift at 64 s, the respiratory-rate drift at
 zero at 131 s, while bed 1, not targeted, never
 drifts.
 
+## Adrenal-crisis hooks
+
+A patient going into adrenal crisis is the
+moment a ward most needs the outside world to hear
+about it — and the moment someone needs to give
+stress-dose hydrocortisone and fluids, because the
+patient is deteriorating now and will keep drifting
+until the crisis is treated. A ward that wants the
+outside world to hear about that moment — a
+dashboard, a pager, the team treating the crisis —
+configures adrenal-crisis hooks, the same
+channels as the NEWS2 hooks (webhook and/or
+in-process callback), on the same best-effort,
+never-fatal terms:
+
+```json
+{"adrenal_crisis_hooks": {"webhook_url": "http://127.0.0.1:18099/hooks"}}
+```
+
+Two events fire. `adrenal_crisis_started`
+fires once, in the tick a patient goes into adrenal
+crisis, with the adrenal-crisis window
+(`"at"`, `"ends"`, `"duration"`), the beds it covers
+— an adrenal-crisis window is per-bed, so only
+the beds the event targets — and the
+adrenal-crisis config, its drift rates and its
+recovery rate, so a hook knows how fast the patient
+will drift and recover. `adrenal_crisis_ended`
+fires once, in the tick stress-dose hydrocortisone
+and fluids treat the crisis, with the same
+window and config. A patient in adrenal
+crisis for fifty-five ticks fires once, not
+fifty-five times, and a second adrenal-crisis
+window fires again — the start and end are per
+event, not per run. An in-process callback gets the
+same payloads in the tick the event fires (Python
+API only — a scenario file cannot hold a callable),
+so scenario code can page the team directly. Each
+event records whether the hook was invoked
+(`"hook_invoked"`, False with no hooks) and any
+synchronous error (`"hook_errors"`), and the
+adrenal-crisis summary carries the current
+state (`"beds_affected"`, `"beds_drifting"`,
+`"max_drift"`, per-bed
+`"adrenal_crisis_active"`,
+`"adrenal_crisis_until"`, and `"drift"`), the
+event totals (`"event_count"`, the full `"events"`
+history) and the ward adrenal-crisis-hook
+totals (`"adrenal_crisis_hooks"`: whether any
+hook is configured, how many deliveries were
+invoked, how many failed, how many retries were
+spent, and how many deliveries eventually landed) —
+in `GET /adrenal-crisis`, every snapshot and
+WebSocket frame, and the run summary (`--summary`).
+The same retry rules as the NEWS2 hooks apply — a
+failed webhook POST is retried with backoff up to
+`"max_retries"` times, and the event records
+`"hook_retries"` and `"hook_final_status"` alongside
+`"hook_invoked"`. Hooks are off by default, so a
+ward with none configured behaves exactly as before.
+See `scenarios/adrenal-crisis-hooks.json` for
+a runnable example: over a seeded 65-tick run bed
+0's adrenal crisis starts at 5 s and stress-dose
+hydrocortisone and fluids treat the crisis
+at 60 s — POSTed to the configured webhook, with 2
+hook deliveries invoked and 0 failed against a stub
+server.
+
 ## Hyperkalemia hooks
 
 A patient's serum potassium climbing is the moment
@@ -9111,3 +9189,17 @@ the hook totals.
   `GET /adrenal-crisis` endpoint, and the
   run summary)
   — done in v0.130.0
+- Adrenal-crisis hooks (when a patient
+  goes into adrenal crisis or stress-dose
+  hydrocortisone and fluids treat the
+  crisis, the ward POSTs an
+  `adrenal_crisis_started` /
+  `adrenal_crisis_ended` event to a configured
+  webhook and/or in-process callback, on the same
+  best-effort, never-fatal terms as the other chaos
+  hooks — with the adrenal-crisis window, the
+  beds it covers, and the adrenal-crisis drift
+  and recovery config; the event history and hook
+  totals in `GET /adrenal-crisis`, every
+  snapshot, WebSocket frame, and the run summary)
+  — done in v0.131.0

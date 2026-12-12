@@ -54,6 +54,7 @@ from ward.alert_hooks import (
     validate_thyroid_storm_hooks,
     validate_malignant_hyperthermia_hooks,
     validate_tension_pneumothorax_hooks,
+    validate_adrenal_crisis_hooks,
     validate_staff_shortage_hooks,
     validate_stale_hooks,
     validate_trend_alert_hooks,
@@ -36643,6 +36644,11 @@ class TestAdrenalCrisis(unittest.TestCase):
                 "beds_drifting": 1,
                 "max_drift": drift,
                 "beds": {"0": drift},
+                "event_count": 1,
+                "adrenal_crisis_hooks": {
+                    "configured": False, "invoked": 0,
+                    "failed": 0, "retries": 0,
+                    "delivered": 0},
             },
         )
 
@@ -36682,6 +36688,404 @@ class TestAdrenalCrisis(unittest.TestCase):
               "raised_t": 5.0, "cleared_t": 60.0}],
         )
 
+
+
+class TestAdrenalCrisisHooks(unittest.TestCase):
+    # Adrenal-crisis hooks: a patient
+    # going into adrenal crisis or stress-dose
+    # hydrocortisone and fluids treating the
+    # crisis fires the ward's
+    # adrenal_crisis_hooks, the same
+    # webhook/callback machinery as the NEWS2 hooks,
+    # so something outside the ward hears a patient
+    # go into adrenal crisis and stabilise
+    # once the crisis is treated. A callback can
+    # use the start to page the team: the patient is
+    # in adrenal crisis now, and they will keep
+    # drifting until it is treated.
+    ADRENAL_CRISIS = {
+        "drift": {"heart_rate": 0.65, "resp_rate": 0.2,
+                  "spo2": -0.04, "systolic": -0.6,
+                  "temperature": 0.02},
+        "recovery_rate": 0.5,
+    }
+
+    def _adrenal_crisis_hook_ward(self, hooks=None):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "adrenal_crisis",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    adrenal_crisis=(
+                        self.ADRENAL_CRISIS
+                    ),
+                )
+            ],
+            seed=42,
+            adrenal_crisis_hooks=hooks,
+        )
+
+    def test_validate_adrenal_crisis_hooks(self):
+        hooks = validate_adrenal_crisis_hooks(None)
+        self.assertIsInstance(hooks, TrendAlertHooks)
+        self.assertFalse(hooks.configured)
+        self.assertEqual(hooks.kind, "adrenal_crisis")
+        custom = validate_adrenal_crisis_hooks(
+            {"webhook_url": "https://example.invalid/hooks",
+             "timeout_s": 2}
+        )
+        self.assertTrue(custom.configured)
+        self.assertEqual(custom.kind, "adrenal_crisis")
+        self.assertEqual(custom.timeout_s, 2.0)
+        seen = []
+        append = seen.append
+        cb = validate_adrenal_crisis_hooks(
+            {"callback": append}
+        )
+        self.assertTrue(cb.configured)
+        self.assertIs(cb.callback, append)
+        with self.assertRaises(ValueError):
+            validate_adrenal_crisis_hooks(
+                {"webhook_url": "ftp://x/hooks"}
+            )
+        with self.assertRaises(ValueError):
+            validate_adrenal_crisis_hooks(
+                {"callback": "not callable"}
+            )
+        with self.assertRaises(ValueError):
+            validate_adrenal_crisis_hooks(
+                {"timeout_s": 0}
+            )
+        with self.assertRaises(ValueError):
+            validate_adrenal_crisis_hooks(
+                {"url": "http://x/hooks"}
+            )
+        with self.assertRaises(ValueError):
+            validate_adrenal_crisis_hooks(
+                "http://x/hooks"
+            )
+
+    def test_hooks_off_by_default(self):
+        # No hooks configured: the patient still
+        # goes into adrenal crisis and the crisis is
+        # still treated,
+        # and each event is recorded with no hook
+        # invoked.
+        ward = self._adrenal_crisis_hook_ward()
+        self.assertFalse(
+            ward.adrenal_crisis_hooks.configured
+        )
+        for _ in range(65):
+            ward.tick()
+        summary = ward.adrenal_crisis_summary()
+        self.assertEqual(summary["event_count"], 2)
+        self.assertEqual(
+            [(e["event"], e["t"]) for e in summary["events"]],
+            [
+                ("adrenal_crisis_started", 5.0),
+                ("adrenal_crisis_ended", 60.0),
+            ],
+        )
+        for event in summary["events"]:
+            self.assertFalse(event["hook_invoked"])
+            self.assertEqual(event["hook_errors"], [])
+            self.assertEqual(event["hook_retries"], 0)
+            self.assertEqual(
+                event["hook_final_status"], "not_invoked"
+            )
+        self.assertEqual(
+            summary["adrenal_crisis_hooks"],
+            {"configured": False, "invoked": 0, "failed": 0,
+             "retries": 0, "delivered": 0},
+        )
+        self.assertEqual(
+            ward.snapshot()["adrenal_crisis"][
+                "event_count"
+            ],
+            2,
+        )
+
+    def test_callback_hook_fires_for_start_and_end(self):
+        seen = []
+        ward = self._adrenal_crisis_hook_ward(
+            {"callback": seen.append}
+        )
+        self.assertTrue(
+            ward.adrenal_crisis_hooks.configured
+        )
+        snap = None
+        for _ in range(65):
+            snap = ward.tick()
+        # Two events over the run: the adrenal
+        # crisis starts at 5 s and is treated
+        # at 60 s. The vitals
+        # drift every tick in between, but the event
+        # fires once on start and once on end, not once
+        # a tick.
+        self.assertEqual(
+            [(p["event"], p["t"]) for p in seen],
+            [
+                ("adrenal_crisis_started", 5.0),
+                ("adrenal_crisis_ended", 60.0),
+            ],
+        )
+        start, end = seen
+        self.assertEqual(
+            {k: v for k, v in start.items()
+             if k not in ("hook_retries", "hook_final_status")},
+            {
+                "event": "adrenal_crisis_started",
+                "t": 5.0,
+                "at": 5.0,
+                "ends": 60.0,
+                "duration": 55,
+                "beds": [0],
+                "adrenal_crisis": (
+                    self.ADRENAL_CRISIS
+                ),
+            },
+        )
+        self.assertEqual(
+            end["event"], "adrenal_crisis_ended"
+        )
+        self.assertEqual(end["t"], 60.0)
+        self.assertEqual(end["beds"], [0])
+        self.assertEqual(
+            end["adrenal_crisis"],
+            self.ADRENAL_CRISIS,
+        )
+        summary = ward.adrenal_crisis_summary()
+        self.assertEqual(summary["event_count"], 2)
+        for event in summary["events"]:
+            self.assertTrue(event["hook_invoked"])
+            self.assertEqual(event["hook_errors"], [])
+            self.assertEqual(
+                event["hook_final_status"], "delivered"
+            )
+        self.assertEqual(
+            summary["adrenal_crisis_hooks"],
+            {"configured": True, "invoked": 2, "failed": 0,
+             "retries": 0, "delivered": 2},
+        )
+        # The adrenal crisis really ran: at the
+        # end of the run the patient is stabilising
+        # and no bed is still in adrenal crisis.
+        self.assertEqual(summary["beds_affected"], 0)
+        self.assertFalse(
+            snap["adrenal_crisis"]["beds"][0][
+                "adrenal_crisis_active"
+            ]
+        )
+
+    def test_start_and_end_fire_again_for_a_second_window(self):
+        seen = []
+        ward = Ward(
+            beds=1,
+            profiles=["stable"],
+            chaos=[
+                ChaosEvent(
+                    "adrenal_crisis", at=5,
+                    duration=10, bed=0,
+                    adrenal_crisis=(
+                        self.ADRENAL_CRISIS
+                    ),
+                ),
+                ChaosEvent(
+                    "adrenal_crisis", at=30,
+                    duration=10, bed=0,
+                    adrenal_crisis=(
+                        self.ADRENAL_CRISIS
+                    ),
+                ),
+            ],
+            seed=42,
+            adrenal_crisis_hooks={
+                "callback": seen.append
+            },
+        )
+        for _ in range(45):
+            ward.tick()
+        self.assertEqual(
+            [(p["event"], p["t"]) for p in seen],
+            [
+                ("adrenal_crisis_started", 5.0),
+                ("adrenal_crisis_ended", 15.0),
+                ("adrenal_crisis_started", 30.0),
+                ("adrenal_crisis_ended", 40.0),
+            ],
+        )
+        self.assertEqual(
+            ward.adrenal_crisis_summary()[
+                "adrenal_crisis_hooks"
+            ],
+            {"configured": True, "invoked": 4, "failed": 0,
+             "retries": 0, "delivered": 4},
+        )
+
+    def test_callback_failure_is_not_fatal(self):
+        def boom(payload):
+            raise ValueError("endocrine team is down")
+
+        ward = self._adrenal_crisis_hook_ward(
+            {"callback": boom}
+        )
+        for _ in range(5):
+            ward.tick()  # t=5: window opens, hook raises
+        snap = ward.tick()  # t=6: tick still completes
+        self.assertIn(
+            "adrenal_crisis", snap["beds"][0]["alarms"]
+        )
+        event = ward.adrenal_crisis_summary()[
+            "events"
+        ][0]
+        self.assertEqual(
+            event["event"], "adrenal_crisis_started"
+        )
+        self.assertTrue(event["hook_invoked"])
+        self.assertEqual(
+            event["hook_errors"], ["endocrine team is down"]
+        )
+        self.assertEqual(event["hook_final_status"], "failed")
+        summary = ward.adrenal_crisis_summary()[
+            "adrenal_crisis_hooks"
+        ]
+        self.assertEqual(summary["invoked"], 1)
+        self.assertEqual(summary["failed"], 1)
+
+    def test_webhook_posts_to_stub_server(self):
+        server, port, received = capture_server()
+        try:
+            ward = self._adrenal_crisis_hook_ward(
+                {"webhook_url":
+                 "http://127.0.0.1:%d/hooks" % port}
+            )
+            for _ in range(65):
+                ward.tick()
+            self.assertTrue(
+                ward.adrenal_crisis_hooks.wait(timeout=5)
+            )
+            self.assertEqual(len(received), 2)
+            payloads = sorted(
+                (json.loads(r[2]) for r in received),
+                key=lambda p: p["t"],
+            )
+            self.assertEqual(
+                [(p["event"], p["t"]) for p in payloads],
+                [
+                    ("adrenal_crisis_started", 5.0),
+                    ("adrenal_crisis_ended", 60.0),
+                ],
+            )
+            path, content_type, body = received[0]
+            self.assertEqual(path, "/hooks")
+            self.assertEqual(content_type, "application/json")
+            start = payloads[0]
+            self.assertEqual(start["beds"], [0])
+            self.assertEqual(
+                start["adrenal_crisis"],
+                self.ADRENAL_CRISIS,
+            )
+            summary = ward.adrenal_crisis_summary()
+            self.assertEqual(
+                summary["adrenal_crisis_hooks"],
+                {"configured": True, "invoked": 2,
+                 "failed": 0, "retries": 0, "delivered": 2},
+            )
+            # GET endpoint carries the same totals.
+            http_server, http_port = serve_in_thread(ward)
+            try:
+                status, body = get(
+                    http_port, "/adrenal-crisis"
+                )
+                self.assertEqual(status, 200)
+                payload = json.loads(body)
+                self.assertEqual(payload["event_count"], 2)
+                self.assertEqual(
+                    payload["adrenal_crisis_hooks"],
+                    summary["adrenal_crisis_hooks"],
+                )
+            finally:
+                http_server.shutdown()
+                http_server.server_close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_scenario_adrenal_crisis_hooks(self):
+        cfg = load_scenario(
+            os.path.join(
+                HERE, "..", "scenarios",
+                "adrenal-crisis-hooks.json",
+            )
+        )
+        self.assertTrue(
+            cfg["adrenal_crisis_hooks"].configured
+        )
+        server, port, received = capture_server()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        try:
+            cfg["adrenal_crisis_hooks"] = (
+                validate_adrenal_crisis_hooks(
+                    {"webhook_url":
+                     "http://127.0.0.1:%d/hooks" % port}
+                )
+            )
+            ward = build_ward(cfg, seed=42)
+            with Recorder(
+                path, ward.beds, ward.rate_hz, seed=42
+            ) as rec:
+                ward.recorder = rec
+                for _ in range(65):
+                    snap = ward.tick()
+            self.assertTrue(
+                ward.adrenal_crisis_hooks.wait(timeout=5)
+            )
+            self.assertEqual(len(received), 2)
+            payloads = sorted(
+                (json.loads(r[2]) for r in received),
+                key=lambda p: p["t"],
+            )
+            self.assertEqual(
+                [(p["event"], p["t"], p.get("bed"))
+                 for p in payloads],
+                [
+                    ("adrenal_crisis_started", 5.0, None),
+                    ("adrenal_crisis_ended", 60.0, None),
+                ],
+            )
+            for event in snap["adrenal_crisis"][
+                "events"
+            ]:
+                self.assertTrue(event["hook_invoked"])
+            summary = ward.adrenal_crisis_summary()
+            self.assertEqual(summary["event_count"], 2)
+            self.assertEqual(
+                summary["adrenal_crisis_hooks"],
+                {"configured": True, "invoked": 2,
+                 "failed": 0, "retries": 0, "delivered": 2},
+            )
+            run = summarize(path)
+            self.assertEqual(
+                run["adrenal_crisis"]["event_count"], 2
+            )
+            self.assertTrue(
+                run["adrenal_crisis"][
+                    "adrenal_crisis_hooks"
+                ]["configured"]
+            )
+            self.assertEqual(
+                run["adrenal_crisis"][
+                    "adrenal_crisis_hooks"
+                ]["invoked"],
+                2,
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
 
 if __name__ == "__main__":
     unittest.main()
