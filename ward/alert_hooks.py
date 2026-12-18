@@ -161,14 +161,19 @@ cystic duct inflaming a patient's gallbladder in acute
 cholecystitis or antibiotics, fluids and supportive
 care settling it again — acute cholecystitis
 starting or ending — fires the ward's
-``acute_cholecystitis_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+``acute_cholecystitis_hooks``; a blocked
+appendiceal lumen inflaming a patient's appendix in acute
+appendicitis or antibiotics, fluids and surgical
+care settling it again — acute appendicitis
+starting or ending — fires the ward's
+``acute_appendicitis_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All fifty-one share
+All fifty-two share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -939,6 +944,22 @@ def validate_acute_cholecystitis_hooks(value):
     return _validate_hooks(
         value, "acute_cholecystitis",
         "acute_cholecystitis_hooks",
+    )
+
+
+def validate_acute_appendicitis_hooks(value):
+    """Normalize an acute-appendicitis hook config (see
+    :func:`_validate_hooks`).
+
+    Fires when acute appendicitis starts or
+    ends — when a blocked appendiceal lumen inflames a
+    patient's appendix and when antibiotics, fluids
+    and surgical care settle the appendicitis
+    again — rather than when a NEWS2 event fires.
+    """
+    return _validate_hooks(
+        value, "acute_appendicitis",
+        "acute_appendicitis_hooks",
     )
 
 
