@@ -182,6 +182,7 @@ def summarize(path):
     last_cardiogenic_shock = None
     last_pericardial_tamponade = None
     last_asthma_exacerbation = None
+    last_myocardial_infarction = None
     last_serotonin_syndrome = None
     last_partition = None
     last_dropout = None
@@ -349,6 +350,12 @@ def summarize(path):
             ):
                 last_serotonin_syndrome = obj[
                     "serotonin_syndrome"
+                ]
+            if isinstance(
+                obj.get("myocardial_infarction"), dict
+            ):
+                last_myocardial_infarction = obj[
+                    "myocardial_infarction"
                 ]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
@@ -2359,6 +2366,39 @@ def summarize(path):
                 ),
             }
             if last_serotonin_syndrome is not None
+            else None
+        ),
+        # Myocardial-infarction totals from the last
+        # tick: how many beds have a patient in a
+        # severe myocardial infarction, how many are
+        # drifting, the largest drift per vital, and
+        # each drifting bed's drift — so a run's
+        # myocardial infarction and its clinical cost
+        # are visible without replaying every tick.
+        "myocardial_infarction": (
+            {
+                "beds_affected": (
+                    last_myocardial_infarction[
+                        "beds_affected"
+                    ]
+                ),
+                "beds_drifting": (
+                    last_myocardial_infarction[
+                        "beds_drifting"
+                    ]
+                ),
+                "max_drift": last_myocardial_infarction[
+                    "max_drift"
+                ],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_myocardial_infarction[
+                        "beds"
+                    ]
+                    if b["drifting"]
+                },
+            }
+            if last_myocardial_infarction is not None
             else None
         ),
     }

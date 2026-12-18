@@ -11,12 +11,13 @@ thyroid storm, malignant hyperthermia,
 tension pneumothorax, adrenal crisis,
 cardiogenic shock,
 pericardial tamponade, asthma exacerbation,
-serotonin syndrome."""
+serotonin syndrome,
+myocardial infarction."""
 
 from .staffing import ROLES
 from .vitals import NORMAL, PLAUSIBLE
 
-VALID_TYPES = ("dropout", "alarm_storm", "stale", "partition", "discharge", "stockout", "sensor_drift", "staff_shortage", "bed_blocker", "oxygen_outage", "power_outage", "network_outage", "medication_stockout", "pump_failure", "lab_delay", "ventilator_failure", "dialysis_failure", "cardiac_arrest", "sepsis", "anaphylaxis", "hemorrhage", "cold_exposure", "heat_exposure", "smoke_inhalation", "opioid_overdose", "pulmonary_embolism", "stroke", "hypoglycemia", "hyperkalemia", "status_epilepticus", "diabetic_ketoacidosis", "thyroid_storm", "malignant_hyperthermia", "tension_pneumothorax", "adrenal_crisis", "cardiogenic_shock", "pericardial_tamponade", "asthma_exacerbation", "serotonin_syndrome")
+VALID_TYPES = ("dropout", "alarm_storm", "stale", "partition", "discharge", "stockout", "sensor_drift", "staff_shortage", "bed_blocker", "oxygen_outage", "power_outage", "network_outage", "medication_stockout", "pump_failure", "lab_delay", "ventilator_failure", "dialysis_failure", "cardiac_arrest", "sepsis", "anaphylaxis", "hemorrhage", "cold_exposure", "heat_exposure", "smoke_inhalation", "opioid_overdose", "pulmonary_embolism", "stroke", "hypoglycemia", "hyperkalemia", "status_epilepticus", "diabetic_ketoacidosis", "thyroid_storm", "malignant_hyperthermia", "tension_pneumothorax", "adrenal_crisis", "cardiogenic_shock", "pericardial_tamponade", "asthma_exacerbation", "serotonin_syndrome", "myocardial_infarction")
 
 # Default readings a monitor buffers locally while the network is
 # down, per bed, before the oldest drops off — ten minutes at
@@ -1203,6 +1204,58 @@ def validate_serotonin_syndrome(serotonin_syndrome):
     }
 
 
+def validate_myocardial_infarction(myocardial_infarction):
+    """A myocardial-infarction config: ``{"drift": ..., "recovery_rate": ...}``.
+
+    ``drift`` is required: a map of vital to drift rate per
+    second (see :func:`validate_drift`) — how fast the
+    patient's true vitals move once a blocked coronary
+    artery starves the heart muscle in a
+    myocardial infarction: the respiratory rate
+    climbs as pain and congestion build,
+    the saturation falls as the failing
+    pump congests the lungs, the heart rate climbs
+    to compensate while the systolic pressure falls
+    with systolic pressure falls with the lost pump function,
+    and the temperature climbs. ``recovery_rate`` is how
+    fast each vital's drift shrinks back toward zero per
+    second once reperfusion therapy settles
+    it again — (default the largest absolute drift
+    rate) — a positive finite number. A config with no
+    drift does nothing at all, so it is rejected. Which
+    patient is affected is not part of the config: any
+    patient can develop a myocardial infarction, so the
+    event targets beds directly, with no device flag to
+    gate on — unlike a ventilator or dialysis failure,
+    there is no machine to be on.
+    """
+    if not isinstance(myocardial_infarction, dict):
+        raise ValueError(
+            "myocardial_infarction needs a "
+            "myocardial_infarction config, got %r"
+            % (myocardial_infarction,)
+        )
+    drift = validate_drift(myocardial_infarction.get("drift"))
+    recovery_rate = myocardial_infarction.get(
+        "recovery_rate", max(abs(r) for r in drift.values())
+    )
+    if (
+        not isinstance(recovery_rate, (int, float))
+        or isinstance(recovery_rate, bool)
+        or recovery_rate != recovery_rate
+        or recovery_rate in (float("inf"), float("-inf"))
+        or recovery_rate <= 0
+    ):
+        raise ValueError(
+            "myocardial_infarction: recovery_rate must be a "
+            "positive finite number, got %r"
+            % (recovery_rate,)
+        )
+    return {
+        "drift": drift,
+        "recovery_rate": float(recovery_rate),
+    }
+
 
 def validate_lab_delay(lab):
     """A lab-delay config: ``{"name": ..., "delay_s": ...}``.
@@ -2106,9 +2159,30 @@ class ChaosEvent:
     benzodiazepines and cooling settle it the
     drift shrinks back toward zero at ``recovery_rate``
     per second, the patient stabilising on treatment.
+    ``myocardial_infarction`` needs
+    ``myocardial_infarction`` (see
+    :func:`validate_myocardial_infarction`): a blocked
+    coronary artery starves the heart muscle for the
+    window — so the respiratory rate climbs, the
+    saturation falls, the heart rate climbs to
+    compensate as the systolic pressure falls, and
+    the temperature climbs: their true vitals move
+    by the configured ``drift`` rates per second
+    while the infarction lasts, so the alarms, the
+    NEWS2 score, trend alerts, and escalations all
+    respond exactly as they would to a patient
+    genuinely having a myocardial infarction, and a
+    ``myocardial_infarction`` alarm raises while it
+    is present. Any patient can develop it — there
+    is no device to be on, so no bed is exempt — and
+    which patient is affected is the event's target
+    beds, not a patient flag. Once reperfusion
+    therapy settles it the drift shrinks back toward
+    zero at ``recovery_rate`` per second, the patient
+    stabilising on treatment.
     """
 
-    def __init__(self, type, at, duration=None, bed=None, beds=None, med=None, drift=None, shortage=None, reason=None, oxygen=None, power=None, network=None, medication=None, pump=None, lab=None, ventilator=None, dialysis=None, cardiac_arrest=None, sepsis=None, anaphylaxis=None, hemorrhage=None, cold_exposure=None, heat_exposure=None, smoke_inhalation=None, opioid_overdose=None, pulmonary_embolism=None, stroke=None, hypoglycemia=None, hyperkalemia=None, status_epilepticus=None, diabetic_ketoacidosis=None, thyroid_storm=None, malignant_hyperthermia=None, tension_pneumothorax=None, adrenal_crisis=None, cardiogenic_shock=None, pericardial_tamponade=None, asthma_exacerbation=None, serotonin_syndrome=None):
+    def __init__(self, type, at, duration=None, bed=None, beds=None, med=None, drift=None, shortage=None, reason=None, oxygen=None, power=None, network=None, medication=None, pump=None, lab=None, ventilator=None, dialysis=None, cardiac_arrest=None, sepsis=None, anaphylaxis=None, hemorrhage=None, cold_exposure=None, heat_exposure=None, smoke_inhalation=None, opioid_overdose=None, pulmonary_embolism=None, stroke=None, hypoglycemia=None, hyperkalemia=None, status_epilepticus=None, diabetic_ketoacidosis=None, thyroid_storm=None, malignant_hyperthermia=None, tension_pneumothorax=None, adrenal_crisis=None, cardiogenic_shock=None, pericardial_tamponade=None, asthma_exacerbation=None, serotonin_syndrome=None, myocardial_infarction=None):
         if type not in VALID_TYPES:
             raise ValueError("unknown chaos type: %r" % type)
         if type == "stockout":
@@ -2207,6 +2281,12 @@ class ChaosEvent:
                     serotonin_syndrome
                 )
             )
+        if type == "myocardial_infarction":
+            myocardial_infarction = (
+                validate_myocardial_infarction(
+                    myocardial_infarction
+                )
+            )
         if type == "sensor_drift":
             drift = validate_drift(drift)
         if type == "staff_shortage":
@@ -2265,6 +2345,7 @@ class ChaosEvent:
         self.cardiogenic_shock = cardiogenic_shock
         self.pericardial_tamponade = pericardial_tamponade
         self.asthma_exacerbation = asthma_exacerbation
+        self.myocardial_infarction = myocardial_infarction
         self.serotonin_syndrome = serotonin_syndrome
 
     @property
@@ -3886,6 +3967,26 @@ class ChaosEngine:
                     m.serotonin_syndrome_until = ev.end
                     m.serotonin_syndrome_cfg = (
                         ev.serotonin_syndrome
+                    )
+            elif ev.type == "myocardial_infarction":
+                # A blocked coronary artery starves
+                # the heart muscle for the window.
+                # The monitor holds the
+                # myocardial-infarction end and the
+                # config; the drift itself grows and
+                # recovers in the monitor tick (see
+                # Monitor._step_myocardial_infarction),
+                # with no device to gate on — any patient
+                # can develop it, so every targeted bed
+                # drifts. An overlapping event only
+                # extends the window and refreshes the
+                # config, like the asthma exacerbation
+                # above.
+                for b in ev.targets(ward):
+                    m = ward.monitors[b]
+                    m.myocardial_infarction_until = ev.end
+                    m.myocardial_infarction_cfg = (
+                        ev.myocardial_infarction
                     )
             elif ev.type == "dropout":
                 for b in ev.targets(ward):

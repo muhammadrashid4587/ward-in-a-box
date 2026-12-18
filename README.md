@@ -78,7 +78,10 @@ and blood pressure climb, serotonin syndrome
 that floods a patient with serotonin until their
 temperature and breathing climb and their
 saturation falls while their heart rate and
-blood pressure climb,
+blood pressure climb, myocardial infarction
+that starves a patient's heart muscle until their
+heart rate, breathing, and temperature climb and
+their saturation and blood pressure fall,
 and lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
 CLI runs a scenario file.
@@ -962,6 +965,27 @@ python3 -m ward.cli scenarios/serotonin-syndrome.json --seed 42
 # a dead endpoint is logged, never fatal)
 python3 -m ward.cli scenarios/serotonin-syndrome-hooks.json --seed 42
 
+# Myocardial infarction: bed 0's patient is having a
+# severe myocardial infarction from 5 s to 60 s — a
+# myocardial_infarction alarm raises at 5 s and
+# clears at 60 s, the respiratory rate climbs 0.35
+# a tick to 19.25 by 59 s —
+# reading 32.59, tachypnea first from 25 s — the
+# saturation falls 0.18 a tick to -9.9 — reading
+# 86.27, low_spo2 from 44 s to 64 s — the heart
+# rate climbs 0.65 bpm a tick to 35.75 — reading
+# 111.11 — the systolic falls 0.3 a tick to -16.5
+# — reading 93.8 — and the temperature climbs
+# 0.01 a tick to 0.55 — reading 37.42, score 10
+# (high) — then all five recover 0.5 a tick once
+# reperfusion therapy settles it,
+# the temperature drift gone at 61 s, the
+# saturation drift at 79 s, the systolic at 92 s,
+# the respiratory-rate drift at 98 s, and the
+# heart rate back to zero at 131 s, while bed 1,
+# not targeted, is untouched
+python3 -m ward.cli scenarios/myocardial-infarction.json --seed 42
+
 # Stale-reading hooks: bed 0's monitor freezes on its last
 # reading from 5 s to 35 s — every tick in the window repeats
 # the t=4 s reading, flagged stale, while bed 1 keeps ticking
@@ -1385,6 +1409,16 @@ python3 -m ward.cli scenarios/example.json --seed 42
   syndrome, how many beds are drifting, and
   the largest drift per vital — as JSON
   (503 while partitioned)
+- `GET /myocardial-infarction` — per-bed
+  myocardial-infarction state: whether the
+  patient is having a myocardial infarction,
+  when reperfusion therapy ends the
+  window, and how far each vital has drifted
+  from the infarction, plus ward totals — how
+  many beds have a patient having a myocardial
+  infarction, how many beds are drifting, and
+  the largest drift per vital — as JSON
+  (503 while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -1599,7 +1633,9 @@ pericardial-tamponade summary from
 asthma-exacerbation summary from
 `/asthma-exacerbation`, the
 serotonin-syndrome summary from
-`/serotonin-syndrome`,
+`/serotonin-syndrome`, the
+myocardial-infarction summary from
+`/myocardial-infarction`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -2274,6 +2310,31 @@ Chaos types:
   at `recovery_rate` per second, the patient
   stabilising on treatment. See Serotonin
   syndrome below.
+
+- `myocardial_infarction` — a patient is having a
+  severe myocardial infarction for `duration`
+  seconds; needs `"myocardial_infarction"`, a map
+  with `"drift"` (a map of vital to drift rate
+  per second, required — for example
+  `{"heart_rate": 0.65, "resp_rate": 0.35,
+  "systolic": -0.3, "spo2": -0.18,
+  "temperature": 0.01}`), and `"recovery_rate"`
+  (how fast each vital's drift shrinks back per
+  second once reperfusion therapy settles
+  it, default the largest absolute drift
+  rate). While the infarction lasts the patient
+  drifts: their true vitals move by the
+  configured rates per second, the alarms, the
+  NEWS2 score, trend alerts, and escalations all
+  respond, and a `myocardial_infarction` alarm
+  raises until the infarction settles. Any patient can
+  develop a myocardial infarction — there is no
+  device to be on, so no bed is exempt — and
+  which patient is affected is the event's target
+  beds. Once the infarction settles the drift recovers
+  at `recovery_rate` per second, the patient
+  stabilising on treatment. See Myocardial
+  infarction below.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -6707,6 +6768,104 @@ benzodiazepines and cooling settle the syndrome at
 hook deliveries invoked and 0 failed against a
 stub server.
 
+
+## Myocardial infarction
+
+A `myocardial_infarction` chaos event puts a
+patient having a myocardial infarction for a
+window, so the patient deteriorates off a stable
+baseline:
+
+```json
+{"type": "myocardial_infarction", "at": 5,
+ "duration": 55,
+ "myocardial_infarction":
+   {"drift": {"heart_rate": 0.65,
+              "resp_rate": 0.35,
+              "systolic": -0.3,
+              "spo2": -0.18,
+              "temperature": 0.01},
+    "recovery_rate": 0.5}}
+```
+
+Any patient can develop a myocardial infarction:
+there is no device to be on, so no patient flag
+gates the event — which patient is affected is
+the event's target beds, and a bed the event does
+not target is untouched. While the infarction
+lasts, the patient's true vitals move by the
+configured `drift` rates per second — a
+blocked coronary artery starves the
+heart muscle, so the respiratory rate climbs as
+pain and pulmonary congestion build, the saturation
+falls as the failing pump congests the lungs,
+the heart rate climbs to compensate while the
+systolic pressure falls with the lost pump function,
+and the temperature climbs — so the tachypnea
+and low_spo2 alarms, the NEWS2 score, trend
+alerts, and escalations all respond exactly as
+they would to a patient genuinely having a
+myocardial infarction, and a
+`myocardial_infarction` alarm raises the tick it
+starts and clears the tick reperfusion therapy
+settles the infarction. It is a real change,
+not a sensor error: the drift is added to the
+patient's walked vitals, like the
+asthma-exacerbation drift, and the reported
+reading is still clamped inside the plausible
+envelope. Once the infarction settles the drift shrinks
+back toward zero at `recovery_rate` per second,
+the patient stabilising on treatment. The drift
+is cleared on a new admission, like the oxygen
+deficit — and a infarction still running
+starts drifting the new patient again from zero.
+Every reading carries its drift
+(`"myocardial_infarction_drift"`), every snapshot
+carries a `"myocardial_infarction"` object with
+the per-bed state — whether the patient is having a
+severe myocardial infarction, when
+reperfusion therapy ends the window, and
+how far each vital has drifted — and ward totals
+(how many beds have a patient having a myocardial
+infarction, how many beds are drifting, and
+the largest drift per vital), served on its own
+by `GET /myocardial-infarction` and carried in
+every WebSocket frame, and the run summary
+(`--summary`) reports the same totals from the
+last tick. Two honest limitations, shared with
+serotonin syndrome: the drift has no cap of
+its own — a very long infarction keeps
+deteriorating the patient until it ends, and
+only the plausible-envelope clamp on the
+reported reading bounds it, so a scenario with a
+long window should use a modest rate — and there
+is no ECG or troponin vital of its own, so
+the infarction is visible only through the
+drift and the `myocardial_infarction` alarm, not
+a troponin number. See
+`scenarios/myocardial-infarction.json` for a
+runnable example: over a seeded 220-tick run bed
+0's patient is having a myocardial infarction
+from 5 s to 60 s, the `myocardial_infarction`
+alarm raises at 5 s and clears at 60 s, the
+respiratory rate climbs 0.35 a tick to 19.25 at
+59 s — reading 32.59, with tachypnea first
+raised at 25 s and the NEWS2 respiratory
+component at 3 — the saturation falls 0.18 a
+tick to -9.9 — reading 86.27, with low_spo2
+raised at 44 s and cleared at 64 s — the heart
+rate climbs 0.65 bpm a tick to 35.75 — reading
+111.11 — the systolic falls 0.3 a tick to -16.5
+— reading 93.8 — and the temperature climbs
+0.01 a tick to 0.55 — reading 37.42, score 10
+(high) — then all five recover 0.5 a tick once
+reperfusion therapy settles it,
+the temperature drift gone at 61 s, the
+saturation drift at 79 s, the systolic at 92 s,
+the respiratory-rate drift at 98 s, and the
+heart rate back to zero at 131 s, while bed 1,
+not targeted, never drifts.
+
 ## Hyperkalemia hooks
 
 A patient's serum potassium climbing is the moment
@@ -10276,3 +10435,21 @@ the hook totals.
   `GET /serotonin-syndrome`, every snapshot,
   WebSocket frame, and the run summary)
   — done in v0.139.0
+- Myocardial infarction (a chaos event that puts
+  a patient having a myocardial infarction for
+  a window — the respiratory rate climbs,
+  the saturation falls, and the
+  heart rate and temperature climb and the
+  systolic pressure falls, by configured rates per second, so the
+  tachypnea and low_spo2 alarms, the NEWS2
+  score, trend alerts, and escalations all
+  respond, and a `myocardial_infarction` alarm
+  raises until reperfusion therapy settles
+  it, with the drift recovering at a
+  configured rate once it is over; any patient
+  can develop it, so the event targets beds
+  directly with no device flag to gate on; in
+  every snapshot, WebSocket frame, a
+  `GET /myocardial-infarction` endpoint, and the
+  run summary)
+  — done in v0.140.0

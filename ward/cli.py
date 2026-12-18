@@ -237,6 +237,9 @@ def load_scenario(path):
                     serotonin_syndrome=ev.get(
                         "serotonin_syndrome"
                     ),
+                    myocardial_infarction=ev.get(
+                        "myocardial_infarction"
+                    ),
                 )
             )
         except KeyError as e:
