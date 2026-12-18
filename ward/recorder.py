@@ -187,6 +187,7 @@ def summarize(path):
     last_carbon_monoxide_poisoning = None
     last_bacterial_meningitis = None
     last_acute_pancreatitis = None
+    last_acute_cholecystitis = None
     last_serotonin_syndrome = None
     last_partition = None
     last_dropout = None
@@ -384,6 +385,12 @@ def summarize(path):
             ):
                 last_acute_pancreatitis = obj[
                     "acute_pancreatitis"
+                ]
+            if isinstance(
+                obj.get("acute_cholecystitis"), dict
+            ):
+                last_acute_cholecystitis = obj[
+                    "acute_cholecystitis"
                 ]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
@@ -2672,6 +2679,39 @@ def summarize(path):
                 ),
             }
             if last_acute_pancreatitis is not None
+            else None
+        ),
+        # Acute-cholecystitis totals from the
+        # last tick: how many beds have a patient
+        # with cholecystitis, how many are drifting,
+        # the largest drift per vital, and each
+        # drifting bed's drift — so a run's
+        # cholecystitis and its clinical cost are
+        # visible without replaying every tick.
+        "acute_cholecystitis": (
+            {
+                "beds_affected": (
+                    last_acute_cholecystitis[
+                        "beds_affected"
+                    ]
+                ),
+                "beds_drifting": (
+                    last_acute_cholecystitis[
+                        "beds_drifting"
+                    ]
+                ),
+                "max_drift": last_acute_cholecystitis[
+                    "max_drift"
+                ],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_acute_cholecystitis[
+                        "beds"
+                    ]
+                    if b["drifting"]
+                },
+            }
+            if last_acute_cholecystitis is not None
             else None
         ),
     }

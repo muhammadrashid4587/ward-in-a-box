@@ -96,7 +96,10 @@ pressure fall,
 acute pancreatitis that inflames a patient's
 pancreas until their temperature, heart rate, and
 breathing climb and their saturation and blood
-pressure fall,
+pressure fall, acute cholecystitis that inflames
+a patient's gallbladder until their temperature,
+heart rate, and breathing climb and their
+saturation and blood pressure fall,
 and lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
 CLI runs a scenario file.
@@ -1101,13 +1104,13 @@ python3 -m ward.cli scenarios/bacterial-meningitis.json --seed 42
 # tachypnea from 36 s — the heart rate climbs
 # 0.65 bpm a tick to 35.75 — reading 111.11 — the
 # saturation falls 0.06 a tick to -3.3 — reading
-# 92.87 — the systolic falls 0.38 a tick to
+# 92.87 — the systolic falls 0.34 a tick to
 # -20.9 — reading 89.4, hypotension at 59 s — the
 # diastolic falls 0.22 a tick to -12.1 — reading
 # 62.42 — and the temperature climbs 0.02 a tick
 # to 1.1 — reading 37.97, score 10 (high) — then
-# all six recover 0.5 a tick once fluids,
-# analgesia and supportive care settle it, the
+# all six recover 0.5 a tick once antibiotics,
+# fluids and supportive care settle it, the
 # temperature drift gone at 62 s, the saturation
 # drift at 66 s, the diastolic drift at 84 s, the
 # respiratory-rate drift at 90 s, the systolic at
@@ -1123,6 +1126,37 @@ python3 -m ward.cli scenarios/acute-pancreatitis.json --seed 42
 # endpoint; a dead endpoint is logged, never
 # fatal)
 python3 -m ward.cli scenarios/acute-pancreatitis-hooks.json --seed 42
+
+# Acute cholecystitis: bed 0's patient develops
+# cholecystitis from 5 s to 60 s — an
+# acute_cholecystitis alarm raises at 5 s and
+# clears at 60 s, the respiratory rate climbs 0.24
+# a tick to 13.2 by 59 s — reading 26.54,
+# tachypnea from 39 s — the heart rate climbs
+# 0.58 bpm a tick to 31.9 — reading 107.26 — the
+# saturation falls 0.05 a tick to -2.75 — reading
+# 93.42 — the systolic falls 0.34 a tick to
+# -18.7 — reading 91.6, no hypotension — the
+# diastolic falls 0.2 a tick to -11.0 — reading
+# 63.52 — and the temperature climbs 0.025 a tick
+# to 1.375 — reading 38.24, score 8 (high) — then
+# all six recover 0.5 a tick once antibiotics,
+# fluids and supportive care settle it, the
+# temperature drift gone at 62 s, the saturation
+# drift at 65 s, the diastolic drift at 81 s, the
+# respiratory-rate drift at 86 s, the systolic at
+# 97 s, and the heart rate back to zero at
+# 123 s, while bed 1, not targeted, is untouched
+python3 -m ward.cli scenarios/acute-cholecystitis.json --seed 42
+
+# Acute-cholecystitis hooks: the same ward,
+# with the cholecystitis starting at 5 s and
+# antibiotics, fluids and supportive care settling
+# it at 60 s also POSTed to a webhook (here a
+# placeholder URL — point it at your own
+# endpoint; a dead endpoint is logged, never
+# fatal)
+python3 -m ward.cli scenarios/acute-cholecystitis-hooks.json --seed 42
 
 # Bacterial-meningitis hooks: the same ward,
 # with the meningitis starting at 5 s and
@@ -1602,6 +1636,15 @@ python3 -m ward.cli scenarios/example.json --seed 42
   how many beds are drifting, and the largest
   drift per vital — as JSON (503 while
   partitioned)
+- `GET /acute-cholecystitis` — per-bed
+  acute-cholecystitis state: whether the patient
+  has cholecystitis, when antibiotics, fluids
+  and supportive care end the window, and how far each vital has
+  drifted from the cholecystitis, plus ward totals —
+  how many beds have a patient with cholecystitis,
+  how many beds are drifting, and the largest
+  drift per vital — as JSON (503 while
+  partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -1826,7 +1869,9 @@ carbon-monoxide-poisoning summary from
 bacterial-meningitis summary from
 `/bacterial-meningitis`, the
 acute-pancreatitis summary from
-`/acute-pancreatitis`,
+`/acute-pancreatitis`, the
+acute-cholecystitis summary from
+`/acute-cholecystitis`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -2633,6 +2678,31 @@ Chaos types:
   settles the drift recovers at `recovery_rate`
   per second, the patient stabilising on
   treatment. See Acute pancreatitis below.
+
+- `acute_cholecystitis` — a patient develops
+  acute cholecystitis for `duration` seconds;
+  needs `"acute_cholecystitis"`, a map with
+  `"drift"` (a map of vital to drift rate per
+  second, required — for example
+  `{"heart_rate": 0.58, "resp_rate": 0.24,
+  "spo2": -0.05, "systolic": -0.34,
+  "diastolic": -0.2, "temperature": 0.025}`), and
+  `"recovery_rate"` (how fast each vital's drift
+  shrinks back per second once antibiotics, fluids and
+  supportive care settle it, default the largest
+  absolute drift rate). While the cholecystitis
+  lasts the patient drifts: their true vitals
+  move by the configured rates per second, the
+  alarms, the NEWS2 score, trend alerts, and
+  escalations all respond, and a
+  `acute_cholecystitis` alarm raises until the
+  cholecystitis settles. Any patient can develop
+  it — there is no device to be on, so no bed is
+  exempt — and which patient is affected is the
+  event's target beds. Once the cholecystitis
+  settles the drift recovers at `recovery_rate`
+  per second, the patient stabilising on
+  treatment. See Acute cholecystitis below.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -7778,7 +7848,7 @@ climbs 0.28 a tick to 15.4 at 59 s — reading
 NEWS2 respiratory component at 3 — the heart
 rate climbs 0.65 bpm a tick to 35.75 — reading
 111.11 — the saturation falls 0.06 a tick to
--3.3 — reading 92.87 — the systolic falls 0.38 a
+-3.3 — reading 92.87 — the systolic falls 0.34 a
 tick to -20.9 — reading 89.4, with hypotension
 raised at 59 s — the diastolic falls 0.22 a tick
 to -12.1 — reading 62.42 — and the temperature
@@ -7789,6 +7859,105 @@ temperature drift gone at 62 s, the saturation
 drift at 66 s, the diastolic drift at 84 s, the
 respiratory-rate drift at 90 s, the systolic at
 101 s, and the heart rate back to zero at 131 s,
+while bed 1, not targeted, never drifts.
+
+## Acute cholecystitis
+
+A `acute_cholecystitis` chaos event puts a
+patient developing acute cholecystitis for a
+window, so the patient deteriorates off a stable
+baseline:
+
+```json
+{"type": "acute_cholecystitis", "at": 5,
+ "duration": 55,
+ "acute_cholecystitis":
+   {"drift": {"heart_rate": 0.58,
+              "resp_rate": 0.24,
+              "spo2": -0.05,
+              "systolic": -0.34,
+              "diastolic": -0.2,
+              "temperature": 0.025},
+    "recovery_rate": 0.5}}
+```
+
+Any patient can develop it: there is no device
+to be on, so no patient flag gates the event —
+which patient is affected is the event's target
+beds, and a bed the event does not target is
+untouched. While the cholecystitis lasts, the
+patient's true vitals move by the configured
+`drift` rates per second — an obstructed cystic duct inflames
+the gallbladder and the systemic inflammation builds,
+so the temperature climbs as the inflammation mounts,
+the heart and respiratory rates climb to
+compensate, the saturation falls as ventilation
+worsens, and the systolic and diastolic
+pressures fall as vasodilation and
+capillary leak set in — so the tachypnea alarm,
+the NEWS2 score, trend alerts, and escalations
+all respond exactly as they would to a patient
+genuinely developing cholecystitis, and a
+`acute_cholecystitis` alarm raises the tick it
+starts and clears the tick antibiotics, fluids and
+supportive care settle the cholecystitis. It is a
+real change, not a sensor error: the drift is
+added to the patient's walked vitals, like the
+acute-pancreatitis drift, and the
+reported reading is still clamped inside the
+plausible envelope. Once the cholecystitis settles
+the drift shrinks back toward zero at
+`recovery_rate` per second, the patient
+stabilising on treatment. The drift is cleared
+on a new admission, like the oxygen deficit —
+and a cholecystitis still running starts drifting
+the new patient again from zero. Every reading
+carries its drift
+(`"acute_cholecystitis_drift"`), every snapshot
+carries a `"acute_cholecystitis"` object with
+the per-bed state — whether the patient has
+cholecystitis, when antibiotics, fluids and
+supportive care end the window, and how far each vital has
+drifted — and ward totals (how many beds have a
+patient with cholecystitis, how many beds are
+drifting, and the largest drift per vital),
+served on its own by
+`GET /acute-cholecystitis` and carried in
+every WebSocket frame, and the run summary
+(`--summary`) reports the same totals from the
+last tick. Two honest limitations, shared with
+acute pancreatitis: the drift has no cap
+of its own — a very long cholecystitis keeps
+deteriorating the patient until it ends, and
+only the plausible-envelope clamp on the
+reported reading bounds it, so a scenario with a
+long window should use a modest rate — and
+there is no white-cell count,
+ultrasound finding, pain score, or consciousness
+change of its own, so the cholecystitis is visible
+only through the drift and the
+`acute_cholecystitis` alarm. See
+`scenarios/acute-cholecystitis.json` for a
+runnable example: over a seeded 220-tick run bed
+0's patient develops cholecystitis from 5 s to
+60 s, the `acute_cholecystitis` alarm raises at
+5 s and clears at 60 s, the respiratory rate
+climbs 0.24 a tick to 13.2 at 59 s — reading
+26.54, with tachypnea raised at 39 s and the
+NEWS2 respiratory component at 3 — the heart
+rate climbs 0.58 bpm a tick to 31.9 — reading
+107.26 — the saturation falls 0.05 a tick to
+-2.75 — reading 93.42 — the systolic falls 0.34 a
+tick to -18.7 — reading 91.6, with no
+hypotension — the diastolic falls 0.2 a tick
+to -11.0 — reading 63.52 — and the temperature
+climbs 0.02 a tick to 1.1 — reading 38.24, score
+8 (high) — then all six recover 0.5 a tick once
+antibiotics, fluids and supportive care settle it, the
+temperature drift gone at 62 s, the saturation
+drift at 65 s, the diastolic drift at 81 s, the
+respiratory-rate drift at 86 s, the systolic at
+97 s, and the heart rate back to zero at 123 s,
 while bed 1, not targeted, never drifts.
 
 ## Acute-pancreatitis hooks
@@ -11684,3 +11853,23 @@ the hook totals.
   every snapshot, WebSocket frame, and the run
   summary)
   — done in v0.149.0
+- Acute cholecystitis (a chaos event that
+  puts a patient developing acute
+  cholecystitis for a window — the temperature,
+  heart rate, and respiratory rate climb and
+  the saturation and the systolic and diastolic
+  pressures fall, by configured rates per
+  second, as an obstructed cystic duct inflames
+  the gallbladder and systemic inflammation builds, so
+  the tachypnea alarm, the NEWS2 score,
+  trend alerts, and escalations all respond, and
+  a `acute_cholecystitis` alarm raises until
+  antibiotics, fluids and supportive care settle it,
+  with the drift recovering at a configured
+  rate once it is over; any patient can develop
+  it, so the event targets beds directly with
+  no device flag to gate on; in every snapshot,
+  WebSocket frame, a
+  `GET /acute-cholecystitis` endpoint, and the
+  run summary)
+  — done in v0.150.0
