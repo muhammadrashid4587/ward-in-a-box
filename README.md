@@ -89,6 +89,10 @@ fall, carbon monoxide poisoning that starves a
 patient's tissues while their saturation stays
 falsely reassuring and their heart rate and
 breathing climb and their blood pressure falls,
+bacterial meningitis that inflames a patient's
+meninges until their temperature, heart rate, and
+breathing climb and their saturation and blood
+pressure fall,
 and lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
 CLI runs a scenario file.
@@ -1063,6 +1067,28 @@ python3 -m ward.cli scenarios/carbon-monoxide-poisoning.json --seed 42
 # fatal)
 python3 -m ward.cli scenarios/carbon-monoxide-poisoning-hooks.json --seed 42
 
+# Bacterial meningitis: bed 0's patient develops
+# meningitis from 5 s to 60 s — a
+# bacterial_meningitis alarm raises at 5 s and
+# clears at 60 s, the respiratory rate climbs 0.3
+# a tick to 16.5 by 59 s — reading 29.84,
+# tachypnea from 35 s — the heart rate climbs
+# 0.55 bpm a tick to 30.25 — reading 105.61 — the
+# saturation falls 0.04 a tick to -2.2 — reading
+# 93.97 — the systolic falls 0.35 a tick to
+# -19.25 — reading 91.05 — the diastolic falls
+# 0.2 a tick to -11.0 — reading 63.52 — and the
+# temperature climbs 0.03 a tick to 1.65 —
+# reading 38.52, fever at 59 s, score 8 (high) —
+# then all six recover 0.5 a tick once
+# antibiotics and supportive care settle it, the
+# temperature drift gone at 63 s, the saturation
+# drift at 64 s, the diastolic drift at 81 s, the
+# respiratory-rate drift at 92 s, the systolic at
+# 98 s, and the heart rate back to zero at
+# 120 s, while bed 1, not targeted, is untouched
+python3 -m ward.cli scenarios/bacterial-meningitis.json --seed 42
+
 # Stale-reading hooks: bed 0's monitor freezes on its last
 # reading from 5 s to 35 s — every tick in the window repeats
 # the t=4 s reading, flagged stale, while bed 1 keeps ticking
@@ -1514,6 +1540,15 @@ python3 -m ward.cli scenarios/example.json --seed 42
   many beds have a patient being poisoned, how
   many beds are drifting, and the largest drift
   per vital — as JSON (503 while partitioned)
+- `GET /bacterial-meningitis` — per-bed
+  bacterial-meningitis state: whether the patient
+  has meningitis, when antibiotics and supportive
+  care end the window, and how far each vital has
+  drifted from the meningitis, plus ward totals —
+  how many beds have a patient with meningitis,
+  how many beds are drifting, and the largest
+  drift per vital — as JSON (503 while
+  partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -1734,7 +1769,9 @@ myocardial-infarction summary from
 aortic-dissection summary from
 `/aortic-dissection`, the
 carbon-monoxide-poisoning summary from
-`/carbon-monoxide-poisoning`,
+`/carbon-monoxide-poisoning`, the
+bacterial-meningitis summary from
+`/bacterial-meningitis`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -2491,6 +2528,31 @@ Chaos types:
   `recovery_rate` per second, the patient
   stabilising on treatment. See Carbon
   monoxide poisoning below.
+
+- `bacterial_meningitis` — a patient develops
+  bacterial meningitis for `duration` seconds;
+  needs `"bacterial_meningitis"`, a map with
+  `"drift"` (a map of vital to drift rate per
+  second, required — for example
+  `{"heart_rate": 0.55, "resp_rate": 0.3,
+  "spo2": -0.04, "systolic": -0.35,
+  "diastolic": -0.2, "temperature": 0.03}`), and
+  `"recovery_rate"` (how fast each vital's drift
+  shrinks back per second once antibiotics and
+  supportive care settle it, default the largest
+  absolute drift rate). While the meningitis
+  lasts the patient drifts: their true vitals
+  move by the configured rates per second, the
+  alarms, the NEWS2 score, trend alerts, and
+  escalations all respond, and a
+  `bacterial_meningitis` alarm raises until the
+  meningitis settles. Any patient can develop
+  it — there is no device to be on, so no bed is
+  exempt — and which patient is affected is the
+  event's target beds. Once the meningitis
+  settles the drift recovers at `recovery_rate`
+  per second, the patient stabilising on
+  treatment. See Bacterial meningitis below.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -7449,6 +7511,106 @@ poisoning at 60 s — POSTed to the configured
 webhook, with 2 hook deliveries invoked and 0
 failed against a stub server.
 
+
+## Bacterial meningitis
+
+A `bacterial_meningitis` chaos event puts a
+patient developing bacterial meningitis for a
+window, so the patient deteriorates off a stable
+baseline:
+
+```json
+{"type": "bacterial_meningitis", "at": 5,
+ "duration": 55,
+ "bacterial_meningitis":
+   {"drift": {"heart_rate": 0.55,
+              "resp_rate": 0.3,
+              "spo2": -0.04,
+              "systolic": -0.35,
+              "diastolic": -0.2,
+              "temperature": 0.03},
+    "recovery_rate": 0.5}}
+```
+
+Any patient can develop it: there is no device
+to be on, so no patient flag gates the event —
+which patient is affected is the event's target
+beds, and a bed the event does not target is
+untouched. While the meningitis lasts, the
+patient's true vitals move by the configured
+`drift` rates per second — bacteria inflame the
+meninges and the infection spills toward sepsis,
+so the temperature climbs as the fever mounts,
+the heart and respiratory rates climb to
+compensate, the saturation falls as ventilation
+worsens, and the systolic and diastolic
+pressures fall as vasodilation and capillary
+leak set in — so the fever and tachypnea alarms,
+the NEWS2 score, trend alerts, and escalations
+all respond exactly as they would to a patient
+genuinely developing meningitis, and a
+`bacterial_meningitis` alarm raises the tick it
+starts and clears the tick antibiotics and
+supportive care settle the meningitis. It is a
+real change, not a sensor error: the drift is
+added to the patient's walked vitals, like the
+carbon-monoxide-poisoning drift, and the
+reported reading is still clamped inside the
+plausible envelope. Once the meningitis settles
+the drift shrinks back toward zero at
+`recovery_rate` per second, the patient
+stabilising on treatment. The drift is cleared
+on a new admission, like the oxygen deficit —
+and a meningitis still running starts drifting
+the new patient again from zero. Every reading
+carries its drift
+(`"bacterial_meningitis_drift"`), every snapshot
+carries a `"bacterial_meningitis"` object with
+the per-bed state — whether the patient has
+meningitis, when antibiotics and supportive
+care end the window, and how far each vital has
+drifted — and ward totals (how many beds have a
+patient with meningitis, how many beds are
+drifting, and the largest drift per vital),
+served on its own by
+`GET /bacterial-meningitis` and carried in
+every WebSocket frame, and the run summary
+(`--summary`) reports the same totals from the
+last tick. Two honest limitations, shared with
+carbon monoxide poisoning: the drift has no cap
+of its own — a very long meningitis keeps
+deteriorating the patient until it ends, and
+only the plausible-envelope clamp on the
+reported reading bounds it, so a scenario with a
+long window should use a modest rate — and
+there is no pathogen, cerebrospinal-fluid
+result, rash, neck stiffness, or consciousness
+change of its own, so the meningitis is visible
+only through the drift and the
+`bacterial_meningitis` alarm. See
+`scenarios/bacterial-meningitis.json` for a
+runnable example: over a seeded 220-tick run bed
+0's patient develops meningitis from 5 s to
+60 s, the `bacterial_meningitis` alarm raises at
+5 s and clears at 60 s, the respiratory rate
+climbs 0.3 a tick to 16.5 at 59 s — reading
+29.84, with tachypnea raised at 35 s and the
+NEWS2 respiratory component at 3 — the heart
+rate climbs 0.55 bpm a tick to 30.25 — reading
+105.61 — the saturation falls 0.04 a tick to
+-2.2 — reading 93.97 — the systolic falls 0.35 a
+tick to -19.25 — reading 91.05 — the diastolic
+falls 0.2 a tick to -11.0 — reading 63.52 — and
+the temperature climbs 0.03 a tick to 1.65 —
+reading 38.52, with fever raised at 59 s, score
+8 (high) — then all six recover 0.5 a tick once
+antibiotics and supportive care settle it, the
+temperature drift gone at 63 s, the saturation
+drift at 64 s, the diastolic drift at 81 s, the
+respiratory-rate drift at 92 s, the systolic at
+98 s, and the heart rate back to zero at 120 s,
+while bed 1, not targeted, never drifts.
+
 ## Hyperkalemia hooks
 
 A patient's serum potassium climbing is the moment
@@ -11122,3 +11284,23 @@ the hook totals.
   `GET /carbon-monoxide-poisoning`, every
   snapshot, WebSocket frame, and the run summary)
   — done in v0.145.0
+- Bacterial meningitis (a chaos event that
+  puts a patient developing bacterial
+  meningitis for a window — the temperature,
+  heart rate, and respiratory rate climb and
+  the saturation and the systolic and diastolic
+  pressures fall, by configured rates per
+  second, as bacteria inflame the meninges and
+  the infection spills toward sepsis, so the
+  fever and tachypnea alarms, the NEWS2 score,
+  trend alerts, and escalations all respond, and
+  a `bacterial_meningitis` alarm raises until
+  antibiotics and supportive care settle it,
+  with the drift recovering at a configured
+  rate once it is over; any patient can develop
+  it, so the event targets beds directly with
+  no device flag to gate on; in every snapshot,
+  WebSocket frame, a
+  `GET /bacterial-meningitis` endpoint, and the
+  run summary)
+  — done in v0.146.0

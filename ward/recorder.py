@@ -185,6 +185,7 @@ def summarize(path):
     last_myocardial_infarction = None
     last_aortic_dissection = None
     last_carbon_monoxide_poisoning = None
+    last_bacterial_meningitis = None
     last_serotonin_syndrome = None
     last_partition = None
     last_dropout = None
@@ -370,6 +371,12 @@ def summarize(path):
             ):
                 last_carbon_monoxide_poisoning = obj[
                     "carbon_monoxide_poisoning"
+                ]
+            if isinstance(
+                obj.get("bacterial_meningitis"), dict
+            ):
+                last_bacterial_meningitis = obj[
+                    "bacterial_meningitis"
                 ]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
@@ -2546,6 +2553,39 @@ def summarize(path):
                 ),
             }
             if last_carbon_monoxide_poisoning is not None
+            else None
+        ),
+        # Bacterial-meningitis totals from the
+        # last tick: how many beds have a patient
+        # with meningitis, how many are drifting,
+        # the largest drift per vital, and each
+        # drifting bed's drift — so a run's
+        # meningitis and its clinical cost are
+        # visible without replaying every tick.
+        "bacterial_meningitis": (
+            {
+                "beds_affected": (
+                    last_bacterial_meningitis[
+                        "beds_affected"
+                    ]
+                ),
+                "beds_drifting": (
+                    last_bacterial_meningitis[
+                        "beds_drifting"
+                    ]
+                ),
+                "max_drift": last_bacterial_meningitis[
+                    "max_drift"
+                ],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_bacterial_meningitis[
+                        "beds"
+                    ]
+                    if b["drifting"]
+                },
+            }
+            if last_bacterial_meningitis is not None
             else None
         ),
     }

@@ -88,6 +88,7 @@ from ward.chaos import (
     validate_myocardial_infarction,
     validate_aortic_dissection,
     validate_carbon_monoxide_poisoning,
+    validate_bacterial_meningitis,
     validate_asthma_exacerbation,
     validate_serotonin_syndrome,
 )
@@ -43224,3 +43225,500 @@ class TestCarbonMonoxidePoisoningHooks(unittest.TestCase):
             server.server_close()
 
 
+
+
+class TestBacterialMeningitis(unittest.TestCase):
+    # Bacterial meningitis: bed 0's patient develops
+    # meningitis from t=5 for 55 s — bacteria inflame
+    # the meninges and the infection spills toward
+    # sepsis, so their heart rate climbs 0.55 bpm a
+    # tick, their respiratory rate climbs 0.3 a tick,
+    # their saturation falls 0.04 a tick, their
+    # systolic falls 0.35 a tick, their diastolic
+    # falls 0.2 a tick, and their temperature climbs
+    # 0.03 a tick as the fever mounts. Then all six
+    # recover 0.5 a tick once antibiotics and
+    # supportive care settle it — and a
+    # bacterial_meningitis alarm raises until they
+    # do. Bed 1, not targeted, is untouched.
+    BACTERIAL_MENINGITIS = {
+        "drift": {"heart_rate": 0.55, "resp_rate": 0.3,
+                  "spo2": -0.04, "systolic": -0.35,
+                  "diastolic": -0.2,
+                  "temperature": 0.03},
+        "recovery_rate": 0.5,
+    }
+
+    def _bacterial_meningitis_ward(self):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "bacterial_meningitis",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    bacterial_meningitis=(
+                        self.BACTERIAL_MENINGITIS
+                    ),
+                )
+            ],
+            seed=42,
+        )
+
+    def test_bacterial_meningitis_config_validation(self):
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "bacterial_meningitis", at=0,
+                duration=10, bed=0,
+            )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "bacterial_meningitis", at=0,
+                duration=10, bed=0,
+                bacterial_meningitis="meningitis",
+            )
+        with self.assertRaises(ValueError):
+            validate_bacterial_meningitis(None)
+        for bad_drift in (None, {}, {"spo2": 0},
+                          {"meninges": 1.0}):
+            with self.assertRaises(ValueError):
+                ChaosEvent(
+                    "bacterial_meningitis", at=0,
+                    duration=10, bed=0,
+                    bacterial_meningitis={
+                        "drift": bad_drift
+                    },
+                )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "bacterial_meningitis", at=0,
+                duration=10, bed=0,
+                bacterial_meningitis={
+                    "drift": {"temperature": 0.03},
+                    "recovery_rate": 0,
+                },
+            )
+        ev = ChaosEvent(
+            "bacterial_meningitis", at=0,
+            duration=10, bed=0,
+            bacterial_meningitis={
+                "drift": {"heart_rate": 0.55,
+                          "temperature": 0.03}
+            },
+        )
+        self.assertEqual(
+            ev.bacterial_meningitis,
+            {
+                "drift": {"heart_rate": 0.55,
+                          "temperature": 0.03},
+                "recovery_rate": 0.55,
+            },
+        )
+        ev = ChaosEvent(
+            "bacterial_meningitis", at=0,
+            duration=10, bed=0,
+            bacterial_meningitis=(
+                self.BACTERIAL_MENINGITIS
+            ),
+        )
+        self.assertEqual(
+            ev.bacterial_meningitis,
+            self.BACTERIAL_MENINGITIS,
+        )
+
+    def test_vitals_drift_while_meningitis(self):
+        ward = self._bacterial_meningitis_ward()
+        snaps = [ward.tick() for _ in range(60)]
+        self.assertEqual(
+            snaps[3]["beds"][0][
+                "bacterial_meningitis_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            snaps[4]["beds"][0][
+                "bacterial_meningitis_drift"
+            ],
+            {"heart_rate": 0.55, "resp_rate": 0.3,
+             "spo2": -0.04, "systolic": -0.35,
+             "diastolic": -0.2, "temperature": 0.03},
+        )
+        # 55 ticks of drift by t=59.
+        self.assertEqual(
+            snaps[58]["beds"][0][
+                "bacterial_meningitis_drift"
+            ],
+            {"heart_rate": 30.25, "resp_rate": 16.5,
+             "spo2": -2.2, "systolic": -19.25,
+             "diastolic": -11.0, "temperature": 1.65},
+        )
+        self.assertEqual(snaps[58]["beds"][0]["heart_rate"],
+                         105.61)
+        self.assertEqual(snaps[58]["beds"][0]["resp_rate"],
+                         29.84)
+        self.assertEqual(snaps[58]["beds"][0]["spo2"], 93.97)
+        self.assertEqual(snaps[58]["beds"][0]["systolic"],
+                         91.05)
+        self.assertEqual(snaps[58]["beds"][0]["diastolic"],
+                         63.52)
+        self.assertEqual(
+            snaps[58]["beds"][0]["temperature"], 38.52
+        )
+        self.assertTrue(
+            all(
+                s["beds"][1][
+                    "bacterial_meningitis_drift"
+                ] == {}
+                for s in snaps
+            )
+        )
+        # NEWS2 at t=59: resp 3, spo2 1, systolic 2,
+        # heart rate 1, temperature 1 — score 8,
+        # high, red.
+        news2 = snaps[58]["beds"][0]["news2"]
+        self.assertEqual(news2["components"]["resp_rate"], 3)
+        self.assertEqual(news2["components"]["spo2"], 1)
+        self.assertEqual(news2["components"]["systolic"], 2)
+        self.assertEqual(news2["components"]["heart_rate"], 1)
+        self.assertEqual(
+            news2["components"]["temperature"], 1
+        )
+        self.assertEqual(news2["score"], 8)
+        self.assertEqual(news2["risk"], "high")
+        self.assertTrue(news2["red_score"])
+        detail = snaps[29][
+            "bacterial_meningitis"
+        ]["beds"][0]
+        self.assertTrue(
+            detail["bacterial_meningitis_active"]
+        )
+        self.assertEqual(
+            detail["bacterial_meningitis_until"], 60.0
+        )
+        self.assertEqual(
+            detail["drift"],
+            {"heart_rate": 14.3, "resp_rate": 7.8,
+             "spo2": -1.04, "systolic": -9.1,
+             "diastolic": -5.2, "temperature": 0.78},
+        )
+        self.assertTrue(detail["drifting"])
+        summary = snaps[29]["bacterial_meningitis"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(summary["max_drift"], detail["drift"])
+
+    def test_bacterial_meningitis_alarm(self):
+        ward = self._bacterial_meningitis_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertNotIn(
+            "bacterial_meningitis",
+            snaps[3]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "bacterial_meningitis",
+            snaps[4]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "bacterial_meningitis",
+            snaps[58]["beds"][0]["alarms"],
+        )
+        self.assertNotIn(
+            "bacterial_meningitis",
+            snaps[59]["beds"][0]["alarms"],
+        )
+        self.assertTrue(
+            all(
+                "bacterial_meningitis"
+                not in s["beds"][1]["alarms"]
+                for s in snaps
+            )
+        )
+        history = list(ward.monitors[0].alarm_history)
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "bacterial_meningitis"],
+            [{"alarm": "bacterial_meningitis",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
+        # The mounting fever and climbing respiratory
+        # rate trip the fever and tachypnea alarms.
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "tachypnea"],
+            [{"alarm": "tachypnea", "raised_t": 35.0,
+              "cleared_t": 71.0},
+             {"alarm": "tachypnea", "raised_t": 74.0,
+              "cleared_t": 76.0}],
+        )
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "fever"],
+            [{"alarm": "fever", "raised_t": 59.0,
+              "cleared_t": 60.0}],
+        )
+
+    def test_drift_recovers_after_meningitis_settles(self):
+        ward = self._bacterial_meningitis_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        # Meningitis settles at t=60: all six shrink
+        # 0.5 a tick; temperature gone at t=63, spo2
+        # at t=64, diastolic at t=81, resp_rate at
+        # t=92, systolic at t=98, and heart_rate —
+        # the largest — at t=120.
+        self.assertEqual(
+            snaps[59]["beds"][0][
+                "bacterial_meningitis_drift"
+            ],
+            {"heart_rate": 29.75, "resp_rate": 16.0,
+             "spo2": -1.7, "systolic": -18.75,
+             "diastolic": -10.5, "temperature": 1.15},
+        )
+        self.assertEqual(
+            snaps[62]["beds"][0][
+                "bacterial_meningitis_drift"
+            ],
+            {"heart_rate": 28.25, "resp_rate": 14.5,
+             "spo2": -0.2, "systolic": -17.25,
+             "diastolic": -9.0},
+        )
+        self.assertEqual(
+            snaps[63]["beds"][0][
+                "bacterial_meningitis_drift"
+            ],
+            {"heart_rate": 27.75, "resp_rate": 14.0,
+             "systolic": -16.75, "diastolic": -8.5},
+        )
+        self.assertEqual(
+            snaps[80]["beds"][0][
+                "bacterial_meningitis_drift"
+            ],
+            {"heart_rate": 19.25, "resp_rate": 5.5,
+             "systolic": -8.25},
+        )
+        self.assertEqual(
+            snaps[91]["beds"][0][
+                "bacterial_meningitis_drift"
+            ],
+            {"heart_rate": 13.75, "systolic": -2.75},
+        )
+        self.assertEqual(
+            snaps[97]["beds"][0][
+                "bacterial_meningitis_drift"
+            ],
+            {"heart_rate": 10.75},
+        )
+        self.assertEqual(
+            snaps[119]["beds"][0][
+                "bacterial_meningitis_drift"
+            ],
+            {},
+        )
+        self.assertFalse(
+            snaps[119]["bacterial_meningitis"][
+                "beds"
+            ][0]["drifting"]
+        )
+        self.assertEqual(
+            snaps[119]["bacterial_meningitis"][
+                "beds_drifting"
+            ],
+            0,
+        )
+        self.assertEqual(
+            snaps[119]["bacterial_meningitis"][
+                "max_drift"
+            ],
+            {},
+        )
+
+    def test_drift_clears_on_new_admission(self):
+        ward = Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "bacterial_meningitis", at=5,
+                    duration=55, bed=0,
+                    bacterial_meningitis=(
+                        self.BACTERIAL_MENINGITIS
+                    ),
+                )
+            ],
+            seed=42,
+            cleaning_s=1.0,
+        )
+        for _ in range(30):
+            ward.tick()
+        m = ward.monitors[0]
+        self.assertEqual(
+            m.bacterial_meningitis_drift,
+            {"heart_rate": 14.3, "resp_rate": 7.8,
+             "spo2": -1.04, "systolic": -9.1,
+             "diastolic": -5.2, "temperature": 0.78},
+        )
+        ward.discharge(0)
+        ward.tick()
+        ward.admit(0, profile="stable")
+        self.assertEqual(
+            m.bacterial_meningitis_drift, {}
+        )
+
+    def test_bacterial_meningitis_summary_and_endpoint(self):
+        ward = self._bacterial_meningitis_ward()
+        snaps = [ward.tick() for _ in range(40)]
+        summary = snaps[39]["bacterial_meningitis"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"heart_rate": 19.8, "resp_rate": 10.8,
+             "spo2": -1.44, "systolic": -12.6,
+             "diastolic": -7.2, "temperature": 1.08},
+        )
+        server, port = serve_in_thread(ward)
+        try:
+            status, body = get(
+                port, "/bacterial-meningitis"
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                json.loads(body)["beds"][0]["drift"],
+                summary["max_drift"],
+            )
+            self.assertEqual(
+                json.loads(body)["beds_affected"], 1
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        partitioned = Ward(
+            beds=2,
+            chaos=[ChaosEvent("partition", at=1, duration=5)],
+            seed=4,
+        )
+        partitioned.tick()
+        server, port = serve_in_thread(partitioned)
+        try:
+            status, body = get(
+                port, "/bacterial-meningitis"
+            )
+            self.assertEqual(status, 503)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_websocket_carries_bacterial_meningitis(self):
+        ward = self._bacterial_meningitis_ward()
+        for _ in range(10):
+            ward.tick()  # t=10
+        server, port = serve_in_thread(ward)
+        try:
+            ws = WsClient(port)
+            try:
+                msg = json.loads(ws.read_until_opcode(1))
+                # Next tick t=11: one more drift step.
+                self.assertEqual(
+                    msg["bacterial_meningitis"][
+                        "beds_affected"
+                    ],
+                    1,
+                )
+                expected = {"heart_rate": 3.85,
+                            "resp_rate": 2.1,
+                            "spo2": -0.28,
+                            "systolic": -2.45,
+                            "diastolic": -1.4,
+                            "temperature": 0.21}
+                self.assertEqual(
+                    msg["bacterial_meningitis"][
+                        "beds"
+                    ][0]["drift"],
+                    expected,
+                )
+                self.assertEqual(
+                    msg["beds"][0][
+                        "bacterial_meningitis_drift"
+                    ],
+                    expected,
+                )
+            finally:
+                ws.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_summary_reports_bacterial_meningitis(self):
+        ward = self._bacterial_meningitis_ward()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        with Recorder(path, ward.beds, ward.rate_hz,
+                      seed=42) as rec:
+            ward.recorder = rec
+            for _ in range(40):
+                ward.tick()
+        summary = summarize(path)
+        drift = {"heart_rate": 19.8, "resp_rate": 10.8,
+                 "spo2": -1.44, "systolic": -12.6,
+                 "diastolic": -7.2, "temperature": 1.08}
+        self.assertEqual(
+            summary["bacterial_meningitis"],
+            {
+                "beds_affected": 1,
+                "beds_drifting": 1,
+                "max_drift": drift,
+                "beds": {"0": drift},
+            },
+        )
+
+    def test_scenario_file_loads_and_runs(self):
+        cfg = load_scenario(
+            "scenarios/bacterial-meningitis.json"
+        )
+        self.assertEqual(len(cfg["chaos"]), 1)
+        self.assertEqual(
+            cfg["chaos"][0].type,
+            "bacterial_meningitis",
+        )
+        self.assertEqual(
+            cfg["chaos"][0].bacterial_meningitis,
+            self.BACTERIAL_MENINGITIS,
+        )
+        ward = build_ward(cfg, seed=42)
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertEqual(
+            snaps[58]["bacterial_meningitis"][
+                "beds_affected"
+            ],
+            1,
+        )
+        self.assertEqual(
+            snaps[58]["bacterial_meningitis"][
+                "beds_drifting"
+            ],
+            1,
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0][
+                "bacterial_meningitis_drift"
+            ],
+            {"heart_rate": 30.25, "resp_rate": 16.5,
+             "spo2": -2.2, "systolic": -19.25,
+             "diastolic": -11.0, "temperature": 1.65},
+        )
+        self.assertEqual(
+            snaps[58]["beds"][1][
+                "bacterial_meningitis_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            snaps[119]["beds"][0][
+                "bacterial_meningitis_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            [a for a in ward.monitors[0].alarm_history
+             if a["alarm"] == "bacterial_meningitis"],
+            [{"alarm": "bacterial_meningitis",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )

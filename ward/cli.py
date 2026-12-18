@@ -249,6 +249,9 @@ def load_scenario(path):
                     carbon_monoxide_poisoning=ev.get(
                         "carbon_monoxide_poisoning"
                     ),
+                    bacterial_meningitis=ev.get(
+                        "bacterial_meningitis"
+                    ),
                 )
             )
         except KeyError as e:
