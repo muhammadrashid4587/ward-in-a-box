@@ -92,6 +92,7 @@ from ward.chaos import (
     validate_aortic_dissection,
     validate_carbon_monoxide_poisoning,
     validate_bacterial_meningitis,
+    validate_acute_appendicitis,
     validate_acute_pancreatitis,
     validate_acute_cholecystitis,
     validate_asthma_exacerbation,
@@ -45936,3 +45937,503 @@ class TestAcuteCholecystitisHooks(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+class TestAcuteAppendicitis(unittest.TestCase):
+    # Acute appendicitis: bed 0's patient develops
+    # appendicitis from t=5 for 55 s — a blocked appendiceal lumen inflames
+    # the appendix and systemic inflammation builds, so
+    # their heart rate climbs 0.58 bpm a tick, their
+    # respiratory rate climbs 0.24 a tick, their
+    # saturation falls 0.05 a tick, their systolic
+    # falls 0.34 a tick, their diastolic falls 0.2
+    # a tick, and their temperature climbs 0.025 a tick as the inflammation mounts. Then all six
+    # recover 0.5 a tick once antibiotics, fluids
+    # and surgical care settle it — and a
+    # acute_appendicitis alarm raises until they
+    # do. Bed 1, not targeted, is untouched.
+    ACUTE_APPENDICITIS = {
+        "drift": {"heart_rate": 0.58, "resp_rate": 0.24,
+                  "spo2": -0.05, "systolic": -0.34,
+                  "diastolic": -0.2,
+                  "temperature": 0.025},
+        "recovery_rate": 0.5,
+    }
+
+    def _acute_appendicitis_ward(self):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "acute_appendicitis",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    acute_appendicitis=(
+                        self.ACUTE_APPENDICITIS
+                    ),
+                )
+            ],
+            seed=42,
+        )
+
+    def test_acute_appendicitis_config_validation(self):
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "acute_appendicitis", at=0,
+                duration=10, bed=0,
+            )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "acute_appendicitis", at=0,
+                duration=10, bed=0,
+                acute_appendicitis="appendicitis",
+            )
+        with self.assertRaises(ValueError):
+            validate_acute_appendicitis(None)
+        for bad_drift in (None, {}, {"spo2": 0},
+                          {"appendix": 1.0}):
+            with self.assertRaises(ValueError):
+                ChaosEvent(
+                    "acute_appendicitis", at=0,
+                    duration=10, bed=0,
+                    acute_appendicitis={
+                        "drift": bad_drift
+                    },
+                )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "acute_appendicitis", at=0,
+                duration=10, bed=0,
+                acute_appendicitis={
+                    "drift": {"temperature": 0.03},
+                    "recovery_rate": 0,
+                },
+            )
+        ev = ChaosEvent(
+            "acute_appendicitis", at=0,
+            duration=10, bed=0,
+            acute_appendicitis={
+                "drift": {"heart_rate": 0.55,
+                          "temperature": 0.03}
+            },
+        )
+        self.assertEqual(
+            ev.acute_appendicitis,
+            {
+                "drift": {"heart_rate": 0.55,
+                          "temperature": 0.03},
+                "recovery_rate": 0.55,
+            },
+        )
+        ev = ChaosEvent(
+            "acute_appendicitis", at=0,
+            duration=10, bed=0,
+            acute_appendicitis=(
+                self.ACUTE_APPENDICITIS
+            ),
+        )
+        self.assertEqual(
+            ev.acute_appendicitis,
+            self.ACUTE_APPENDICITIS,
+        )
+
+    def test_vitals_drift_while_appendicitis(self):
+        ward = self._acute_appendicitis_ward()
+        snaps = [ward.tick() for _ in range(60)]
+        self.assertEqual(
+            snaps[3]["beds"][0][
+                "acute_appendicitis_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            snaps[4]["beds"][0][
+                "acute_appendicitis_drift"
+            ],
+            {"heart_rate": 0.58, "resp_rate": 0.24,
+             "spo2": -0.05, "systolic": -0.34,
+             "diastolic": -0.2, "temperature": 0.025},
+        )
+        # 55 ticks of drift by t=59.
+        self.assertEqual(
+            snaps[58]["beds"][0][
+                "acute_appendicitis_drift"
+            ],
+            {"heart_rate": 31.9, "resp_rate": 13.2,
+             "spo2": -2.75, "systolic": -18.7,
+             "diastolic": -11.0, "temperature": 1.375},
+        )
+        self.assertEqual(snaps[58]["beds"][0]["heart_rate"],
+                         107.26)
+        self.assertEqual(snaps[58]["beds"][0]["resp_rate"],
+                         26.54)
+        self.assertEqual(snaps[58]["beds"][0]["spo2"], 93.42)
+        self.assertEqual(snaps[58]["beds"][0]["systolic"],
+                         91.6)
+        self.assertEqual(snaps[58]["beds"][0]["diastolic"],
+                         63.52)
+        self.assertEqual(
+            snaps[58]["beds"][0]["temperature"], 38.24
+        )
+        self.assertTrue(
+            all(
+                s["beds"][1][
+                    "acute_appendicitis_drift"
+                ] == {}
+                for s in snaps
+            )
+        )
+        # NEWS2 at t=59: resp 3, spo2 1, systolic 2,
+        # heart rate 1, temperature 1 — score 8,
+        # high, red.
+        news2 = snaps[58]["beds"][0]["news2"]
+        self.assertEqual(news2["components"]["resp_rate"], 3)
+        self.assertEqual(news2["components"]["spo2"], 1)
+        self.assertEqual(news2["components"]["systolic"], 2)
+        self.assertEqual(news2["components"]["heart_rate"], 1)
+        self.assertEqual(
+            news2["components"]["temperature"], 1
+        )
+        self.assertEqual(news2["score"], 8)
+        self.assertEqual(news2["risk"], "high")
+        self.assertTrue(news2["red_score"])
+        detail = snaps[29][
+            "acute_appendicitis"
+        ]["beds"][0]
+        self.assertTrue(
+            detail["acute_appendicitis_active"]
+        )
+        self.assertEqual(
+            detail["acute_appendicitis_until"], 60.0
+        )
+        self.assertEqual(
+            detail["drift"],
+            {"heart_rate": 15.08, "resp_rate": 6.24,
+             "spo2": -1.3, "systolic": -8.84,
+             "diastolic": -5.2, "temperature": 0.65},
+        )
+        self.assertTrue(detail["drifting"])
+        summary = snaps[29]["acute_appendicitis"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(summary["max_drift"], detail["drift"])
+
+    def test_acute_appendicitis_alarm(self):
+        ward = self._acute_appendicitis_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertNotIn(
+            "acute_appendicitis",
+            snaps[3]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "acute_appendicitis",
+            snaps[4]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "acute_appendicitis",
+            snaps[58]["beds"][0]["alarms"],
+        )
+        self.assertNotIn(
+            "acute_appendicitis",
+            snaps[59]["beds"][0]["alarms"],
+        )
+        self.assertTrue(
+            all(
+                "acute_appendicitis"
+                not in s["beds"][1]["alarms"]
+                for s in snaps
+            )
+        )
+        history = list(ward.monitors[0].alarm_history)
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "acute_appendicitis"],
+            [{"alarm": "acute_appendicitis",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
+        # The climbing respiratory rate trips the
+        # tachypnea alarm in three episodes; the
+        # systolic never falls far enough for
+        # hypotension.
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "tachypnea"],
+            [{"alarm": "tachypnea", "raised_t": 39.0,
+              "cleared_t": 40.0},
+             {"alarm": "tachypnea", "raised_t": 42.0,
+              "cleared_t": 63.0},
+             {"alarm": "tachypnea", "raised_t": 65.0,
+              "cleared_t": 68.0}],
+        )
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "hypotension"],
+            [],
+        )
+
+    def test_drift_recovers_after_appendicitis_settles(self):
+        ward = self._acute_appendicitis_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        # Appendicitis settles at t=60: all six shrink
+        # 0.5 a tick; temperature gone at t=62, spo2
+        # at t=65, diastolic at t=81, resp_rate at
+        # t=86, systolic at t=97, and heart_rate —
+        # the largest — at t=123.
+        self.assertEqual(
+            snaps[59]["beds"][0][
+                "acute_appendicitis_drift"
+            ],
+            {"heart_rate": 31.4, "resp_rate": 12.7,
+             "spo2": -2.25, "systolic": -18.2,
+             "diastolic": -10.5, "temperature": 0.875},
+        )
+        self.assertEqual(
+            snaps[61]["beds"][0][
+                "acute_appendicitis_drift"
+            ],
+            {"heart_rate": 30.4, "resp_rate": 11.7,
+             "spo2": -1.25, "systolic": -17.2,
+             "diastolic": -9.5},
+        )
+        self.assertEqual(
+            snaps[65]["beds"][0][
+                "acute_appendicitis_drift"
+            ],
+            {"heart_rate": 28.4, "resp_rate": 9.7,
+             "systolic": -15.2, "diastolic": -7.5},
+        )
+        self.assertEqual(
+            snaps[83]["beds"][0][
+                "acute_appendicitis_drift"
+            ],
+            {"heart_rate": 19.4, "resp_rate": 0.7,
+             "systolic": -6.2},
+        )
+        self.assertEqual(
+            snaps[89]["beds"][0][
+                "acute_appendicitis_drift"
+            ],
+            {"heart_rate": 16.4, "systolic": -3.2},
+        )
+        self.assertEqual(
+            snaps[100]["beds"][0][
+                "acute_appendicitis_drift"
+            ],
+            {"heart_rate": 10.9},
+        )
+        self.assertEqual(
+            snaps[122]["beds"][0][
+                "acute_appendicitis_drift"
+            ],
+            {},
+        )
+        self.assertFalse(
+            snaps[122]["acute_appendicitis"][
+                "beds"
+            ][0]["drifting"]
+        )
+        self.assertEqual(
+            snaps[122]["acute_appendicitis"][
+                "beds_drifting"
+            ],
+            0,
+        )
+        self.assertEqual(
+            snaps[130]["acute_appendicitis"][
+                "max_drift"
+            ],
+            {},
+        )
+
+    def test_drift_clears_on_new_admission(self):
+        ward = Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "acute_appendicitis", at=5,
+                    duration=55, bed=0,
+                    acute_appendicitis=(
+                        self.ACUTE_APPENDICITIS
+                    ),
+                )
+            ],
+            seed=42,
+            cleaning_s=1.0,
+        )
+        for _ in range(30):
+            ward.tick()
+        m = ward.monitors[0]
+        self.assertEqual(
+            m.acute_appendicitis_drift,
+            {"heart_rate": 15.08, "resp_rate": 6.24,
+             "spo2": -1.3, "systolic": -8.84,
+             "diastolic": -5.2, "temperature": 0.65},
+        )
+        ward.discharge(0)
+        ward.tick()
+        ward.admit(0, profile="stable")
+        self.assertEqual(
+            m.acute_appendicitis_drift, {}
+        )
+
+    def test_acute_appendicitis_summary_and_endpoint(self):
+        ward = self._acute_appendicitis_ward()
+        snaps = [ward.tick() for _ in range(40)]
+        summary = snaps[39]["acute_appendicitis"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"heart_rate": 20.88, "resp_rate": 8.64,
+             "spo2": -1.8, "systolic": -12.24,
+             "diastolic": -7.2, "temperature": 0.9},
+        )
+        server, port = serve_in_thread(ward)
+        try:
+            status, body = get(
+                port, "/acute-appendicitis"
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                json.loads(body)["beds"][0]["drift"],
+                summary["max_drift"],
+            )
+            self.assertEqual(
+                json.loads(body)["beds_affected"], 1
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        partitioned = Ward(
+            beds=2,
+            chaos=[ChaosEvent("partition", at=1, duration=5)],
+            seed=4,
+        )
+        partitioned.tick()
+        server, port = serve_in_thread(partitioned)
+        try:
+            status, body = get(
+                port, "/acute-appendicitis"
+            )
+            self.assertEqual(status, 503)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_websocket_carries_acute_appendicitis(self):
+        ward = self._acute_appendicitis_ward()
+        for _ in range(10):
+            ward.tick()  # t=10
+        server, port = serve_in_thread(ward)
+        try:
+            ws = WsClient(port)
+            try:
+                msg = json.loads(ws.read_until_opcode(1))
+                # Next tick t=11: one more drift step.
+                self.assertEqual(
+                    msg["acute_appendicitis"][
+                        "beds_affected"
+                    ],
+                    1,
+                )
+                expected = {"heart_rate": 4.06,
+                            "resp_rate": 1.68,
+                            "spo2": -0.35,
+                            "systolic": -2.38,
+                            "diastolic": -1.4,
+                            "temperature": 0.175}
+                self.assertEqual(
+                    msg["acute_appendicitis"][
+                        "beds"
+                    ][0]["drift"],
+                    expected,
+                )
+                self.assertEqual(
+                    msg["beds"][0][
+                        "acute_appendicitis_drift"
+                    ],
+                    expected,
+                )
+            finally:
+                ws.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_summary_reports_acute_appendicitis(self):
+        ward = self._acute_appendicitis_ward()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        with Recorder(path, ward.beds, ward.rate_hz,
+                      seed=42) as rec:
+            ward.recorder = rec
+            for _ in range(40):
+                ward.tick()
+        summary = summarize(path)
+        drift = {"heart_rate": 20.88, "resp_rate": 8.64,
+                 "spo2": -1.8, "systolic": -12.24,
+                 "diastolic": -7.2, "temperature": 0.9}
+        self.assertEqual(
+            summary["acute_appendicitis"],
+            {
+                "beds_affected": 1,
+                "beds_drifting": 1,
+                "max_drift": drift,
+                "beds": {"0": drift},
+            },
+        )
+
+    def test_scenario_file_loads_and_runs(self):
+        cfg = load_scenario(
+            "scenarios/acute-appendicitis.json"
+        )
+        self.assertEqual(len(cfg["chaos"]), 1)
+        self.assertEqual(
+            cfg["chaos"][0].type,
+            "acute_appendicitis",
+        )
+        self.assertEqual(
+            cfg["chaos"][0].acute_appendicitis,
+            self.ACUTE_APPENDICITIS,
+        )
+        ward = build_ward(cfg, seed=42)
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertEqual(
+            snaps[58]["acute_appendicitis"][
+                "beds_affected"
+            ],
+            1,
+        )
+        self.assertEqual(
+            snaps[58]["acute_appendicitis"][
+                "beds_drifting"
+            ],
+            1,
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0][
+                "acute_appendicitis_drift"
+            ],
+            {"heart_rate": 31.9, "resp_rate": 13.2,
+             "spo2": -2.75, "systolic": -18.7,
+             "diastolic": -11.0, "temperature": 1.375},
+        )
+        self.assertEqual(
+            snaps[58]["beds"][1][
+                "acute_appendicitis_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            snaps[130]["beds"][0][
+                "acute_appendicitis_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            [a for a in ward.monitors[0].alarm_history
+             if a["alarm"] == "acute_appendicitis"],
+            [{"alarm": "acute_appendicitis",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )

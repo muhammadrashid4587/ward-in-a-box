@@ -100,6 +100,10 @@ pressure fall, acute cholecystitis that inflames
 a patient's gallbladder until their temperature,
 heart rate, and breathing climb and their
 saturation and blood pressure fall,
+acute appendicitis that inflames a patient's
+appendix until their temperature, heart rate,
+and breathing climb and their saturation and
+blood pressure fall,
 and lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
 CLI runs a scenario file.
@@ -1158,6 +1162,28 @@ python3 -m ward.cli scenarios/acute-cholecystitis.json --seed 42
 # fatal)
 python3 -m ward.cli scenarios/acute-cholecystitis-hooks.json --seed 42
 
+# Acute appendicitis: bed 0's patient develops
+# appendicitis from 5 s to 60 s — an
+# acute_appendicitis alarm raises at 5 s and
+# clears at 60 s, the respiratory rate climbs 0.24
+# a tick to 13.2 by 59 s — reading 26.54,
+# tachypnea from 39 s — the heart rate climbs
+# 0.58 bpm a tick to 31.9 — reading 107.26 — the
+# saturation falls 0.05 a tick to -2.75 — reading
+# 93.42 — the systolic falls 0.34 a tick to
+# -18.7 — reading 91.6, no hypotension — the
+# diastolic falls 0.2 a tick to -11.0 — reading
+# 63.52 — and the temperature climbs 0.025 a tick
+# to 1.375 — reading 38.24, score 8 (high) — then
+# all six recover 0.5 a tick once antibiotics,
+# fluids and surgical care settle it, the
+# temperature drift gone at 62 s, the saturation
+# drift at 65 s, the diastolic drift at 81 s, the
+# respiratory-rate drift at 86 s, the systolic at
+# 97 s, and the heart rate back to zero at
+# 123 s, while bed 1, not targeted, is untouched
+python3 -m ward.cli scenarios/acute-appendicitis.json --seed 42
+
 # Bacterial-meningitis hooks: the same ward,
 # with the meningitis starting at 5 s and
 # antibiotics and supportive care settling it
@@ -1645,6 +1671,15 @@ python3 -m ward.cli scenarios/example.json --seed 42
   how many beds are drifting, and the largest
   drift per vital — as JSON (503 while
   partitioned)
+- `GET /acute-appendicitis` — per-bed
+  acute-appendicitis state: whether the patient
+  has appendicitis, when antibiotics, fluids
+  and surgical care end the window, and how far each vital has
+  drifted from the appendicitis, plus ward totals —
+  how many beds have a patient with appendicitis,
+  how many beds are drifting, and the largest
+  drift per vital — as JSON (503 while
+  partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -1871,7 +1906,9 @@ bacterial-meningitis summary from
 acute-pancreatitis summary from
 `/acute-pancreatitis`, the
 acute-cholecystitis summary from
-`/acute-cholecystitis`,
+`/acute-cholecystitis`, the
+acute-appendicitis summary from
+`/acute-appendicitis`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -2703,6 +2740,31 @@ Chaos types:
   settles the drift recovers at `recovery_rate`
   per second, the patient stabilising on
   treatment. See Acute cholecystitis below.
+
+- `acute_appendicitis` — a patient develops
+  acute appendicitis for `duration` seconds;
+  needs `"acute_appendicitis"`, a map with
+  `"drift"` (a map of vital to drift rate per
+  second, required — for example
+  `{"heart_rate": 0.58, "resp_rate": 0.24,
+  "spo2": -0.05, "systolic": -0.34,
+  "diastolic": -0.2, "temperature": 0.025}`), and
+  `"recovery_rate"` (how fast each vital's drift
+  shrinks back per second once antibiotics, fluids and
+  surgical care settle it, default the largest
+  absolute drift rate). While the appendicitis
+  lasts the patient drifts: their true vitals
+  move by the configured rates per second, the
+  alarms, the NEWS2 score, trend alerts, and
+  escalations all respond, and an
+  `acute_appendicitis` alarm raises until the
+  appendicitis settles. Any patient can develop
+  it — there is no device to be on, so no bed is
+  exempt — and which patient is affected is the
+  event's target beds. Once the appendicitis
+  settles the drift recovers at `recovery_rate`
+  per second, the patient stabilising on
+  treatment. See Acute appendicitis below.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -7960,6 +8022,105 @@ respiratory-rate drift at 86 s, the systolic at
 97 s, and the heart rate back to zero at 123 s,
 while bed 1, not targeted, never drifts.
 
+## Acute appendicitis
+
+A `acute_appendicitis` chaos event puts a
+patient developing acute appendicitis for a
+window, so the patient deteriorates off a stable
+baseline:
+
+```json
+{"type": "acute_appendicitis", "at": 5,
+ "duration": 55,
+ "acute_appendicitis":
+   {"drift": {"heart_rate": 0.58,
+              "resp_rate": 0.24,
+              "spo2": -0.05,
+              "systolic": -0.34,
+              "diastolic": -0.2,
+              "temperature": 0.025},
+    "recovery_rate": 0.5}}
+```
+
+Any patient can develop it: there is no device
+to be on, so no patient flag gates the event —
+which patient is affected is the event's target
+beds, and a bed the event does not target is
+untouched. While the appendicitis lasts, the
+patient's true vitals move by the configured
+`drift` rates per second — a blocked appendiceal lumen inflames
+the appendix and the systemic inflammation builds,
+so the temperature climbs as the inflammation mounts,
+the heart and respiratory rates climb to
+compensate, the saturation falls as ventilation
+worsens, and the systolic and diastolic
+pressures fall as vasodilation and
+capillary leak set in — so the tachypnea alarm,
+the NEWS2 score, trend alerts, and escalations
+all respond exactly as they would to a patient
+genuinely developing appendicitis, and an
+`acute_appendicitis` alarm raises the tick it
+starts and clears the tick antibiotics, fluids and
+surgical care settle the appendicitis. It is a
+real change, not a sensor error: the drift is
+added to the patient's walked vitals, like the
+acute-pancreatitis drift, and the
+reported reading is still clamped inside the
+plausible envelope. Once the appendicitis settles
+the drift shrinks back toward zero at
+`recovery_rate` per second, the patient
+stabilising on treatment. The drift is cleared
+on a new admission, like the oxygen deficit —
+and a appendicitis still running starts drifting
+the new patient again from zero. Every reading
+carries its drift
+(`"acute_appendicitis_drift"`), every snapshot
+carries a `"acute_appendicitis"` object with
+the per-bed state — whether the patient has
+appendicitis, when antibiotics, fluids and
+surgical care end the window, and how far each vital has
+drifted — and ward totals (how many beds have a
+patient with appendicitis, how many beds are
+drifting, and the largest drift per vital),
+served on its own by
+`GET /acute-appendicitis` and carried in
+every WebSocket frame, and the run summary
+(`--summary`) reports the same totals from the
+last tick. Two honest limitations, shared with
+acute cholecystitis: the drift has no cap
+of its own — a very long appendicitis keeps
+deteriorating the patient until it ends, and
+only the plausible-envelope clamp on the
+reported reading bounds it, so a scenario with a
+long window should use a modest rate — and
+there is no white-cell count,
+CT finding, pain score, or consciousness
+change of its own, so the appendicitis is visible
+only through the drift and the
+`acute_appendicitis` alarm. See
+`scenarios/acute-appendicitis.json` for a
+runnable example: over a seeded 220-tick run bed
+0's patient develops appendicitis from 5 s to
+60 s, the `acute_appendicitis` alarm raises at
+5 s and clears at 60 s, the respiratory rate
+climbs 0.24 a tick to 13.2 at 59 s — reading
+26.54, with tachypnea raised at 39 s and the
+NEWS2 respiratory component at 3 — the heart
+rate climbs 0.58 bpm a tick to 31.9 — reading
+107.26 — the saturation falls 0.05 a tick to
+-2.75 — reading 93.42 — the systolic falls 0.34 a
+tick to -18.7 — reading 91.6, with no
+hypotension — the diastolic falls 0.2 a tick
+to -11.0 — reading 63.52 — and the temperature
+climbs 0.025 a tick to 1.375 — reading 38.24, score
+8 (high) — then all six recover 0.5 a tick once
+antibiotics, fluids and surgical care settle it, the
+temperature drift gone at 62 s, the saturation
+drift at 65 s, the diastolic drift at 81 s, the
+respiratory-rate drift at 86 s, the systolic at
+97 s, and the heart rate back to zero at 123 s,
+while bed 1, not targeted, never drifts.
+
 ## Acute-cholecystitis hooks
 
 A patient developing acute cholecystitis
@@ -11963,3 +12124,23 @@ the hook totals.
   every snapshot, WebSocket frame, and the run
   summary)
   — done in v0.151.0
+- Acute appendicitis (a chaos event that
+  puts a patient developing acute
+  appendicitis for a window — the temperature,
+  heart rate, and respiratory rate climb and
+  the saturation and the systolic and diastolic
+  pressures fall, by configured rates per
+  second, as a blocked appendiceal lumen inflames
+  the appendix and systemic inflammation builds, so
+  the tachypnea alarm, the NEWS2 score,
+  trend alerts, and escalations all respond, and
+  an `acute_appendicitis` alarm raises until
+  antibiotics, fluids and surgical care settle it,
+  with the drift recovering at a configured
+  rate once it is over; any patient can develop
+  it, so the event targets beds directly with
+  no device flag to gate on; in every snapshot,
+  WebSocket frame, a
+  `GET /acute-appendicitis` endpoint, and the
+  run summary)
+  — done in v0.152.0

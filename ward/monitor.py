@@ -922,6 +922,32 @@ class Monitor:
         self.acute_pancreatitis_until = None
         self.acute_pancreatitis_cfg = None
         self.acute_pancreatitis_drift = {}
+        # Acute appendicitis: a blocked appendiceal lumen inflames
+        # the appendix until
+        # ``acute_appendicitis_until`` (elapsed
+        # seconds), with
+        # ``acute_appendicitis_cfg`` carrying
+        # the drift rates and the recovery rate.
+        # While it lasts the patient's true vitals
+        # drift by the configured rates —
+        # temperature, heart rate, and respiratory
+        # rate climbing as the inflammation mounts and
+        # the systemic inflammation builds,
+        # saturation and systolic and diastolic
+        # pressures falling — a real inflammation,
+        # not a sensor error. Held in
+        # ``acute_appendicitis_drift`` per
+        # vital. Once antibiotics, fluids and
+        # surgical care settle it the drift shrinks back
+        # toward zero at the recovery rate. Only
+        # vitals with a non-zero drift are listed.
+        # The drift feeds the alarms and the NEWS2
+        # score like the carbon-monoxide-poisoning
+        # drift, and it is cleared on a new
+        # admission. No device gates it.
+        self.acute_appendicitis_until = None
+        self.acute_appendicitis_cfg = None
+        self.acute_appendicitis_drift = {}
         # Acute cholecystitis: an obstructed cystic duct inflames
         # the gallbladder until
         # ``acute_cholecystitis_until`` (elapsed
@@ -2285,6 +2311,40 @@ class Monitor:
             ),
         }
 
+    def acute_appendicitis_detail(self, now):
+        """Per-bed acute-appendicitis state as plain JSON data.
+
+        ``acute_appendicitis_active`` is True
+        while a patient has appendicitis, with when
+        antibiotics, fluids and surgical care end the
+        window; ``drift`` is how far each vital
+        has moved from the patient's walked
+        vitals from the appendicitis, and
+        ``drifting`` is True while any vital is
+        off — including after the appendicitis
+        settles, while the patient is still
+        stabilising.
+        """
+        active = (
+            self.acute_appendicitis_until is not None
+            and now < self.acute_appendicitis_until
+        )
+        return {
+            "bed": self.bed_id,
+            "admitted": self.admitted,
+            "acute_appendicitis_active": active,
+            "acute_appendicitis_until": (
+                self.acute_appendicitis_until
+                if active else None
+            ),
+            "drift": dict(
+                self.acute_appendicitis_drift
+            ),
+            "drifting": bool(
+                self.acute_appendicitis_drift
+            ),
+        }
+
     def stale_detail(self, now):
         """Per-bed stale-reading state as plain JSON data.
 
@@ -2600,6 +2660,7 @@ class Monitor:
         self.bacterial_meningitis_drift = {}
         self.serotonin_syndrome_drift = {}
         self.acute_pancreatitis_drift = {}
+        self.acute_appendicitis_drift = {}
         self.acute_cholecystitis_drift = {}
         self.power_went_dark = False
         self.power_dark_ticks = 0
@@ -4317,6 +4378,63 @@ class Monitor:
                         vital
                     ] = round(drift + step, 3)
 
+    def _step_acute_appendicitis(self, now, dt=1.0):
+        """Grow or recover the acute-appendicitis drift.
+
+        Any patient can develop appendicitis when
+        a blocked appendiceal lumen inflames their appendix, so no
+        device gates on: while it lasts, each
+        configured vital drifts by its rate per
+        second — a real inflammation, not a sensor
+        error, so the alarms and the NEWS2 score
+        see it exactly like a patient genuinely
+        developing appendicitis. Once antibiotics, fluids
+        and surgical care settle it the drift
+        shrinks by the event's ``recovery_rate``
+        per second until the patient is back to
+        their walked vitals. The drift is pure
+        arithmetic on dt — no RNG — so a seeded
+        run reproduces it exactly.
+        """
+        if self.acute_appendicitis_cfg is None:
+            return
+        cfg = self.acute_appendicitis_cfg
+        active = (
+            self.acute_appendicitis_until is not None
+            and now < self.acute_appendicitis_until
+        )
+        if active:
+            for vital, rate in cfg["drift"].items():
+                self.acute_appendicitis_drift[vital] = (
+                    round(
+                        self.acute_appendicitis_drift.get(
+                            vital, 0.0
+                        )
+                        + rate * dt,
+                        3,
+                    )
+                )
+        elif self.acute_appendicitis_drift:
+            step = cfg["recovery_rate"] * dt
+            for vital in list(
+                self.acute_appendicitis_drift
+            ):
+                drift = self.acute_appendicitis_drift[
+                    vital
+                ]
+                if abs(drift) <= step:
+                    self.acute_appendicitis_drift.pop(
+                        vital, None
+                    )
+                elif drift > 0:
+                    self.acute_appendicitis_drift[
+                        vital
+                    ] = round(drift - step, 3)
+                else:
+                    self.acute_appendicitis_drift[
+                        vital
+                    ] = round(drift + step, 3)
+
     def reported_signs(self):
         """The vitals as the sensor reports them: true vitals
         plus the accumulated drift bias, clamped inside the
@@ -4460,6 +4578,9 @@ class Monitor:
                 key, 0.0
             )
             v += self.acute_cholecystitis_drift.get(
+                key, 0.0
+            )
+            v += self.acute_appendicitis_drift.get(
                 key, 0.0
             )
             if key == "spo2" and self.oxygen_deficit > 0:
@@ -4861,6 +4982,15 @@ class Monitor:
         # fast. Any patient can develop it.
         self._step_acute_cholecystitis(now, dt)
 
+        # Acute appendicitis takes hold before
+        # the reading is built, so this tick's
+        # reading, alarms, and NEWS2 score already
+        # carry the drift — and a patient whose
+        # appendicitis settles on antibiotics,
+        # fluids and surgical care climbs back just as
+        # fast. Any patient can develop it.
+        self._step_acute_appendicitis(now, dt)
+
         # Consciousness moves before the reading is built, so this
         # tick's reading, score, and snapshot already carry the new
         # level — a change is visible in the same tick it happens.
@@ -4976,6 +5106,9 @@ class Monitor:
             ),
             "acute_cholecystitis_drift": dict(
                 self.acute_cholecystitis_drift
+            ),
+            "acute_appendicitis_drift": dict(
+                self.acute_appendicitis_drift
             ),
             "labs_pending": self.labs.pending,
             **reported,
@@ -5395,6 +5528,23 @@ class Monitor:
             # alarms on their own).
             reading["alarms"] = reading["alarms"] + [
                 "acute_cholecystitis"
+            ]
+        if (
+            self.acute_appendicitis_until is not None
+            and now < self.acute_appendicitis_until
+        ):
+            # Acute appendicitis raises an alarm
+            # until antibiotics, fluids and surgical care
+            # settle it — the appendicitis itself, not
+            # the drift it causes (the climbing
+            # temperature, heart rate, and
+            # respiratory rate and falling
+            # saturation and systolic trip the
+            # separate tachycardia,
+            # tachypnea, low_spo2, and hypotension
+            # alarms on their own).
+            reading["alarms"] = reading["alarms"] + [
+                "acute_appendicitis"
             ]
         # NEWS2 early-warning score for this tick's vitals. The
         # score is a parallel track to the alarm list: it never

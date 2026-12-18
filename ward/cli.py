@@ -261,6 +261,9 @@ def load_scenario(path):
                     acute_cholecystitis=ev.get(
                         "acute_cholecystitis"
                     ),
+                    acute_appendicitis=ev.get(
+                        "acute_appendicitis"
+                    ),
                 )
             )
         except KeyError as e:

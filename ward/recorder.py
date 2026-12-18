@@ -187,6 +187,7 @@ def summarize(path):
     last_carbon_monoxide_poisoning = None
     last_bacterial_meningitis = None
     last_acute_pancreatitis = None
+    last_acute_appendicitis = None
     last_acute_cholecystitis = None
     last_serotonin_syndrome = None
     last_partition = None
@@ -391,6 +392,12 @@ def summarize(path):
             ):
                 last_acute_cholecystitis = obj[
                     "acute_cholecystitis"
+                ]
+            if isinstance(
+                obj.get("acute_appendicitis"), dict
+            ):
+                last_acute_appendicitis = obj[
+                    "acute_appendicitis"
                 ]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
@@ -2735,6 +2742,39 @@ def summarize(path):
                 ),
             }
             if last_acute_cholecystitis is not None
+            else None
+        ),
+        # Acute-appendicitis totals from the
+        # last tick: how many beds have a patient
+        # with appendicitis, how many are drifting,
+        # the largest drift per vital, and each
+        # drifting bed's drift — so a run's
+        # appendicitis and its clinical cost are
+        # visible without replaying every tick.
+        "acute_appendicitis": (
+            {
+                "beds_affected": (
+                    last_acute_appendicitis[
+                        "beds_affected"
+                    ]
+                ),
+                "beds_drifting": (
+                    last_acute_appendicitis[
+                        "beds_drifting"
+                    ]
+                ),
+                "max_drift": last_acute_appendicitis[
+                    "max_drift"
+                ],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_acute_appendicitis[
+                        "beds"
+                    ]
+                    if b["drifting"]
+                },
+            }
+            if last_acute_appendicitis is not None
             else None
         ),
     }

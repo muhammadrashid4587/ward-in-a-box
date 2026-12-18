@@ -1,0 +1,1 @@
+{"beds":2,"chaos":[{"acute_appendicitis":{"drift":{"diastolic":-0.2,"heart_rate":0.58,"resp_rate":0.24,"spo2":-0.05,"systolic":-0.34,"temperature":0.025},"recovery_rate":0.5},"at":5,"bed":0,"duration":55,"type":"acute_appendicitis"}],"host":"127.0.0.1","patients":[{"bed":0,"profile":"stable"},{"bed":1,"profile":"stable"}],"port":8080,"rate_hz":1.0}
