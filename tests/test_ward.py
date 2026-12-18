@@ -90,6 +90,7 @@ from ward.chaos import (
     validate_aortic_dissection,
     validate_carbon_monoxide_poisoning,
     validate_bacterial_meningitis,
+    validate_acute_pancreatitis,
     validate_asthma_exacerbation,
     validate_serotonin_syndrome,
 )
@@ -44126,3 +44127,501 @@ class TestBacterialMeningitisHooks(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+class TestAcutePancreatitis(unittest.TestCase):
+    # Acute pancreatitis: bed 0's patient develops
+    # pancreatitis from t=5 for 55 s — pancreatic enzymes inflame
+    # the pancreas and systemic inflammation builds, so
+    # their heart rate climbs 0.65 bpm a tick, their
+    # respiratory rate climbs 0.28 a tick, their
+    # saturation falls 0.06 a tick, their systolic
+    # falls 0.38 a tick, their diastolic falls 0.22
+    # a tick, and their temperature climbs 0.02 a tick as the inflammation mounts. Then all six
+    # recover 0.5 a tick once fluids, analgesia and
+    # supportive care settle it — and a
+    # acute_pancreatitis alarm raises until they
+    # do. Bed 1, not targeted, is untouched.
+    ACUTE_PANCREATITIS = {
+        "drift": {"heart_rate": 0.65, "resp_rate": 0.28,
+                  "spo2": -0.06, "systolic": -0.38,
+                  "diastolic": -0.22,
+                  "temperature": 0.02},
+        "recovery_rate": 0.5,
+    }
+
+    def _acute_pancreatitis_ward(self):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "acute_pancreatitis",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    acute_pancreatitis=(
+                        self.ACUTE_PANCREATITIS
+                    ),
+                )
+            ],
+            seed=42,
+        )
+
+    def test_acute_pancreatitis_config_validation(self):
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "acute_pancreatitis", at=0,
+                duration=10, bed=0,
+            )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "acute_pancreatitis", at=0,
+                duration=10, bed=0,
+                acute_pancreatitis="pancreatitis",
+            )
+        with self.assertRaises(ValueError):
+            validate_acute_pancreatitis(None)
+        for bad_drift in (None, {}, {"spo2": 0},
+                          {"pancreas": 1.0}):
+            with self.assertRaises(ValueError):
+                ChaosEvent(
+                    "acute_pancreatitis", at=0,
+                    duration=10, bed=0,
+                    acute_pancreatitis={
+                        "drift": bad_drift
+                    },
+                )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "acute_pancreatitis", at=0,
+                duration=10, bed=0,
+                acute_pancreatitis={
+                    "drift": {"temperature": 0.03},
+                    "recovery_rate": 0,
+                },
+            )
+        ev = ChaosEvent(
+            "acute_pancreatitis", at=0,
+            duration=10, bed=0,
+            acute_pancreatitis={
+                "drift": {"heart_rate": 0.55,
+                          "temperature": 0.03}
+            },
+        )
+        self.assertEqual(
+            ev.acute_pancreatitis,
+            {
+                "drift": {"heart_rate": 0.55,
+                          "temperature": 0.03},
+                "recovery_rate": 0.55,
+            },
+        )
+        ev = ChaosEvent(
+            "acute_pancreatitis", at=0,
+            duration=10, bed=0,
+            acute_pancreatitis=(
+                self.ACUTE_PANCREATITIS
+            ),
+        )
+        self.assertEqual(
+            ev.acute_pancreatitis,
+            self.ACUTE_PANCREATITIS,
+        )
+
+    def test_vitals_drift_while_pancreatitis(self):
+        ward = self._acute_pancreatitis_ward()
+        snaps = [ward.tick() for _ in range(60)]
+        self.assertEqual(
+            snaps[3]["beds"][0][
+                "acute_pancreatitis_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            snaps[4]["beds"][0][
+                "acute_pancreatitis_drift"
+            ],
+            {"heart_rate": 0.65, "resp_rate": 0.28,
+             "spo2": -0.06, "systolic": -0.38,
+             "diastolic": -0.22, "temperature": 0.02},
+        )
+        # 55 ticks of drift by t=59.
+        self.assertEqual(
+            snaps[58]["beds"][0][
+                "acute_pancreatitis_drift"
+            ],
+            {"heart_rate": 35.75, "resp_rate": 15.4,
+             "spo2": -3.3, "systolic": -20.9,
+             "diastolic": -12.1, "temperature": 1.1},
+        )
+        self.assertEqual(snaps[58]["beds"][0]["heart_rate"],
+                         111.11)
+        self.assertEqual(snaps[58]["beds"][0]["resp_rate"],
+                         28.74)
+        self.assertEqual(snaps[58]["beds"][0]["spo2"], 92.87)
+        self.assertEqual(snaps[58]["beds"][0]["systolic"],
+                         89.4)
+        self.assertEqual(snaps[58]["beds"][0]["diastolic"],
+                         62.42)
+        self.assertEqual(
+            snaps[58]["beds"][0]["temperature"], 37.97
+        )
+        self.assertTrue(
+            all(
+                s["beds"][1][
+                    "acute_pancreatitis_drift"
+                ] == {}
+                for s in snaps
+            )
+        )
+        # NEWS2 at t=59: resp 3, spo2 2, systolic 3,
+        # heart rate 2, temperature 0 — score 10,
+        # high, red.
+        news2 = snaps[58]["beds"][0]["news2"]
+        self.assertEqual(news2["components"]["resp_rate"], 3)
+        self.assertEqual(news2["components"]["spo2"], 2)
+        self.assertEqual(news2["components"]["systolic"], 3)
+        self.assertEqual(news2["components"]["heart_rate"], 2)
+        self.assertEqual(
+            news2["components"]["temperature"], 0
+        )
+        self.assertEqual(news2["score"], 10)
+        self.assertEqual(news2["risk"], "high")
+        self.assertTrue(news2["red_score"])
+        detail = snaps[29][
+            "acute_pancreatitis"
+        ]["beds"][0]
+        self.assertTrue(
+            detail["acute_pancreatitis_active"]
+        )
+        self.assertEqual(
+            detail["acute_pancreatitis_until"], 60.0
+        )
+        self.assertEqual(
+            detail["drift"],
+            {"heart_rate": 16.9, "resp_rate": 7.28,
+             "spo2": -1.56, "systolic": -9.88,
+             "diastolic": -5.72, "temperature": 0.52},
+        )
+        self.assertTrue(detail["drifting"])
+        summary = snaps[29]["acute_pancreatitis"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(summary["max_drift"], detail["drift"])
+
+    def test_acute_pancreatitis_alarm(self):
+        ward = self._acute_pancreatitis_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertNotIn(
+            "acute_pancreatitis",
+            snaps[3]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "acute_pancreatitis",
+            snaps[4]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "acute_pancreatitis",
+            snaps[58]["beds"][0]["alarms"],
+        )
+        self.assertNotIn(
+            "acute_pancreatitis",
+            snaps[59]["beds"][0]["alarms"],
+        )
+        self.assertTrue(
+            all(
+                "acute_pancreatitis"
+                not in s["beds"][1]["alarms"]
+                for s in snaps
+            )
+        )
+        history = list(ward.monitors[0].alarm_history)
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "acute_pancreatitis"],
+            [{"alarm": "acute_pancreatitis",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
+        # The climbing respiratory rate and falling
+        # systolic trip the tachypnea and hypotension
+        # alarms.
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "tachypnea"],
+            [{"alarm": "tachypnea", "raised_t": 36.0,
+              "cleared_t": 70.0}],
+        )
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "hypotension"],
+            [{"alarm": "hypotension", "raised_t": 59.0,
+              "cleared_t": 60.0},
+             {"alarm": "hypotension", "raised_t": 61.0,
+              "cleared_t": 62.0}],
+        )
+
+    def test_drift_recovers_after_pancreatitis_settles(self):
+        ward = self._acute_pancreatitis_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        # Pancreatitis settles at t=60: all six shrink
+        # 0.5 a tick; temperature gone at t=62, spo2
+        # at t=66, diastolic at t=84, resp_rate at
+        # t=90, systolic at t=101, and heart_rate —
+        # the largest — at t=131.
+        self.assertEqual(
+            snaps[59]["beds"][0][
+                "acute_pancreatitis_drift"
+            ],
+            {"heart_rate": 35.25, "resp_rate": 14.9,
+             "spo2": -2.8, "systolic": -20.4,
+             "diastolic": -11.6, "temperature": 0.6},
+        )
+        self.assertEqual(
+            snaps[61]["beds"][0][
+                "acute_pancreatitis_drift"
+            ],
+            {"heart_rate": 34.25, "resp_rate": 13.9,
+             "spo2": -1.8, "systolic": -19.4,
+             "diastolic": -10.6},
+        )
+        self.assertEqual(
+            snaps[65]["beds"][0][
+                "acute_pancreatitis_drift"
+            ],
+            {"heart_rate": 32.25, "resp_rate": 11.9,
+             "systolic": -17.4, "diastolic": -8.6},
+        )
+        self.assertEqual(
+            snaps[83]["beds"][0][
+                "acute_pancreatitis_drift"
+            ],
+            {"heart_rate": 23.25, "resp_rate": 2.9,
+             "systolic": -8.4},
+        )
+        self.assertEqual(
+            snaps[89]["beds"][0][
+                "acute_pancreatitis_drift"
+            ],
+            {"heart_rate": 20.25, "systolic": -5.4},
+        )
+        self.assertEqual(
+            snaps[100]["beds"][0][
+                "acute_pancreatitis_drift"
+            ],
+            {"heart_rate": 14.75},
+        )
+        self.assertEqual(
+            snaps[130]["beds"][0][
+                "acute_pancreatitis_drift"
+            ],
+            {},
+        )
+        self.assertFalse(
+            snaps[130]["acute_pancreatitis"][
+                "beds"
+            ][0]["drifting"]
+        )
+        self.assertEqual(
+            snaps[130]["acute_pancreatitis"][
+                "beds_drifting"
+            ],
+            0,
+        )
+        self.assertEqual(
+            snaps[130]["acute_pancreatitis"][
+                "max_drift"
+            ],
+            {},
+        )
+
+    def test_drift_clears_on_new_admission(self):
+        ward = Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "acute_pancreatitis", at=5,
+                    duration=55, bed=0,
+                    acute_pancreatitis=(
+                        self.ACUTE_PANCREATITIS
+                    ),
+                )
+            ],
+            seed=42,
+            cleaning_s=1.0,
+        )
+        for _ in range(30):
+            ward.tick()
+        m = ward.monitors[0]
+        self.assertEqual(
+            m.acute_pancreatitis_drift,
+            {"heart_rate": 16.9, "resp_rate": 7.28,
+             "spo2": -1.56, "systolic": -9.88,
+             "diastolic": -5.72, "temperature": 0.52},
+        )
+        ward.discharge(0)
+        ward.tick()
+        ward.admit(0, profile="stable")
+        self.assertEqual(
+            m.acute_pancreatitis_drift, {}
+        )
+
+    def test_acute_pancreatitis_summary_and_endpoint(self):
+        ward = self._acute_pancreatitis_ward()
+        snaps = [ward.tick() for _ in range(40)]
+        summary = snaps[39]["acute_pancreatitis"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"heart_rate": 23.4, "resp_rate": 10.08,
+             "spo2": -2.16, "systolic": -13.68,
+             "diastolic": -7.92, "temperature": 0.72},
+        )
+        server, port = serve_in_thread(ward)
+        try:
+            status, body = get(
+                port, "/acute-pancreatitis"
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                json.loads(body)["beds"][0]["drift"],
+                summary["max_drift"],
+            )
+            self.assertEqual(
+                json.loads(body)["beds_affected"], 1
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        partitioned = Ward(
+            beds=2,
+            chaos=[ChaosEvent("partition", at=1, duration=5)],
+            seed=4,
+        )
+        partitioned.tick()
+        server, port = serve_in_thread(partitioned)
+        try:
+            status, body = get(
+                port, "/acute-pancreatitis"
+            )
+            self.assertEqual(status, 503)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_websocket_carries_acute_pancreatitis(self):
+        ward = self._acute_pancreatitis_ward()
+        for _ in range(10):
+            ward.tick()  # t=10
+        server, port = serve_in_thread(ward)
+        try:
+            ws = WsClient(port)
+            try:
+                msg = json.loads(ws.read_until_opcode(1))
+                # Next tick t=11: one more drift step.
+                self.assertEqual(
+                    msg["acute_pancreatitis"][
+                        "beds_affected"
+                    ],
+                    1,
+                )
+                expected = {"heart_rate": 4.55,
+                            "resp_rate": 1.96,
+                            "spo2": -0.42,
+                            "systolic": -2.66,
+                            "diastolic": -1.54,
+                            "temperature": 0.14}
+                self.assertEqual(
+                    msg["acute_pancreatitis"][
+                        "beds"
+                    ][0]["drift"],
+                    expected,
+                )
+                self.assertEqual(
+                    msg["beds"][0][
+                        "acute_pancreatitis_drift"
+                    ],
+                    expected,
+                )
+            finally:
+                ws.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_summary_reports_acute_pancreatitis(self):
+        ward = self._acute_pancreatitis_ward()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        with Recorder(path, ward.beds, ward.rate_hz,
+                      seed=42) as rec:
+            ward.recorder = rec
+            for _ in range(40):
+                ward.tick()
+        summary = summarize(path)
+        drift = {"heart_rate": 23.4, "resp_rate": 10.08,
+                 "spo2": -2.16, "systolic": -13.68,
+                 "diastolic": -7.92, "temperature": 0.72}
+        self.assertEqual(
+            summary["acute_pancreatitis"],
+            {
+                "beds_affected": 1,
+                "beds_drifting": 1,
+                "max_drift": drift,
+                "beds": {"0": drift},
+            },
+        )
+
+    def test_scenario_file_loads_and_runs(self):
+        cfg = load_scenario(
+            "scenarios/acute-pancreatitis.json"
+        )
+        self.assertEqual(len(cfg["chaos"]), 1)
+        self.assertEqual(
+            cfg["chaos"][0].type,
+            "acute_pancreatitis",
+        )
+        self.assertEqual(
+            cfg["chaos"][0].acute_pancreatitis,
+            self.ACUTE_PANCREATITIS,
+        )
+        ward = build_ward(cfg, seed=42)
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertEqual(
+            snaps[58]["acute_pancreatitis"][
+                "beds_affected"
+            ],
+            1,
+        )
+        self.assertEqual(
+            snaps[58]["acute_pancreatitis"][
+                "beds_drifting"
+            ],
+            1,
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0][
+                "acute_pancreatitis_drift"
+            ],
+            {"heart_rate": 35.75, "resp_rate": 15.4,
+             "spo2": -3.3, "systolic": -20.9,
+             "diastolic": -12.1, "temperature": 1.1},
+        )
+        self.assertEqual(
+            snaps[58]["beds"][1][
+                "acute_pancreatitis_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            snaps[130]["beds"][0][
+                "acute_pancreatitis_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            [a for a in ward.monitors[0].alarm_history
+             if a["alarm"] == "acute_pancreatitis"],
+            [{"alarm": "acute_pancreatitis",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )

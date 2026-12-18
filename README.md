@@ -93,6 +93,10 @@ bacterial meningitis that inflames a patient's
 meninges until their temperature, heart rate, and
 breathing climb and their saturation and blood
 pressure fall,
+acute pancreatitis that inflames a patient's
+pancreas until their temperature, heart rate, and
+breathing climb and their saturation and blood
+pressure fall,
 and lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
 CLI runs a scenario file.
@@ -1089,6 +1093,28 @@ python3 -m ward.cli scenarios/carbon-monoxide-poisoning-hooks.json --seed 42
 # 120 s, while bed 1, not targeted, is untouched
 python3 -m ward.cli scenarios/bacterial-meningitis.json --seed 42
 
+# Acute pancreatitis: bed 0's patient develops
+# pancreatitis from 5 s to 60 s — an
+# acute_pancreatitis alarm raises at 5 s and
+# clears at 60 s, the respiratory rate climbs 0.28
+# a tick to 15.4 by 59 s — reading 28.74,
+# tachypnea from 36 s — the heart rate climbs
+# 0.65 bpm a tick to 35.75 — reading 111.11 — the
+# saturation falls 0.06 a tick to -3.3 — reading
+# 92.87 — the systolic falls 0.38 a tick to
+# -20.9 — reading 89.4, hypotension at 59 s — the
+# diastolic falls 0.22 a tick to -12.1 — reading
+# 62.42 — and the temperature climbs 0.02 a tick
+# to 1.1 — reading 37.97, score 10 (high) — then
+# all six recover 0.5 a tick once fluids,
+# analgesia and supportive care settle it, the
+# temperature drift gone at 62 s, the saturation
+# drift at 66 s, the diastolic drift at 84 s, the
+# respiratory-rate drift at 90 s, the systolic at
+# 101 s, and the heart rate back to zero at
+# 131 s, while bed 1, not targeted, is untouched
+python3 -m ward.cli scenarios/acute-pancreatitis.json --seed 42
+
 # Bacterial-meningitis hooks: the same ward,
 # with the meningitis starting at 5 s and
 # antibiotics and supportive care settling it
@@ -1558,6 +1584,15 @@ python3 -m ward.cli scenarios/example.json --seed 42
   how many beds are drifting, and the largest
   drift per vital — as JSON (503 while
   partitioned)
+- `GET /acute-pancreatitis` — per-bed
+  acute-pancreatitis state: whether the patient
+  has pancreatitis, when fluids, analgesia and supportive
+  care end the window, and how far each vital has
+  drifted from the pancreatitis, plus ward totals —
+  how many beds have a patient with pancreatitis,
+  how many beds are drifting, and the largest
+  drift per vital — as JSON (503 while
+  partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -1780,7 +1815,9 @@ aortic-dissection summary from
 carbon-monoxide-poisoning summary from
 `/carbon-monoxide-poisoning`, the
 bacterial-meningitis summary from
-`/bacterial-meningitis`,
+`/bacterial-meningitis`, the
+acute-pancreatitis summary from
+`/acute-pancreatitis`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -2562,6 +2599,31 @@ Chaos types:
   settles the drift recovers at `recovery_rate`
   per second, the patient stabilising on
   treatment. See Bacterial meningitis below.
+
+- `acute_pancreatitis` — a patient develops
+  acute pancreatitis for `duration` seconds;
+  needs `"acute_pancreatitis"`, a map with
+  `"drift"` (a map of vital to drift rate per
+  second, required — for example
+  `{"heart_rate": 0.65, "resp_rate": 0.28,
+  "spo2": -0.06, "systolic": -0.38,
+  "diastolic": -0.22, "temperature": 0.02}`), and
+  `"recovery_rate"` (how fast each vital's drift
+  shrinks back per second once fluids, analgesia and
+  supportive care settle it, default the largest
+  absolute drift rate). While the pancreatitis
+  lasts the patient drifts: their true vitals
+  move by the configured rates per second, the
+  alarms, the NEWS2 score, trend alerts, and
+  escalations all respond, and a
+  `acute_pancreatitis` alarm raises until the
+  pancreatitis settles. Any patient can develop
+  it — there is no device to be on, so no bed is
+  exempt — and which patient is affected is the
+  event's target beds. Once the pancreatitis
+  settles the drift recovers at `recovery_rate`
+  per second, the patient stabilising on
+  treatment. See Acute pancreatitis below.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -7620,6 +7682,106 @@ respiratory-rate drift at 92 s, the systolic at
 98 s, and the heart rate back to zero at 120 s,
 while bed 1, not targeted, never drifts.
 
+## Acute pancreatitis
+
+A `acute_pancreatitis` chaos event puts a
+patient developing acute pancreatitis for a
+window, so the patient deteriorates off a stable
+baseline:
+
+```json
+{"type": "acute_pancreatitis", "at": 5,
+ "duration": 55,
+ "acute_pancreatitis":
+   {"drift": {"heart_rate": 0.65,
+              "resp_rate": 0.28,
+              "spo2": -0.06,
+              "systolic": -0.38,
+              "diastolic": -0.22,
+              "temperature": 0.02},
+    "recovery_rate": 0.5}}
+```
+
+Any patient can develop it: there is no device
+to be on, so no patient flag gates the event —
+which patient is affected is the event's target
+beds, and a bed the event does not target is
+untouched. While the pancreatitis lasts, the
+patient's true vitals move by the configured
+`drift` rates per second — pancreatic enzymes inflame the
+pancreas and the systemic inflammation builds,
+so the temperature climbs as the inflammation mounts,
+the heart and respiratory rates climb to
+compensate, the saturation falls as ventilation
+worsens, and the systolic and diastolic
+pressures fall as fluid sequestration and
+vasodilation set in — so the tachypnea and
+hypotension alarms,
+the NEWS2 score, trend alerts, and escalations
+all respond exactly as they would to a patient
+genuinely developing pancreatitis, and a
+`acute_pancreatitis` alarm raises the tick it
+starts and clears the tick fluids, analgesia and
+supportive care settle the pancreatitis. It is a
+real change, not a sensor error: the drift is
+added to the patient's walked vitals, like the
+bacterial-meningitis drift, and the
+reported reading is still clamped inside the
+plausible envelope. Once the pancreatitis settles
+the drift shrinks back toward zero at
+`recovery_rate` per second, the patient
+stabilising on treatment. The drift is cleared
+on a new admission, like the oxygen deficit —
+and a pancreatitis still running starts drifting
+the new patient again from zero. Every reading
+carries its drift
+(`"acute_pancreatitis_drift"`), every snapshot
+carries a `"acute_pancreatitis"` object with
+the per-bed state — whether the patient has
+pancreatitis, when fluids, analgesia and supportive
+care end the window, and how far each vital has
+drifted — and ward totals (how many beds have a
+patient with pancreatitis, how many beds are
+drifting, and the largest drift per vital),
+served on its own by
+`GET /acute-pancreatitis` and carried in
+every WebSocket frame, and the run summary
+(`--summary`) reports the same totals from the
+last tick. Two honest limitations, shared with
+bacterial meningitis: the drift has no cap
+of its own — a very long pancreatitis keeps
+deteriorating the patient until it ends, and
+only the plausible-envelope clamp on the
+reported reading bounds it, so a scenario with a
+long window should use a modest rate — and
+there is no amylase or lipase result,
+imaging finding, pain score, or consciousness
+change of its own, so the pancreatitis is visible
+only through the drift and the
+`acute_pancreatitis` alarm. See
+`scenarios/acute-pancreatitis.json` for a
+runnable example: over a seeded 220-tick run bed
+0's patient develops pancreatitis from 5 s to
+60 s, the `acute_pancreatitis` alarm raises at
+5 s and clears at 60 s, the respiratory rate
+climbs 0.28 a tick to 15.4 at 59 s — reading
+28.74, with tachypnea raised at 36 s and the
+NEWS2 respiratory component at 3 — the heart
+rate climbs 0.65 bpm a tick to 35.75 — reading
+111.11 — the saturation falls 0.06 a tick to
+-3.3 — reading 92.87 — the systolic falls 0.38 a
+tick to -20.9 — reading 89.4, with hypotension
+raised at 59 s — the diastolic falls 0.22 a tick
+to -12.1 — reading 62.42 — and the temperature
+climbs 0.02 a tick to 1.1 — reading 37.97, score
+10 (high) — then all six recover 0.5 a tick once
+fluids, analgesia and supportive care settle it, the
+temperature drift gone at 62 s, the saturation
+drift at 66 s, the diastolic drift at 84 s, the
+respiratory-rate drift at 90 s, the systolic at
+101 s, and the heart rate back to zero at 131 s,
+while bed 1, not targeted, never drifts.
+
 ## Bacterial-meningitis hooks
 
 A patient developing bacterial meningitis
@@ -11403,3 +11565,23 @@ the hook totals.
   every snapshot, WebSocket frame, and the run
   summary)
   — done in v0.147.0
+- Acute pancreatitis (a chaos event that
+  puts a patient developing acute
+  pancreatitis for a window — the temperature,
+  heart rate, and respiratory rate climb and
+  the saturation and the systolic and diastolic
+  pressures fall, by configured rates per
+  second, as pancreatic enzymes inflame the
+  pancreas and systemic inflammation builds, so
+  the tachypnea and hypotension alarms, the NEWS2 score,
+  trend alerts, and escalations all respond, and
+  a `acute_pancreatitis` alarm raises until
+  fluids, analgesia and supportive care settle it,
+  with the drift recovering at a configured
+  rate once it is over; any patient can develop
+  it, so the event targets beds directly with
+  no device flag to gate on; in every snapshot,
+  WebSocket frame, a
+  `GET /acute-pancreatitis` endpoint, and the
+  run summary)
+  — done in v0.148.0

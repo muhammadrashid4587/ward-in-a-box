@@ -1625,7 +1625,7 @@ class Ward:
         # in, and before the snapshot, so the event is in it.
         # A tick where the order is unchanged fires nothing.
         self._check_priority_order()
-        snap = {"t": self.elapsed, "beds": readings, "staffing": self.staffing_summary(), "turnover": self.turnover_summary(), "meds": self.meds_summary(), "triage": self.triage_summary(), "arrivals": self.arrivals_summary(), "discharge": self.discharge_summary(), "discharge_readiness": self.readiness_summary(), "discharge_priority": self.discharge_priority_summary(), "early_warning": self.early_warning_summary(), "sensor_drift": self.sensor_drift_summary(), "bed_blocker": self.bed_blocker_summary(), "oxygen_outage": self.oxygen_outage_summary(), "power_outage": self.power_outage_summary(), "network_outage": self.network_outage_summary(), "medication_stockout": self.medication_stockout_summary(), "pump_failure": self.pump_failure_summary(), "lab_delay": self.lab_delay_summary(), "ventilator_failure": self.ventilator_failure_summary(), "dialysis_failure": self.dialysis_failure_summary(), "cardiac_arrest": self.cardiac_arrest_summary(), "sepsis": self.sepsis_summary(), "anaphylaxis": self.anaphylaxis_summary(), "hemorrhage": self.hemorrhage_summary(), "cold_exposure": self.cold_exposure_summary(), "heat_exposure": self.heat_exposure_summary(), "smoke_inhalation": self.smoke_inhalation_summary(), "opioid_overdose": self.opioid_overdose_summary(), "pulmonary_embolism": self.pulmonary_embolism_summary(), "stroke": self.stroke_summary(), "hypoglycemia": self.hypoglycemia_summary(), "hyperkalemia": self.hyperkalemia_summary(), "status_epilepticus": self.status_epilepticus_summary(), "diabetic_ketoacidosis": self.diabetic_ketoacidosis_summary(), "thyroid_storm": self.thyroid_storm_summary(), "malignant_hyperthermia": self.malignant_hyperthermia_summary(), "tension_pneumothorax": self.tension_pneumothorax_summary(), "adrenal_crisis": self.adrenal_crisis_summary(), "cardiogenic_shock": self.cardiogenic_shock_summary(), "pericardial_tamponade": self.pericardial_tamponade_summary(), "asthma_exacerbation": self.asthma_exacerbation_summary(), "serotonin_syndrome": self.serotonin_syndrome_summary(), "myocardial_infarction": self.myocardial_infarction_summary(), "aortic_dissection": self.aortic_dissection_summary(), "carbon_monoxide_poisoning": self.carbon_monoxide_poisoning_summary(), "bacterial_meningitis": self.bacterial_meningitis_summary(), "partition": self.partition_summary(), "dropout": self.dropout_summary(), "stale": self.stale_summary(), "alarm_storm": self.alarm_storm_summary()}
+        snap = {"t": self.elapsed, "beds": readings, "staffing": self.staffing_summary(), "turnover": self.turnover_summary(), "meds": self.meds_summary(), "triage": self.triage_summary(), "arrivals": self.arrivals_summary(), "discharge": self.discharge_summary(), "discharge_readiness": self.readiness_summary(), "discharge_priority": self.discharge_priority_summary(), "early_warning": self.early_warning_summary(), "sensor_drift": self.sensor_drift_summary(), "bed_blocker": self.bed_blocker_summary(), "oxygen_outage": self.oxygen_outage_summary(), "power_outage": self.power_outage_summary(), "network_outage": self.network_outage_summary(), "medication_stockout": self.medication_stockout_summary(), "pump_failure": self.pump_failure_summary(), "lab_delay": self.lab_delay_summary(), "ventilator_failure": self.ventilator_failure_summary(), "dialysis_failure": self.dialysis_failure_summary(), "cardiac_arrest": self.cardiac_arrest_summary(), "sepsis": self.sepsis_summary(), "anaphylaxis": self.anaphylaxis_summary(), "hemorrhage": self.hemorrhage_summary(), "cold_exposure": self.cold_exposure_summary(), "heat_exposure": self.heat_exposure_summary(), "smoke_inhalation": self.smoke_inhalation_summary(), "opioid_overdose": self.opioid_overdose_summary(), "pulmonary_embolism": self.pulmonary_embolism_summary(), "stroke": self.stroke_summary(), "hypoglycemia": self.hypoglycemia_summary(), "hyperkalemia": self.hyperkalemia_summary(), "status_epilepticus": self.status_epilepticus_summary(), "diabetic_ketoacidosis": self.diabetic_ketoacidosis_summary(), "thyroid_storm": self.thyroid_storm_summary(), "malignant_hyperthermia": self.malignant_hyperthermia_summary(), "tension_pneumothorax": self.tension_pneumothorax_summary(), "adrenal_crisis": self.adrenal_crisis_summary(), "cardiogenic_shock": self.cardiogenic_shock_summary(), "pericardial_tamponade": self.pericardial_tamponade_summary(), "asthma_exacerbation": self.asthma_exacerbation_summary(), "serotonin_syndrome": self.serotonin_syndrome_summary(), "myocardial_infarction": self.myocardial_infarction_summary(), "aortic_dissection": self.aortic_dissection_summary(), "carbon_monoxide_poisoning": self.carbon_monoxide_poisoning_summary(), "bacterial_meningitis": self.bacterial_meningitis_summary(), "acute_pancreatitis": self.acute_pancreatitis_summary(), "partition": self.partition_summary(), "dropout": self.dropout_summary(), "stale": self.stale_summary(), "alarm_storm": self.alarm_storm_summary()}
         with self._lock:
             self.latest = snap
         if self.recorder is not None:
@@ -7737,23 +7737,7 @@ class Ward:
         vital, so a client can see at a glance
         how far the ward's meningitis patients
         have drifted and how far they still have
-        to recover. ``event_count`` counts every
-        bacterial-meningitis hook event this run
-        — bacterial meningitis starting and
-        antibiotics and supportive care settling
-        the meningitis — and ``events`` lists
-        them, each with the tick, the
-        bacterial-meningitis window, the beds it
-        covers, and whether the ward's hooks were
-        invoked for it (``hook_invoked``) and the
-        retries and final delivery outcome
-        (``hook_retries``, ``hook_final_status``);
-        ``bacterial_meningitis_hooks`` carries the
-        hook totals: whether any hook is
-        configured, how many hook deliveries were
-        invoked, how many failed, how many retries
-        were spent, and how many deliveries
-        eventually landed.
+        to recover.
         """
         beds = [
             m.bacterial_meningitis_detail(self.elapsed)
@@ -7785,6 +7769,48 @@ class Ward:
             "bacterial_meningitis_hooks": (
                 self.bacterial_meningitis_hooks.summary()
             ),
+        }
+
+    def acute_pancreatitis_summary(self):
+        """Per-bed acute-pancreatitis state and ward totals.
+
+        ``beds`` carries each bed's
+        acute-pancreatitis state — whether the
+        patient has pancreatitis, when fluids, analgesia
+        and supportive care end the window, and
+        how far each vital has drifted from the
+        pancreatitis — ``beds_affected`` counts the
+        beds whose patient has pancreatitis,
+        ``beds_drifting`` counts the ones whose
+        vitals are currently off (including a
+        patient still stabilising after the
+        pancreatitis settles), and ``max_drift`` is
+        the largest absolute drift on any bed per
+        vital, so a client can see at a glance
+        how far the ward's pancreatitis patients
+        have drifted and how far they still have
+        to recover.
+        """
+        beds = [
+            m.acute_pancreatitis_detail(self.elapsed)
+            for m in self.monitors
+        ]
+        max_drift = {}
+        for b in beds:
+            for vital, drift in b["drift"].items():
+                if abs(drift) > abs(max_drift.get(vital, 0.0)):
+                    max_drift[vital] = drift
+        return {
+            "t": self.elapsed,
+            "beds": beds,
+            "beds_affected": sum(
+                1 for b in beds
+                if b["acute_pancreatitis_active"]
+            ),
+            "beds_drifting": sum(
+                1 for b in beds if b["drifting"]
+            ),
+            "max_drift": max_drift,
         }
 
     def lab_delay_summary(self):

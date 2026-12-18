@@ -186,6 +186,7 @@ def summarize(path):
     last_aortic_dissection = None
     last_carbon_monoxide_poisoning = None
     last_bacterial_meningitis = None
+    last_acute_pancreatitis = None
     last_serotonin_syndrome = None
     last_partition = None
     last_dropout = None
@@ -377,6 +378,12 @@ def summarize(path):
             ):
                 last_bacterial_meningitis = obj[
                     "bacterial_meningitis"
+                ]
+            if isinstance(
+                obj.get("acute_pancreatitis"), dict
+            ):
+                last_acute_pancreatitis = obj[
+                    "acute_pancreatitis"
                 ]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
@@ -2609,6 +2616,39 @@ def summarize(path):
                 ),
             }
             if last_bacterial_meningitis is not None
+            else None
+        ),
+        # Acute-pancreatitis totals from the
+        # last tick: how many beds have a patient
+        # with pancreatitis, how many are drifting,
+        # the largest drift per vital, and each
+        # drifting bed's drift — so a run's
+        # pancreatitis and its clinical cost are
+        # visible without replaying every tick.
+        "acute_pancreatitis": (
+            {
+                "beds_affected": (
+                    last_acute_pancreatitis[
+                        "beds_affected"
+                    ]
+                ),
+                "beds_drifting": (
+                    last_acute_pancreatitis[
+                        "beds_drifting"
+                    ]
+                ),
+                "max_drift": last_acute_pancreatitis[
+                    "max_drift"
+                ],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_acute_pancreatitis[
+                        "beds"
+                    ]
+                    if b["drifting"]
+                },
+            }
+            if last_acute_pancreatitis is not None
             else None
         ),
     }

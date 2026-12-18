@@ -13,12 +13,13 @@ cardiogenic shock,
 pericardial tamponade, asthma exacerbation,
 serotonin syndrome,
 myocardial infarction, aortic dissection,
-carbon monoxide poisoning, bacterial meningitis."""
+carbon monoxide poisoning, bacterial meningitis,
+acute pancreatitis."""
 
 from .staffing import ROLES
 from .vitals import NORMAL, PLAUSIBLE
 
-VALID_TYPES = ("dropout", "alarm_storm", "stale", "partition", "discharge", "stockout", "sensor_drift", "staff_shortage", "bed_blocker", "oxygen_outage", "power_outage", "network_outage", "medication_stockout", "pump_failure", "lab_delay", "ventilator_failure", "dialysis_failure", "cardiac_arrest", "sepsis", "anaphylaxis", "hemorrhage", "cold_exposure", "heat_exposure", "smoke_inhalation", "opioid_overdose", "pulmonary_embolism", "stroke", "hypoglycemia", "hyperkalemia", "status_epilepticus", "diabetic_ketoacidosis", "thyroid_storm", "malignant_hyperthermia", "tension_pneumothorax", "adrenal_crisis", "cardiogenic_shock", "pericardial_tamponade", "asthma_exacerbation", "serotonin_syndrome", "myocardial_infarction", "aortic_dissection", "carbon_monoxide_poisoning", "bacterial_meningitis")
+VALID_TYPES = ("dropout", "alarm_storm", "stale", "partition", "discharge", "stockout", "sensor_drift", "staff_shortage", "bed_blocker", "oxygen_outage", "power_outage", "network_outage", "medication_stockout", "pump_failure", "lab_delay", "ventilator_failure", "dialysis_failure", "cardiac_arrest", "sepsis", "anaphylaxis", "hemorrhage", "cold_exposure", "heat_exposure", "smoke_inhalation", "opioid_overdose", "pulmonary_embolism", "stroke", "hypoglycemia", "hyperkalemia", "status_epilepticus", "diabetic_ketoacidosis", "thyroid_storm", "malignant_hyperthermia", "tension_pneumothorax", "adrenal_crisis", "cardiogenic_shock", "pericardial_tamponade", "asthma_exacerbation", "serotonin_syndrome", "myocardial_infarction", "aortic_dissection", "carbon_monoxide_poisoning", "bacterial_meningitis", "acute_pancreatitis")
 
 # Default readings a monitor buffers locally while the network is
 # down, per bed, before the oldest drops off — ten minutes at
@@ -1422,6 +1423,57 @@ def validate_bacterial_meningitis(bacterial_meningitis):
         "recovery_rate": float(recovery_rate),
     }
 
+def validate_acute_pancreatitis(acute_pancreatitis):
+    """A acute-pancreatitis config: ``{"drift": ..., "recovery_rate": ...}``.
+
+    ``drift`` is required: a map of vital to drift rate per
+    second (see :func:`validate_drift`) — how fast the
+    patient's true vitals move once pancreatic enzymes inflame the
+    pancreas and the systemic inflammation builds: the
+    temperature climbs as the inflammation mounts, the heart and
+    respiratory rates climb to compensate, the saturation
+    falls as ventilation worsens, and the systolic and
+    diastolic pressures fall as vasodilation and capillary
+    leak set in. ``recovery_rate`` is how fast each
+    vital's drift shrinks back toward zero per second
+    once fluids, analgesia and supportive care settle the
+    inflammation (default the largest absolute drift rate)
+    — a positive finite number. A config with no drift
+    does nothing at all, so it is rejected. Which patient
+    is affected is not part of the config: any patient
+    can develop pancreatitis, so the event targets beds
+    directly, with no device flag to gate on.
+    """
+    if not isinstance(acute_pancreatitis, dict):
+        raise ValueError(
+            "acute_pancreatitis needs a "
+            "acute_pancreatitis config, got %r"
+            % (acute_pancreatitis,)
+        )
+    drift = validate_drift(
+        acute_pancreatitis.get("drift")
+    )
+    recovery_rate = acute_pancreatitis.get(
+        "recovery_rate", max(abs(r) for r in drift.values())
+    )
+    if (
+        not isinstance(recovery_rate, (int, float))
+        or isinstance(recovery_rate, bool)
+        or recovery_rate != recovery_rate
+        or recovery_rate in (float("inf"), float("-inf"))
+        or recovery_rate <= 0
+    ):
+        raise ValueError(
+            "acute_pancreatitis: recovery_rate "
+            "must be a positive finite number, got %r"
+            % (recovery_rate,)
+        )
+    return {
+        "drift": drift,
+        "recovery_rate": float(recovery_rate),
+    }
+
+
 def validate_lab_delay(lab):
     """A lab-delay config: ``{"name": ..., "delay_s": ...}``.
 
@@ -2413,9 +2465,31 @@ class ChaosEvent:
     it the drift shrinks back toward zero at
     ``recovery_rate`` per second, the patient
     stabilising on treatment.
+    ``acute_pancreatitis`` needs
+    ``acute_pancreatitis`` (see
+    :func:`validate_acute_pancreatitis`):
+    pancreatic enzymes inflame the pancreas for the window
+    — so the temperature, heart rate, and
+    respiratory rate climb, and the saturation
+    and the systolic and diastolic pressures
+    fall: their true vitals move by the
+    configured ``drift`` rates per second while
+    the pancreatitis lasts, so the alarms, the
+    NEWS2 score, trend alerts, and escalations
+    all respond exactly as they would to a
+    patient genuinely developing pancreatitis, and
+    a ``acute_pancreatitis`` alarm raises while
+    it is present. Any patient can develop it —
+    there is no device to be on, so no bed is
+    exempt — and which patient is affected is
+    the event's target beds, not a patient flag.
+    Once fluids, analgesia and supportive care settle
+    it the drift shrinks back toward zero at
+    ``recovery_rate`` per second, the patient
+    stabilising on treatment.
     """
 
-    def __init__(self, type, at, duration=None, bed=None, beds=None, med=None, drift=None, shortage=None, reason=None, oxygen=None, power=None, network=None, medication=None, pump=None, lab=None, ventilator=None, dialysis=None, cardiac_arrest=None, sepsis=None, anaphylaxis=None, hemorrhage=None, cold_exposure=None, heat_exposure=None, smoke_inhalation=None, opioid_overdose=None, pulmonary_embolism=None, stroke=None, hypoglycemia=None, hyperkalemia=None, status_epilepticus=None, diabetic_ketoacidosis=None, thyroid_storm=None, malignant_hyperthermia=None, tension_pneumothorax=None, adrenal_crisis=None, cardiogenic_shock=None, pericardial_tamponade=None, asthma_exacerbation=None, serotonin_syndrome=None, myocardial_infarction=None, aortic_dissection=None, carbon_monoxide_poisoning=None, bacterial_meningitis=None):
+    def __init__(self, type, at, duration=None, bed=None, beds=None, med=None, drift=None, shortage=None, reason=None, oxygen=None, power=None, network=None, medication=None, pump=None, lab=None, ventilator=None, dialysis=None, cardiac_arrest=None, sepsis=None, anaphylaxis=None, hemorrhage=None, cold_exposure=None, heat_exposure=None, smoke_inhalation=None, opioid_overdose=None, pulmonary_embolism=None, stroke=None, hypoglycemia=None, hyperkalemia=None, status_epilepticus=None, diabetic_ketoacidosis=None, thyroid_storm=None, malignant_hyperthermia=None, tension_pneumothorax=None, adrenal_crisis=None, cardiogenic_shock=None, pericardial_tamponade=None, asthma_exacerbation=None, serotonin_syndrome=None, myocardial_infarction=None, aortic_dissection=None, carbon_monoxide_poisoning=None, bacterial_meningitis=None, acute_pancreatitis=None):
         if type not in VALID_TYPES:
             raise ValueError("unknown chaos type: %r" % type)
         if type == "stockout":
@@ -2538,6 +2612,12 @@ class ChaosEvent:
                     bacterial_meningitis
                 )
             )
+        if type == "acute_pancreatitis":
+            acute_pancreatitis = (
+                validate_acute_pancreatitis(
+                    acute_pancreatitis
+                )
+            )
         if type == "sensor_drift":
             drift = validate_drift(drift)
         if type == "staff_shortage":
@@ -2600,6 +2680,7 @@ class ChaosEvent:
         self.aortic_dissection = aortic_dissection
         self.carbon_monoxide_poisoning = carbon_monoxide_poisoning
         self.bacterial_meningitis = bacterial_meningitis
+        self.acute_pancreatitis = acute_pancreatitis
         self.serotonin_syndrome = serotonin_syndrome
 
     @property
@@ -4440,6 +4521,28 @@ class ChaosEngine:
                     m.bacterial_meningitis_until = ev.end
                     m.bacterial_meningitis_cfg = (
                         ev.bacterial_meningitis
+                    )
+            elif ev.type == "acute_pancreatitis":
+                # Pancreatic enzymes inflame the pancreas for
+                # the window: inflammation mounts, heart
+                # and respiratory rates climb, and
+                # saturation and pressures fall.
+                # The monitor holds the pancreatitis
+                # end and the config; the drift
+                # itself grows and recovers in the
+                # monitor tick (see
+                # Monitor._step_acute_pancreatitis),
+                # with no device to gate on — any
+                # patient can develop it, so every
+                # targeted bed drifts. An overlapping
+                # event only extends the window and
+                # refreshes the config, like the
+                # carbon monoxide poisoning above.
+                for b in ev.targets(ward):
+                    m = ward.monitors[b]
+                    m.acute_pancreatitis_until = ev.end
+                    m.acute_pancreatitis_cfg = (
+                        ev.acute_pancreatitis
                     )
             elif ev.type == "dropout":
                 for b in ev.targets(ward):

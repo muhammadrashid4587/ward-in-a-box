@@ -359,6 +359,14 @@ def make_handler(ward):
                     200,
                     ward.bacterial_meningitis_summary(),
                 )
+            elif path == "/acute-pancreatitis":
+                if ward.partitioned:
+                    self._send_json(503, {"error": "partitioned"})
+                    return
+                self._send_json(
+                    200,
+                    ward.acute_pancreatitis_summary(),
+                )
             elif path == "/partition":
                 if ward.partitioned:
                     self._send_json(503, {"error": "partitioned"})
@@ -602,6 +610,9 @@ def make_handler(ward):
                         ),
                         "bacterial_meningitis": (
                             ward.bacterial_meningitis_summary()
+                        ),
+                        "acute_pancreatitis": (
+                            ward.acute_pancreatitis_summary()
                         ),
                         "partition": ward.partition_summary(),
                         "dropout": ward.dropout_summary(),
