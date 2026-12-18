@@ -85,7 +85,10 @@ their saturation and blood pressure fall, aortic
 dissection that splits a patient's aortic wall
 until their heart rate, breathing, and temperature
 climb and their saturation and blood pressure
-fall,
+fall, carbon monoxide poisoning that starves a
+patient's tissues while their saturation stays
+falsely reassuring and their heart rate and
+breathing climb and their blood pressure falls,
 and lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
 CLI runs a scenario file.
@@ -1026,6 +1029,31 @@ python3 -m ward.cli scenarios/aortic-dissection.json --seed 42
 # a dead endpoint is logged, never fatal)
 python3 -m ward.cli scenarios/aortic-dissection-hooks.json --seed 42
 
+# Carbon monoxide poisoning: bed 0's patient is
+# poisoned from 5 s to 60 s — a
+# carbon_monoxide_poisoning alarm raises at 5 s
+# and clears at 60 s, the respiratory rate climbs
+# 0.35 a tick to 19.25 by 59 s — reading 32.59,
+# tachypnea from 25 s — the heart rate climbs
+# 0.6 bpm a tick to 33.0 — reading 108.36 — the
+# systolic falls 0.4 a tick to -22.0 — reading
+# 88.3, hypotension from 58 s — the diastolic
+# falls 0.25 a tick to -13.75 — reading 60.77 —
+# and the temperature climbs 0.01 a tick to 0.55
+# — reading 37.42, score 7 (high) — while the
+# saturation drifts not at all and reads 96.17,
+# the oximeter fooled by carboxyhaemoglobin, so
+# NEWS2 scores its oxygen component zero and
+# low_spo2 never raises — then all five recover
+# 0.5 a tick once removal from the source and
+# high-flow oxygen settle it, the temperature
+# drift gone at 61 s, the diastolic drift at
+# 87 s, the respiratory-rate drift at 98 s, the
+# systolic at 103 s, and the heart rate back to
+# zero at 125 s, while bed 1, not targeted, is
+# untouched
+python3 -m ward.cli scenarios/carbon-monoxide-poisoning.json --seed 42
+
 # Stale-reading hooks: bed 0's monitor freezes on its last
 # reading from 5 s to 35 s — every tick in the window repeats
 # the t=4 s reading, flagged stale, while bed 1 keeps ticking
@@ -1468,6 +1496,15 @@ python3 -m ward.cli scenarios/example.json --seed 42
   patient having an aortic dissection, how many
   beds are drifting, and the largest drift per
   vital — as JSON (503 while partitioned)
+- `GET /carbon-monoxide-poisoning` — per-bed
+  carbon-monoxide-poisoning state: whether the
+  patient is being poisoned, when removal from
+  the source and high-flow oxygen end the
+  window, and how far each vital has drifted
+  from the poisoning, plus ward totals — how
+  many beds have a patient being poisoned, how
+  many beds are drifting, and the largest drift
+  per vital — as JSON (503 while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -1686,7 +1723,9 @@ serotonin-syndrome summary from
 myocardial-infarction summary from
 `/myocardial-infarction`, the
 aortic-dissection summary from
-`/aortic-dissection`,
+`/aortic-dissection`, the
+carbon-monoxide-poisoning summary from
+`/carbon-monoxide-poisoning`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -2411,6 +2450,38 @@ Chaos types:
   `recovery_rate` per second, the patient
   stabilising on treatment. See Aortic
   dissection below.
+
+- `carbon_monoxide_poisoning` — a patient is
+  being poisoned by carbon monoxide for
+  `duration` seconds; needs
+  `"carbon_monoxide_poisoning"`, a map with
+  `"drift"` (a map of vital to drift rate per
+  second, required — for example
+  `{"heart_rate": 0.6, "resp_rate": 0.35,
+  "systolic": -0.4, "diastolic": -0.25,
+  "temperature": 0.01}` — note no `spo2`: the
+  pulse oximeter cannot tell
+  carboxyhaemoglobin from oxyhaemoglobin, so
+  the saturation stays falsely reassuring),
+  and `"recovery_rate"` (how fast each vital's
+  drift shrinks back per second once removal
+  from the source and high-flow oxygen settle
+  it, default the largest absolute drift rate).
+  While the poisoning lasts the patient drifts:
+  their true vitals move by the configured
+  rates per second, the alarms, the NEWS2
+  score, trend alerts, and escalations all
+  respond — NEWS2 under-scoring the oxygen
+  component included — and a
+  `carbon_monoxide_poisoning` alarm raises
+  until the poisoning settles. Any patient can
+  be poisoned — there is no device to be on,
+  so no bed is exempt — and which patient is
+  affected is the event's target beds. Once the
+  poisoning settles the drift recovers at
+  `recovery_rate` per second, the patient
+  stabilising on treatment. See Carbon
+  monoxide poisoning below.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -7187,6 +7258,112 @@ impulse control and repair settle the dissection at
 hook deliveries invoked and 0 failed against a
 stub server.
 
+## Carbon monoxide poisoning
+
+A `carbon_monoxide_poisoning` chaos event puts a
+patient being poisoned by carbon monoxide for a
+window, so the patient deteriorates off a stable
+baseline:
+
+```json
+{"type": "carbon_monoxide_poisoning", "at": 5,
+ "duration": 55,
+ "carbon_monoxide_poisoning":
+   {"drift": {"heart_rate": 0.6,
+              "resp_rate": 0.35,
+              "systolic": -0.4,
+              "diastolic": -0.25,
+              "temperature": 0.01},
+    "recovery_rate": 0.5}}
+```
+
+Any patient can be poisoned: there is no device
+to be on, so no patient flag gates the event —
+which patient is affected is the event's target
+beds, and a bed the event does not target is
+untouched. While the poisoning lasts, the
+patient's true vitals move by the configured
+`drift` rates per second — carbon monoxide binds
+haemoglobin far more avidly than oxygen and
+starves the tissues, so the heart and respiratory
+rates climb to compensate, the systolic and
+diastolic pressures fall as myocardial depression
+and vasodilation set in, and the temperature
+climbs slightly — while the saturation the pulse
+oximeter reports stays falsely reassuring,
+because the oximeter cannot tell
+carboxyhaemoglobin from oxyhaemoglobin: the
+shipped scenario therefore drifts no `spo2` at
+all, and NEWS2 scores its oxygen component zero
+on a genuinely poisoned patient, exactly the
+blind spot that makes carbon monoxide dangerous
+on a real ward — so the tachypnea and hypotension
+alarms, the NEWS2 score, trend alerts, and
+escalations all respond exactly as they would to
+a patient genuinely poisoned, and a
+`carbon_monoxide_poisoning` alarm raises the tick
+it starts and clears the tick removal from the
+source and high-flow oxygen settle the poisoning.
+It is a real change, not a sensor error: the
+drift is added to the patient's walked vitals,
+like the aortic-dissection drift, and the
+reported reading is still clamped inside the
+plausible envelope. Once the poisoning settles
+the drift shrinks back toward zero at
+`recovery_rate` per second, the patient
+stabilising on treatment. The drift is cleared
+on a new admission, like the oxygen deficit — and
+a poisoning still running starts drifting the new
+patient again from zero. Every reading carries
+its drift (`"carbon_monoxide_poisoning_drift"`),
+every snapshot carries a
+`"carbon_monoxide_poisoning"` object with the
+per-bed state — whether the patient is being
+poisoned, when removal and high-flow oxygen end
+the window, and how far each vital has drifted —
+and ward totals (how many beds have a patient
+being poisoned, how many beds are drifting, and
+the largest drift per vital), served on its own
+by `GET /carbon-monoxide-poisoning` and carried
+in every WebSocket frame, and the run summary
+(`--summary`) reports the same totals from the
+last tick. Two honest limitations, shared with
+aortic dissection: the drift has no cap of its
+own — a very long poisoning keeps deteriorating
+the patient until it ends, and only the
+plausible-envelope clamp on the reported reading
+bounds it, so a scenario with a long window
+should use a modest rate — and there is no
+carboxyhaemoglobin level, co-oximetry reading, or
+consciousness change of its own, so the poisoning
+is visible only through the drift and the
+`carbon_monoxide_poisoning` alarm, not a COHb
+percentage; a scenario that wants the saturation
+to fall late can simply add an `spo2` drift rate.
+See `scenarios/carbon-monoxide-poisoning.json`
+for a runnable example: over a seeded 220-tick
+run bed 0's patient is poisoned from 5 s to 60 s,
+the `carbon_monoxide_poisoning` alarm raises at
+5 s and clears at 60 s, the respiratory rate
+climbs 0.35 a tick to 19.25 at 59 s — reading
+32.59, with tachypnea raised at 25 s and the
+NEWS2 respiratory component at 3 — the heart
+rate climbs 0.6 bpm a tick to 33.0 — reading
+108.36 — the systolic falls 0.4 a tick to -22.0
+— reading 88.3, with hypotension raised at
+58 s — the diastolic falls 0.25 a tick to -13.75
+— reading 60.77 — and the temperature climbs
+0.01 a tick to 0.55 — reading 37.42, score 7
+(high) — while the saturation, drifting not at
+all, reads 96.17 and its NEWS2 component scores
+zero — then all five recover 0.5 a tick once
+removal and high-flow oxygen settle it, the
+temperature drift gone at 61 s, the diastolic
+drift at 87 s, the respiratory-rate drift at
+98 s, the systolic at 103 s, and the heart rate
+back to zero at 125 s, while bed 1, not
+targeted, never drifts.
+
 ## Hyperkalemia hooks
 
 A patient's serum potassium climbing is the moment
@@ -10821,3 +10998,25 @@ the hook totals.
   `GET /aortic-dissection`, every snapshot,
   WebSocket frame, and the run summary)
   — done in v0.143.0
+- Carbon monoxide poisoning (a chaos event that
+  puts a patient being poisoned by carbon
+  monoxide for a window — the heart and
+  respiratory rates and temperature climb and
+  the systolic and diastolic pressures fall, by
+  configured rates per second, while the
+  saturation drifts not at all and stays falsely
+  reassuring, the oximeter fooled by
+  carboxyhaemoglobin, so the tachypnea and
+  hypotension alarms, the NEWS2 score — its
+  oxygen component scoring zero — trend alerts,
+  and escalations all respond, and a
+  `carbon_monoxide_poisoning` alarm raises until
+  removal from the source and high-flow oxygen
+  settle it, with the drift recovering at a
+  configured rate once it is over; any patient
+  can be poisoned, so the event targets beds
+  directly with no device flag to gate on; in
+  every snapshot, WebSocket frame, a
+  `GET /carbon-monoxide-poisoning` endpoint, and
+  the run summary)
+  — done in v0.144.0

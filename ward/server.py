@@ -343,6 +343,14 @@ def make_handler(ward):
                     200,
                     ward.aortic_dissection_summary(),
                 )
+            elif path == "/carbon-monoxide-poisoning":
+                if ward.partitioned:
+                    self._send_json(503, {"error": "partitioned"})
+                    return
+                self._send_json(
+                    200,
+                    ward.carbon_monoxide_poisoning_summary(),
+                )
             elif path == "/partition":
                 if ward.partitioned:
                     self._send_json(503, {"error": "partitioned"})
@@ -580,6 +588,9 @@ def make_handler(ward):
                         ),
                         "aortic_dissection": (
                             ward.aortic_dissection_summary()
+                        ),
+                        "carbon_monoxide_poisoning": (
+                            ward.carbon_monoxide_poisoning_summary()
                         ),
                         "partition": ward.partition_summary(),
                         "dropout": ward.dropout_summary(),

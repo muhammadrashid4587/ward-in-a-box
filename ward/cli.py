@@ -245,6 +245,9 @@ def load_scenario(path):
                     aortic_dissection=ev.get(
                         "aortic_dissection"
                     ),
+                    carbon_monoxide_poisoning=ev.get(
+                        "carbon_monoxide_poisoning"
+                    ),
                 )
             )
         except KeyError as e:

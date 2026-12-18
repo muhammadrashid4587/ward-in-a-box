@@ -86,6 +86,7 @@ from ward.chaos import (
     validate_pericardial_tamponade,
     validate_myocardial_infarction,
     validate_aortic_dissection,
+    validate_carbon_monoxide_poisoning,
     validate_asthma_exacerbation,
     validate_serotonin_syndrome,
 )
@@ -42307,3 +42308,513 @@ class TestAorticDissectionHooks(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+
+class TestCarbonMonoxidePoisoning(unittest.TestCase):
+    # Carbon monoxide poisoning: bed 0's patient is
+    # poisoned from t=5 for 55 s — carbon monoxide
+    # binds their haemoglobin and starves the
+    # tissues, so their heart rate climbs 0.6 bpm a
+    # tick, their respiratory rate climbs 0.35 a
+    # tick, their systolic falls 0.4 a tick, their
+    # diastolic falls 0.25 a tick, and their
+    # temperature climbs 0.01 a tick, while their
+    # saturation drifts not at all: the pulse
+    # oximeter cannot tell carboxyhaemoglobin from
+    # oxyhaemoglobin, so it stays falsely
+    # reassuring and NEWS2 scores the oxygen
+    # component zero on a genuinely poisoned
+    # patient. Then all five recover 0.5 a tick
+    # once removal from the source and high-flow
+    # oxygen settle it — and a
+    # carbon_monoxide_poisoning alarm raises until
+    # they do. Bed 1, not targeted, is untouched.
+    CARBON_MONOXIDE_POISONING = {
+        "drift": {"heart_rate": 0.6, "resp_rate": 0.35,
+                  "systolic": -0.4, "diastolic": -0.25,
+                  "temperature": 0.01},
+        "recovery_rate": 0.5,
+    }
+
+    def _carbon_monoxide_poisoning_ward(self):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "carbon_monoxide_poisoning",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    carbon_monoxide_poisoning=(
+                        self.CARBON_MONOXIDE_POISONING
+                    ),
+                )
+            ],
+            seed=42,
+        )
+
+    def test_carbon_monoxide_poisoning_config_validation(self):
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "carbon_monoxide_poisoning", at=0,
+                duration=10, bed=0,
+            )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "carbon_monoxide_poisoning", at=0,
+                duration=10, bed=0,
+                carbon_monoxide_poisoning="poisoned",
+            )
+        with self.assertRaises(ValueError):
+            validate_carbon_monoxide_poisoning(None)
+        for bad_drift in (None, {}, {"spo2": 0},
+                          {"carboxyhaemoglobin": 1.0}):
+            with self.assertRaises(ValueError):
+                ChaosEvent(
+                    "carbon_monoxide_poisoning", at=0,
+                    duration=10, bed=0,
+                    carbon_monoxide_poisoning={
+                        "drift": bad_drift
+                    },
+                )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "carbon_monoxide_poisoning", at=0,
+                duration=10, bed=0,
+                carbon_monoxide_poisoning={
+                    "drift": {"resp_rate": 0.35},
+                    "recovery_rate": 0,
+                },
+            )
+        ev = ChaosEvent(
+            "carbon_monoxide_poisoning", at=0,
+            duration=10, bed=0,
+            carbon_monoxide_poisoning={
+                "drift": {"heart_rate": 0.6,
+                          "resp_rate": 0.35}
+            },
+        )
+        self.assertEqual(
+            ev.carbon_monoxide_poisoning,
+            {
+                "drift": {"heart_rate": 0.6,
+                          "resp_rate": 0.35},
+                "recovery_rate": 0.6,
+            },
+        )
+        ev = ChaosEvent(
+            "carbon_monoxide_poisoning", at=0,
+            duration=10, bed=0,
+            carbon_monoxide_poisoning=(
+                self.CARBON_MONOXIDE_POISONING
+            ),
+        )
+        self.assertEqual(
+            ev.carbon_monoxide_poisoning,
+            self.CARBON_MONOXIDE_POISONING,
+        )
+
+    def test_vitals_drift_while_poisoned(self):
+        ward = self._carbon_monoxide_poisoning_ward()
+        snaps = [ward.tick() for _ in range(60)]
+        self.assertEqual(
+            snaps[3]["beds"][0][
+                "carbon_monoxide_poisoning_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            snaps[4]["beds"][0][
+                "carbon_monoxide_poisoning_drift"
+            ],
+            {"heart_rate": 0.6, "resp_rate": 0.35,
+             "systolic": -0.4, "diastolic": -0.25,
+             "temperature": 0.01},
+        )
+        # 55 ticks of drift by t=59 — and no spo2
+        # drift at any tick: the saturation stays
+        # falsely reassuring throughout.
+        self.assertTrue(
+            all(
+                "spo2" not in s["beds"][0][
+                    "carbon_monoxide_poisoning_drift"
+                ]
+                for s in snaps
+            )
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0][
+                "carbon_monoxide_poisoning_drift"
+            ],
+            {"heart_rate": 33.0, "resp_rate": 19.25,
+             "systolic": -22.0, "diastolic": -13.75,
+             "temperature": 0.55},
+        )
+        self.assertEqual(snaps[58]["beds"][0]["heart_rate"],
+                         108.36)
+        self.assertEqual(snaps[58]["beds"][0]["resp_rate"],
+                         32.59)
+        self.assertEqual(snaps[58]["beds"][0]["spo2"], 96.17)
+        self.assertEqual(snaps[58]["beds"][0]["systolic"],
+                         88.3)
+        self.assertEqual(snaps[58]["beds"][0]["diastolic"],
+                         60.77)
+        self.assertEqual(
+            snaps[58]["beds"][0]["temperature"], 37.42
+        )
+        self.assertTrue(
+            all(
+                s["beds"][1][
+                    "carbon_monoxide_poisoning_drift"
+                ] == {}
+                for s in snaps
+            )
+        )
+        # NEWS2 at t=59: resp 3, systolic 3, heart
+        # rate 1 — but spo2 0, the oximeter fooled
+        # by carboxyhaemoglobin — score 7, high, red.
+        news2 = snaps[58]["beds"][0]["news2"]
+        self.assertEqual(news2["components"]["resp_rate"], 3)
+        self.assertEqual(news2["components"]["spo2"], 0)
+        self.assertEqual(news2["components"]["systolic"], 3)
+        self.assertEqual(news2["components"]["heart_rate"], 1)
+        self.assertEqual(
+            news2["components"]["temperature"], 0
+        )
+        self.assertEqual(news2["score"], 7)
+        self.assertEqual(news2["risk"], "high")
+        self.assertTrue(news2["red_score"])
+        detail = snaps[29][
+            "carbon_monoxide_poisoning"
+        ]["beds"][0]
+        self.assertTrue(
+            detail["carbon_monoxide_poisoning_active"]
+        )
+        self.assertEqual(
+            detail["carbon_monoxide_poisoning_until"], 60.0
+        )
+        self.assertEqual(
+            detail["drift"],
+            {"heart_rate": 15.6, "resp_rate": 9.1,
+             "systolic": -10.4, "diastolic": -6.5,
+             "temperature": 0.26},
+        )
+        self.assertTrue(detail["drifting"])
+        summary = snaps[29]["carbon_monoxide_poisoning"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(summary["max_drift"], detail["drift"])
+
+    def test_carbon_monoxide_poisoning_alarm(self):
+        ward = self._carbon_monoxide_poisoning_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertNotIn(
+            "carbon_monoxide_poisoning",
+            snaps[3]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "carbon_monoxide_poisoning",
+            snaps[4]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "carbon_monoxide_poisoning",
+            snaps[58]["beds"][0]["alarms"],
+        )
+        self.assertNotIn(
+            "carbon_monoxide_poisoning",
+            snaps[59]["beds"][0]["alarms"],
+        )
+        self.assertTrue(
+            all(
+                "carbon_monoxide_poisoning"
+                not in s["beds"][1]["alarms"]
+                for s in snaps
+            )
+        )
+        history = list(ward.monitors[0].alarm_history)
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "carbon_monoxide_poisoning"],
+            [{"alarm": "carbon_monoxide_poisoning",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
+        # The tissue hypoxia trips tachypnea and
+        # hypotension as the pressures fall — but
+        # never low_spo2: the saturation reading
+        # stays falsely reassuring throughout.
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "tachypnea"],
+            [{"alarm": "tachypnea", "raised_t": 25.0,
+              "cleared_t": 28.0},
+             {"alarm": "tachypnea", "raised_t": 29.0,
+              "cleared_t": 79.0}],
+        )
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "hypotension"],
+            [{"alarm": "hypotension", "raised_t": 58.0,
+              "cleared_t": 60.0},
+             {"alarm": "hypotension", "raised_t": 61.0,
+              "cleared_t": 62.0}],
+        )
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "low_spo2"],
+            [],
+        )
+
+    def test_drift_recovers_after_poisoning_settles(self):
+        ward = self._carbon_monoxide_poisoning_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        # Poisoning settles at t=60: all five shrink
+        # 0.5 a tick; temperature gone at t=61,
+        # diastolic at t=87, resp_rate at t=98,
+        # systolic at t=103, and heart_rate — the
+        # largest — at t=125.
+        self.assertEqual(
+            snaps[59]["beds"][0][
+                "carbon_monoxide_poisoning_drift"
+            ],
+            {"heart_rate": 32.5, "resp_rate": 18.75,
+             "systolic": -21.5, "diastolic": -13.25,
+             "temperature": 0.05},
+        )
+        self.assertEqual(
+            snaps[60]["beds"][0][
+                "carbon_monoxide_poisoning_drift"
+            ],
+            {"heart_rate": 32.0, "resp_rate": 18.25,
+             "systolic": -21.0, "diastolic": -12.75},
+        )
+        self.assertEqual(
+            snaps[86]["beds"][0][
+                "carbon_monoxide_poisoning_drift"
+            ],
+            {"heart_rate": 19.0, "resp_rate": 5.25,
+             "systolic": -8.0},
+        )
+        self.assertEqual(
+            snaps[97]["beds"][0][
+                "carbon_monoxide_poisoning_drift"
+            ],
+            {"heart_rate": 13.5, "systolic": -2.5},
+        )
+        self.assertEqual(
+            snaps[102]["beds"][0][
+                "carbon_monoxide_poisoning_drift"
+            ],
+            {"heart_rate": 11.0},
+        )
+        self.assertEqual(
+            snaps[124]["beds"][0][
+                "carbon_monoxide_poisoning_drift"
+            ],
+            {},
+        )
+        self.assertFalse(
+            snaps[124]["carbon_monoxide_poisoning"][
+                "beds"
+            ][0]["drifting"]
+        )
+        self.assertEqual(
+            snaps[124]["carbon_monoxide_poisoning"][
+                "beds_drifting"
+            ],
+            0,
+        )
+        self.assertEqual(
+            snaps[124]["carbon_monoxide_poisoning"][
+                "max_drift"
+            ],
+            {},
+        )
+
+    def test_drift_clears_on_new_admission(self):
+        ward = Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "carbon_monoxide_poisoning", at=5,
+                    duration=55, bed=0,
+                    carbon_monoxide_poisoning=(
+                        self.CARBON_MONOXIDE_POISONING
+                    ),
+                )
+            ],
+            seed=42,
+            cleaning_s=1.0,
+        )
+        for _ in range(30):
+            ward.tick()
+        m = ward.monitors[0]
+        self.assertEqual(
+            m.carbon_monoxide_poisoning_drift,
+            {"heart_rate": 15.6, "resp_rate": 9.1,
+             "systolic": -10.4, "diastolic": -6.5,
+             "temperature": 0.26},
+        )
+        ward.discharge(0)
+        ward.tick()
+        ward.admit(0, profile="stable")
+        self.assertEqual(
+            m.carbon_monoxide_poisoning_drift, {}
+        )
+
+    def test_carbon_monoxide_poisoning_summary_and_endpoint(self):
+        ward = self._carbon_monoxide_poisoning_ward()
+        snaps = [ward.tick() for _ in range(40)]
+        summary = snaps[39]["carbon_monoxide_poisoning"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"heart_rate": 21.6, "resp_rate": 12.6,
+             "systolic": -14.4, "diastolic": -9.0,
+             "temperature": 0.36},
+        )
+        server, port = serve_in_thread(ward)
+        try:
+            status, body = get(
+                port, "/carbon-monoxide-poisoning"
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                json.loads(body)["beds"][0]["drift"],
+                summary["max_drift"],
+            )
+            self.assertEqual(
+                json.loads(body)["beds_affected"], 1
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        partitioned = Ward(
+            beds=2,
+            chaos=[ChaosEvent("partition", at=1, duration=5)],
+            seed=4,
+        )
+        partitioned.tick()
+        server, port = serve_in_thread(partitioned)
+        try:
+            status, body = get(
+                port, "/carbon-monoxide-poisoning"
+            )
+            self.assertEqual(status, 503)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_websocket_carries_carbon_monoxide_poisoning(self):
+        ward = self._carbon_monoxide_poisoning_ward()
+        for _ in range(10):
+            ward.tick()  # t=10
+        server, port = serve_in_thread(ward)
+        try:
+            ws = WsClient(port)
+            try:
+                msg = json.loads(ws.read_until_opcode(1))
+                # Next tick t=11: one more drift step.
+                self.assertEqual(
+                    msg["carbon_monoxide_poisoning"][
+                        "beds_affected"
+                    ],
+                    1,
+                )
+                expected = {"heart_rate": 4.2,
+                            "resp_rate": 2.45,
+                            "systolic": -2.8,
+                            "diastolic": -1.75,
+                            "temperature": 0.07}
+                self.assertEqual(
+                    msg["carbon_monoxide_poisoning"][
+                        "beds"
+                    ][0]["drift"],
+                    expected,
+                )
+                self.assertEqual(
+                    msg["beds"][0][
+                        "carbon_monoxide_poisoning_drift"
+                    ],
+                    expected,
+                )
+            finally:
+                ws.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_summary_reports_carbon_monoxide_poisoning(self):
+        ward = self._carbon_monoxide_poisoning_ward()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        with Recorder(path, ward.beds, ward.rate_hz,
+                      seed=42) as rec:
+            ward.recorder = rec
+            for _ in range(40):
+                ward.tick()
+        summary = summarize(path)
+        drift = {"heart_rate": 21.6, "resp_rate": 12.6,
+                 "systolic": -14.4, "diastolic": -9.0,
+                 "temperature": 0.36}
+        self.assertEqual(
+            summary["carbon_monoxide_poisoning"],
+            {
+                "beds_affected": 1,
+                "beds_drifting": 1,
+                "max_drift": drift,
+                "beds": {"0": drift},
+            },
+        )
+
+    def test_scenario_file_loads_and_runs(self):
+        cfg = load_scenario(
+            "scenarios/carbon-monoxide-poisoning.json"
+        )
+        self.assertEqual(len(cfg["chaos"]), 1)
+        self.assertEqual(
+            cfg["chaos"][0].type,
+            "carbon_monoxide_poisoning",
+        )
+        self.assertEqual(
+            cfg["chaos"][0].carbon_monoxide_poisoning,
+            self.CARBON_MONOXIDE_POISONING,
+        )
+        ward = build_ward(cfg, seed=42)
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertEqual(
+            snaps[58]["carbon_monoxide_poisoning"][
+                "beds_affected"
+            ],
+            1,
+        )
+        self.assertEqual(
+            snaps[58]["carbon_monoxide_poisoning"][
+                "beds_drifting"
+            ],
+            1,
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0][
+                "carbon_monoxide_poisoning_drift"
+            ],
+            {"heart_rate": 33.0, "resp_rate": 19.25,
+             "systolic": -22.0, "diastolic": -13.75,
+             "temperature": 0.55},
+        )
+        self.assertEqual(
+            snaps[58]["beds"][1][
+                "carbon_monoxide_poisoning_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            snaps[124]["beds"][0][
+                "carbon_monoxide_poisoning_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            [a for a in ward.monitors[0].alarm_history
+             if a["alarm"] == "carbon_monoxide_poisoning"],
+            [{"alarm": "carbon_monoxide_poisoning",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )

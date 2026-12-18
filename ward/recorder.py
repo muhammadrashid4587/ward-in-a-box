@@ -184,6 +184,7 @@ def summarize(path):
     last_asthma_exacerbation = None
     last_myocardial_infarction = None
     last_aortic_dissection = None
+    last_carbon_monoxide_poisoning = None
     last_serotonin_syndrome = None
     last_partition = None
     last_dropout = None
@@ -363,6 +364,12 @@ def summarize(path):
             ):
                 last_aortic_dissection = obj[
                     "aortic_dissection"
+                ]
+            if isinstance(
+                obj.get("carbon_monoxide_poisoning"), dict
+            ):
+                last_carbon_monoxide_poisoning = obj[
+                    "carbon_monoxide_poisoning"
                 ]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
@@ -2483,6 +2490,39 @@ def summarize(path):
                 ),
             }
             if last_aortic_dissection is not None
+            else None
+        ),
+        # Carbon-monoxide-poisoning totals from
+        # the last tick: how many beds have a
+        # patient being poisoned, how many are
+        # drifting, the largest drift per vital,
+        # and each drifting bed's drift — so a
+        # run's poisoning and its clinical cost
+        # are visible without replaying every tick.
+        "carbon_monoxide_poisoning": (
+            {
+                "beds_affected": (
+                    last_carbon_monoxide_poisoning[
+                        "beds_affected"
+                    ]
+                ),
+                "beds_drifting": (
+                    last_carbon_monoxide_poisoning[
+                        "beds_drifting"
+                    ]
+                ),
+                "max_drift": last_carbon_monoxide_poisoning[
+                    "max_drift"
+                ],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_carbon_monoxide_poisoning[
+                        "beds"
+                    ]
+                    if b["drifting"]
+                },
+            }
+            if last_carbon_monoxide_poisoning is not None
             else None
         ),
     }

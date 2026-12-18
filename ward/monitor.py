@@ -843,6 +843,33 @@ class Monitor:
         self.aortic_dissection_until = None
         self.aortic_dissection_cfg = None
         self.aortic_dissection_drift = {}
+        # Carbon monoxide poisoning: carbon monoxide
+        # binds haemoglobin and starves the tissues
+        # until ``carbon_monoxide_poisoning_until``
+        # (elapsed seconds), with
+        # ``carbon_monoxide_poisoning_cfg`` carrying
+        # the drift rates and the recovery rate.
+        # While it lasts the patient's true vitals
+        # drift by the configured rates — heart and
+        # respiratory rates climbing, systolic and
+        # diastolic pressures falling, temperature
+        # climbing — while the reported saturation
+        # stays falsely reassuring, because a pulse
+        # oximeter cannot tell carboxyhaemoglobin
+        # from oxyhaemoglobin; the shipped scenario
+        # therefore drifts no ``spo2`` at all. Held
+        # in ``carbon_monoxide_poisoning_drift`` per
+        # vital. Once removal from the source and
+        # high-flow oxygen settle it the drift
+        # shrinks back toward zero at the recovery
+        # rate. Only vitals with a non-zero drift
+        # are listed. The drift feeds the alarms and
+        # the NEWS2 score like the aortic-dissection
+        # drift, and it is cleared on a new
+        # admission. No device gates it.
+        self.carbon_monoxide_poisoning_until = None
+        self.carbon_monoxide_poisoning_cfg = None
+        self.carbon_monoxide_poisoning_drift = {}
         # Serotonin syndrome: excess serotonergic
         # activity drives hyperthermia until
         # ``serotonin_syndrome_until`` (elapsed
@@ -2045,6 +2072,39 @@ class Monitor:
             ),
         }
 
+    def carbon_monoxide_poisoning_detail(self, now):
+        """Per-bed carbon-monoxide-poisoning state as plain JSON data.
+
+        ``carbon_monoxide_poisoning_active`` is True
+        while a patient is being poisoned, with when
+        removal and high-flow oxygen end the window;
+        ``drift`` is how far each vital has moved
+        from the patient's walked vitals from the
+        poisoning, and ``drifting`` is True while
+        any vital is off — including after the
+        poisoning settles, while the patient is
+        still stabilising.
+        """
+        active = (
+            self.carbon_monoxide_poisoning_until is not None
+            and now < self.carbon_monoxide_poisoning_until
+        )
+        return {
+            "bed": self.bed_id,
+            "admitted": self.admitted,
+            "carbon_monoxide_poisoning_active": active,
+            "carbon_monoxide_poisoning_until": (
+                self.carbon_monoxide_poisoning_until
+                if active else None
+            ),
+            "drift": dict(
+                self.carbon_monoxide_poisoning_drift
+            ),
+            "drifting": bool(
+                self.carbon_monoxide_poisoning_drift
+            ),
+        }
+
     def stale_detail(self, now):
         """Per-bed stale-reading state as plain JSON data.
 
@@ -2356,6 +2416,7 @@ class Monitor:
         self.asthma_exacerbation_drift = {}
         self.myocardial_infarction_drift = {}
         self.aortic_dissection_drift = {}
+        self.carbon_monoxide_poisoning_drift = {}
         self.serotonin_syndrome_drift = {}
         self.power_went_dark = False
         self.power_dark_ticks = 0
@@ -3844,6 +3905,64 @@ class Monitor:
                         vital
                     ] = round(drift + step, 3)
 
+    def _step_carbon_monoxide_poisoning(self, now, dt=1.0):
+        """Grow or recover the carbon-monoxide-poisoning drift.
+
+        Any patient can be poisoned when carbon
+        monoxide binds their haemoglobin, so no
+        device gates on: while it lasts, each
+        configured vital drifts by its rate per
+        second — a real poisoning, not a sensor
+        error, so the alarms and the NEWS2 score see
+        it exactly like a patient genuinely poisoned
+        (the falsely reassuring saturation included,
+        when the config drifts no ``spo2``). Once
+        removal from the source and high-flow oxygen
+        settle it the drift shrinks by the event's
+        ``recovery_rate`` per second until the
+        patient is back to their walked vitals. The
+        drift is pure arithmetic on dt — no RNG — so
+        a seeded run reproduces it exactly.
+        """
+        if self.carbon_monoxide_poisoning_cfg is None:
+            return
+        cfg = self.carbon_monoxide_poisoning_cfg
+        active = (
+            self.carbon_monoxide_poisoning_until is not None
+            and now < self.carbon_monoxide_poisoning_until
+        )
+        if active:
+            for vital, rate in cfg["drift"].items():
+                self.carbon_monoxide_poisoning_drift[vital] = (
+                    round(
+                        self.carbon_monoxide_poisoning_drift.get(
+                            vital, 0.0
+                        )
+                        + rate * dt,
+                        3,
+                    )
+                )
+        elif self.carbon_monoxide_poisoning_drift:
+            step = cfg["recovery_rate"] * dt
+            for vital in list(
+                self.carbon_monoxide_poisoning_drift
+            ):
+                drift = self.carbon_monoxide_poisoning_drift[
+                    vital
+                ]
+                if abs(drift) <= step:
+                    self.carbon_monoxide_poisoning_drift.pop(
+                        vital, None
+                    )
+                elif drift > 0:
+                    self.carbon_monoxide_poisoning_drift[
+                        vital
+                    ] = round(drift - step, 3)
+                else:
+                    self.carbon_monoxide_poisoning_drift[
+                        vital
+                    ] = round(drift + step, 3)
+
     def reported_signs(self):
         """The vitals as the sensor reports them: true vitals
         plus the accumulated drift bias, clamped inside the
@@ -3917,7 +4036,11 @@ class Monitor:
         myocardial-infarction drift the same way. A
         patient having an aortic dissection reports
         the walked vitals plus the
-        aortic-dissection drift the same way."""
+        aortic-dissection drift the same way. A
+        patient with carbon monoxide poisoning
+        reports the walked vitals plus the
+        carbon-monoxide-poisoning drift the same
+        way."""
         out = {}
         for key, value in self.signs.items():
             lo, hi = PLAUSIBLE[key]
@@ -3968,6 +4091,9 @@ class Monitor:
                 key, 0.0
             )
             v += self.aortic_dissection_drift.get(
+                key, 0.0
+            )
+            v += self.carbon_monoxide_poisoning_drift.get(
                 key, 0.0
             )
             if key == "spo2" and self.oxygen_deficit > 0:
@@ -4333,6 +4459,15 @@ class Monitor:
         # it.
         self._step_aortic_dissection(now, dt)
 
+        # Carbon monoxide poisoning takes hold
+        # before the reading is built, so this
+        # tick's reading, alarms, and NEWS2 score
+        # already carry the drift — and a patient
+        # whose poisoning settles on removal and
+        # high-flow oxygen climbs back just as fast.
+        # Any patient can be poisoned.
+        self._step_carbon_monoxide_poisoning(now, dt)
+
         # Consciousness moves before the reading is built, so this
         # tick's reading, score, and snapshot already carry the new
         # level — a change is visible in the same tick it happens.
@@ -4436,6 +4571,9 @@ class Monitor:
             ),
             "aortic_dissection_drift": dict(
                 self.aortic_dissection_drift
+            ),
+            "carbon_monoxide_poisoning_drift": dict(
+                self.carbon_monoxide_poisoning_drift
             ),
             "labs_pending": self.labs.pending,
             **reported,
@@ -4788,6 +4926,22 @@ class Monitor:
             # low_spo2 alarms on their own).
             reading["alarms"] = reading["alarms"] + [
                 "aortic_dissection"
+            ]
+        if (
+            self.carbon_monoxide_poisoning_until is not None
+            and now < self.carbon_monoxide_poisoning_until
+        ):
+            # Carbon monoxide poisoning raises an
+            # alarm until removal and high-flow
+            # oxygen settle it — the poisoning
+            # itself, not the drift it causes (the
+            # climbing respiratory rate and falling
+            # systolic trip the separate tachypnea
+            # and hypotension alarms on their own,
+            # while the saturation stays falsely
+            # reassuring and trips nothing).
+            reading["alarms"] = reading["alarms"] + [
+                "carbon_monoxide_poisoning"
             ]
         # NEWS2 early-warning score for this tick's vitals. The
         # score is a parallel track to the alarm list: it never
