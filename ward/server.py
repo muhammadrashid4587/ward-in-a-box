@@ -399,6 +399,14 @@ def make_handler(ward):
                     200,
                     ward.pyelonephritis_summary(),
                 )
+            elif path == "/acute-pneumonia":
+                if ward.partitioned:
+                    self._send_json(503, {"error": "partitioned"})
+                    return
+                self._send_json(
+                    200,
+                    ward.acute_pneumonia_summary(),
+                )
             elif path == "/partition":
                 if ward.partitioned:
                     self._send_json(503, {"error": "partitioned"})
@@ -657,6 +665,9 @@ def make_handler(ward):
                         ),
                         "pyelonephritis": (
                             ward.pyelonephritis_summary()
+                        ),
+                        "acute_pneumonia": (
+                            ward.acute_pneumonia_summary()
                         ),
                         "partition": ward.partition_summary(),
                         "dropout": ward.dropout_summary(),

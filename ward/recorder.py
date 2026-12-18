@@ -190,6 +190,7 @@ def summarize(path):
     last_acute_appendicitis = None
     last_acute_diverticulitis = None
     last_pyelonephritis = None
+    last_acute_pneumonia = None
     last_acute_cholecystitis = None
     last_serotonin_syndrome = None
     last_partition = None
@@ -412,6 +413,12 @@ def summarize(path):
             ):
                 last_pyelonephritis = obj[
                     "pyelonephritis"
+                ]
+            if isinstance(
+                obj.get("acute_pneumonia"), dict
+            ):
+                last_acute_pneumonia = obj[
+                    "acute_pneumonia"
                 ]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
@@ -2922,6 +2929,39 @@ def summarize(path):
                 ),
             }
             if last_pyelonephritis is not None
+            else None
+        ),
+        # Acute-pneumonia totals from the last
+        # tick: how many beds have a patient with
+        # acute pneumonia, how many are drifting,
+        # the largest drift per vital, and each
+        # drifting bed's drift — so a run's acute
+        # pneumonia and its clinical cost are
+        # visible without replaying every tick.
+        "acute_pneumonia": (
+            {
+                "beds_affected": (
+                    last_acute_pneumonia[
+                        "beds_affected"
+                    ]
+                ),
+                "beds_drifting": (
+                    last_acute_pneumonia[
+                        "beds_drifting"
+                    ]
+                ),
+                "max_drift": last_acute_pneumonia[
+                    "max_drift"
+                ],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_acute_pneumonia[
+                        "beds"
+                    ]
+                    if b["drifting"]
+                },
+            }
+            if last_acute_pneumonia is not None
             else None
         ),
     }

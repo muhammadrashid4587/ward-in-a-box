@@ -1,0 +1,1 @@
+{"beds":2,"chaos":[{"acute_pneumonia":{"drift":{"diastolic":-0.15,"heart_rate":0.5,"resp_rate":0.3,"spo2":-0.09,"systolic":-0.25,"temperature":0.024},"recovery_rate":0.5},"at":5,"bed":0,"duration":55,"type":"acute_pneumonia"}],"host":"127.0.0.1","patients":[{"bed":0,"profile":"stable"},{"bed":1,"profile":"stable"}],"port":8080,"rate_hz":1.0}

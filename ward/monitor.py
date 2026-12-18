@@ -997,6 +997,31 @@ class Monitor:
         self.pyelonephritis_until = None
         self.pyelonephritis_cfg = None
         self.pyelonephritis_drift = {}
+        # Acute pneumonia: infection consolidates
+        # lung tissue and impairs gas exchange
+        # until ``acute_pneumonia_until`` (elapsed
+        # seconds), with ``acute_pneumonia_cfg``
+        # carrying the drift rates and the
+        # recovery rate. While it lasts the
+        # patient's true vitals drift by the
+        # configured rates — respiratory rate,
+        # temperature, and heart rate climbing as
+        # alveoli fill and the fever mounts,
+        # saturation and systolic and diastolic
+        # pressures falling — a real infection,
+        # not a sensor error. Held in
+        # ``acute_pneumonia_drift`` per vital.
+        # Once antibiotics and oxygen settle it
+        # the drift shrinks back toward zero at
+        # the recovery rate. Only vitals with a
+        # non-zero drift are listed. The drift
+        # feeds the alarms and the NEWS2 score
+        # like the pyelonephritis drift, and it
+        # is cleared on a new admission. No
+        # device gates it.
+        self.acute_pneumonia_until = None
+        self.acute_pneumonia_cfg = None
+        self.acute_pneumonia_drift = {}
         # Acute cholecystitis: an obstructed cystic duct inflames
         # the gallbladder until
         # ``acute_cholecystitis_until`` (elapsed
@@ -2460,6 +2485,39 @@ class Monitor:
             ),
         }
 
+    def acute_pneumonia_detail(self, now):
+        """Per-bed acute-pneumonia state as plain JSON data.
+
+        ``acute_pneumonia_active`` is True while a
+        patient has acute pneumonia, with when
+        antibiotics and oxygen end the window;
+        ``drift`` is how far each vital has moved
+        from the patient's walked vitals from the
+        acute pneumonia, and ``drifting`` is True
+        while any vital is off — including after
+        the acute pneumonia settles, while the
+        patient is still stabilising.
+        """
+        active = (
+            self.acute_pneumonia_until is not None
+            and now < self.acute_pneumonia_until
+        )
+        return {
+            "bed": self.bed_id,
+            "admitted": self.admitted,
+            "acute_pneumonia_active": active,
+            "acute_pneumonia_until": (
+                self.acute_pneumonia_until
+                if active else None
+            ),
+            "drift": dict(
+                self.acute_pneumonia_drift
+            ),
+            "drifting": bool(
+                self.acute_pneumonia_drift
+            ),
+        }
+
     def stale_detail(self, now):
         """Per-bed stale-reading state as plain JSON data.
 
@@ -2778,6 +2836,7 @@ class Monitor:
         self.acute_appendicitis_drift = {}
         self.acute_diverticulitis_drift = {}
         self.pyelonephritis_drift = {}
+        self.acute_pneumonia_drift = {}
         self.acute_cholecystitis_drift = {}
         self.power_went_dark = False
         self.power_dark_ticks = 0
@@ -4666,6 +4725,65 @@ class Monitor:
                         vital
                     ] = round(drift + step, 3)
 
+    def _step_acute_pneumonia(self, now, dt=1.0):
+        """Grow or recover the acute-pneumonia drift.
+
+        Any patient can develop acute pneumonia
+        when infection consolidates lung tissue
+        and impairs gas exchange, so no device
+        gates on: while it lasts, each configured
+        vital drifts by its rate per second — a
+        real infection, not a sensor error, so
+        the alarms and the NEWS2 score see it
+        exactly like a patient genuinely
+        developing acute pneumonia. Once
+        antibiotics and oxygen settle it the
+        drift shrinks by the event's
+        ``recovery_rate`` per second until the
+        patient is back to their walked vitals.
+        The drift is pure arithmetic on dt — no
+        RNG — so a seeded run reproduces it
+        exactly.
+        """
+        if self.acute_pneumonia_cfg is None:
+            return
+        cfg = self.acute_pneumonia_cfg
+        active = (
+            self.acute_pneumonia_until is not None
+            and now < self.acute_pneumonia_until
+        )
+        if active:
+            for vital, rate in cfg["drift"].items():
+                self.acute_pneumonia_drift[vital] = (
+                    round(
+                        self.acute_pneumonia_drift.get(
+                            vital, 0.0
+                        )
+                        + rate * dt,
+                        3,
+                    )
+                )
+        elif self.acute_pneumonia_drift:
+            step = cfg["recovery_rate"] * dt
+            for vital in list(
+                self.acute_pneumonia_drift
+            ):
+                drift = self.acute_pneumonia_drift[
+                    vital
+                ]
+                if abs(drift) <= step:
+                    self.acute_pneumonia_drift.pop(
+                        vital, None
+                    )
+                elif drift > 0:
+                    self.acute_pneumonia_drift[
+                        vital
+                    ] = round(drift - step, 3)
+                else:
+                    self.acute_pneumonia_drift[
+                        vital
+                    ] = round(drift + step, 3)
+
     def reported_signs(self):
         """The vitals as the sensor reports them: true vitals
         plus the accumulated drift bias, clamped inside the
@@ -4818,6 +4936,9 @@ class Monitor:
                 key, 0.0
             )
             v += self.pyelonephritis_drift.get(
+                key, 0.0
+            )
+            v += self.acute_pneumonia_drift.get(
                 key, 0.0
             )
             if key == "spo2" and self.oxygen_deficit > 0:
@@ -5246,6 +5367,15 @@ class Monitor:
         # develop it.
         self._step_pyelonephritis(now, dt)
 
+        # Acute pneumonia takes hold before the
+        # reading is built, so this tick's
+        # reading, alarms, and NEWS2 score
+        # already carry the drift — and a patient
+        # whose acute pneumonia settles on
+        # antibiotics and oxygen climbs back just
+        # as fast. Any patient can develop it.
+        self._step_acute_pneumonia(now, dt)
+
         # Consciousness moves before the reading is built, so this
         # tick's reading, score, and snapshot already carry the new
         # level — a change is visible in the same tick it happens.
@@ -5370,6 +5500,9 @@ class Monitor:
             ),
             "pyelonephritis_drift": dict(
                 self.pyelonephritis_drift
+            ),
+            "acute_pneumonia_drift": dict(
+                self.acute_pneumonia_drift
             ),
             "labs_pending": self.labs.pending,
             **reported,
@@ -5838,6 +5971,23 @@ class Monitor:
             # their own).
             reading["alarms"] = reading["alarms"] + [
                 "pyelonephritis"
+            ]
+        if (
+            self.acute_pneumonia_until is not None
+            and now < self.acute_pneumonia_until
+        ):
+            # Acute pneumonia raises an alarm
+            # until antibiotics and oxygen settle
+            # it — the acute pneumonia itself, not
+            # the drift it causes (the climbing
+            # respiratory rate, temperature, and
+            # heart rate and falling saturation
+            # and systolic trip the separate
+            # tachypnea, tachycardia, low_spo2,
+            # and hypotension alarms on their
+            # own).
+            reading["alarms"] = reading["alarms"] + [
+                "acute_pneumonia"
             ]
         # NEWS2 early-warning score for this tick's vitals. The
         # score is a parallel track to the alarm list: it never

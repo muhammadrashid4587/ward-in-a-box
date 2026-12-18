@@ -112,6 +112,10 @@ pyelonephritis that infects a patient's kidney
 until their temperature, heart rate, and
 breathing climb and their saturation and blood
 pressure fall,
+acute pneumonia that consolidates a patient's
+lung until their breathing, temperature, and
+heart rate climb and their saturation and blood
+pressure fall,
 and lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
 CLI runs a scenario file.
@@ -1257,6 +1261,29 @@ python3 -m ward.cli scenarios/pyelonephritis.json --seed 42
 # endpoint; a dead endpoint is logged, never fatal)
 python3 -m ward.cli scenarios/pyelonephritis-hooks.json --seed 42
 
+# Acute pneumonia: bed 0's patient develops
+# acute pneumonia from 5 s to 60 s — an
+# acute_pneumonia alarm raises at 5 s and clears
+# at 60 s, the respiratory rate climbs 0.3 a
+# tick to 16.5 by 59 s — reading 29.84,
+# tachypnea from 35 s — the saturation falls
+# 0.09 a tick to -4.95 — reading 91.22 — the
+# heart rate climbs 0.5 bpm a tick to 27.5 —
+# reading 102.86 — the systolic falls 0.25 a
+# tick to -13.75 — reading 96.55, no
+# hypotension — the diastolic falls 0.15 a tick
+# to -8.25 — reading 66.27 — and the
+# temperature climbs 0.024 a tick to 1.32 —
+# reading 38.19, score 9 (high) — then all six
+# recover 0.5 a tick once antibiotics and
+# oxygen settle it, the temperature drift gone
+# at 62 s, the saturation drift at 69 s, the
+# diastolic drift at 76 s, the systolic at
+# 87 s, the respiratory-rate drift at 92 s, and
+# the heart rate back to zero at 114 s, while
+# bed 1, not targeted, is untouched
+python3 -m ward.cli scenarios/acute-pneumonia.json --seed 42
+
 # Bacterial-meningitis hooks: the same ward,
 # with the meningitis starting at 5 s and
 # antibiotics and supportive care settling it
@@ -1771,6 +1798,15 @@ python3 -m ward.cli scenarios/example.json --seed 42
   pyelonephritis, how many beds are drifting,
   and the largest drift per vital — as JSON
   (503 while partitioned)
+- `GET /acute-pneumonia` — per-bed
+  acute-pneumonia state: whether the patient has
+  acute pneumonia, when antibiotics and oxygen
+  end the window, and how far each vital has
+  drifted from the acute pneumonia, plus ward
+  totals — how many beds have a patient with
+  acute pneumonia, how many beds are drifting,
+  and the largest drift per vital — as JSON
+  (503 while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -2003,7 +2039,9 @@ acute-appendicitis summary from
 acute-diverticulitis summary from
 `/acute-diverticulitis`, the
 pyelonephritis summary from
-`/pyelonephritis`,
+`/pyelonephritis`, the
+acute-pneumonia summary from
+`/acute-pneumonia`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -2910,6 +2948,31 @@ Chaos types:
   drift recovers at `recovery_rate` per second,
   the patient stabilising on treatment. See
   Pyelonephritis below.
+
+- `acute_pneumonia` — a patient develops
+  acute pneumonia for `duration` seconds; needs
+  `"acute_pneumonia"`, a map with `"drift"` (a
+  map of vital to drift rate per second,
+  required — for example `{"heart_rate": 0.5,
+  "resp_rate": 0.3, "spo2": -0.09, "systolic":
+  -0.25, "diastolic": -0.15, "temperature":
+  0.024}`), and `"recovery_rate"` (how fast
+  each vital's drift shrinks back per second
+  once antibiotics and oxygen settle it,
+  default the largest absolute drift rate).
+  While the acute pneumonia lasts the patient
+  drifts: their true vitals move by the
+  configured rates per second, the alarms, the
+  NEWS2 score, trend alerts, and escalations
+  all respond, and an `acute_pneumonia` alarm
+  raises until the acute pneumonia settles. Any
+  patient can develop it — there is no device
+  to be on, so no bed is exempt — and which
+  patient is affected is the event's target
+  beds. Once the acute pneumonia settles the
+  drift recovers at `recovery_rate` per second,
+  the patient stabilising on treatment. See
+  Acute pneumonia below.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -8537,6 +8600,105 @@ pyelonephritis at 60 s — POSTed to the configured
 webhook, with 2 hook deliveries invoked and 0
 failed against a stub server.
 
+## Acute pneumonia
+
+An `acute_pneumonia` chaos event puts a patient
+developing acute pneumonia for a window, so the
+patient deteriorates off a stable baseline:
+
+```json
+{"type": "acute_pneumonia", "at": 5,
+ "duration": 55,
+ "acute_pneumonia":
+   {"drift": {"heart_rate": 0.5,
+              "resp_rate": 0.3,
+              "spo2": -0.09,
+              "systolic": -0.25,
+              "diastolic": -0.15,
+              "temperature": 0.024},
+    "recovery_rate": 0.5}}
+```
+
+Any patient can develop it: there is no device
+to be on, so no patient flag gates the event —
+which patient is affected is the event's target
+beds, and a bed the event does not target is
+untouched. While the acute pneumonia lasts, the
+patient's true vitals move by the configured
+`drift` rates per second — infection
+consolidates lung tissue and impairs gas
+exchange, so the respiratory rate climbs and
+the saturation falls fastest of the infections
+as alveoli fill, the temperature and heart rate
+climb as the fever mounts, and the systolic
+and diastolic pressures fall as vasodilation
+sets in — so the tachypnea alarm, the NEWS2
+score, trend alerts, and escalations all
+respond exactly as they would to a patient
+genuinely developing acute pneumonia, and an
+`acute_pneumonia` alarm raises the tick it
+starts and clears the tick antibiotics and
+oxygen settle the acute pneumonia. It is a
+real change, not a sensor error: the drift is
+added to the patient's walked vitals, like the
+pyelonephritis drift, and the reported reading
+is still clamped inside the plausible
+envelope. Once the acute pneumonia settles the
+drift shrinks back toward zero at
+`recovery_rate` per second, the patient
+stabilising on treatment. The drift is cleared
+on a new admission, like the oxygen deficit —
+and an acute pneumonia still running starts
+drifting the new patient again from zero. Every
+reading carries its drift
+(`"acute_pneumonia_drift"`), every snapshot
+carries an `"acute_pneumonia"` object with the
+per-bed state — whether the patient has acute
+pneumonia, when antibiotics and oxygen end the
+window, and how far each vital has drifted —
+and ward totals (how many beds have a patient
+with acute pneumonia, how many beds are
+drifting, and the largest drift per vital),
+served on its own by `GET /acute-pneumonia`
+and carried in every WebSocket frame, and the
+run summary (`--summary`) reports the same
+totals from the last tick. Two honest
+limitations, shared with pyelonephritis: the
+drift has no cap of its own — a very long
+acute pneumonia keeps deteriorating the
+patient until it ends, and only the
+plausible-envelope clamp on the reported
+reading bounds it, so a scenario with a long
+window should use a modest rate — and there is
+no sputum culture, chest-imaging finding,
+white-cell count, or consciousness change of
+its own, so the acute pneumonia is visible
+only through the drift and the
+`acute_pneumonia` alarm. See
+`scenarios/acute-pneumonia.json` for a runnable
+example: over a seeded 220-tick run bed 0's
+patient develops acute pneumonia from 5 s to
+60 s, the `acute_pneumonia` alarm raises at
+5 s and clears at 60 s, the respiratory rate
+climbs 0.3 a tick to 16.5 at 59 s — reading
+29.84, with tachypnea raised at 35 s and the
+NEWS2 respiratory component at 3 — the
+saturation falls 0.09 a tick to -4.95 —
+reading 91.22 — the heart rate climbs 0.5 bpm
+a tick to 27.5 — reading 102.86 — the systolic
+falls 0.25 a tick to -13.75 — reading 96.55,
+with no hypotension — the diastolic falls 0.15
+a tick to -8.25 — reading 66.27 — and the
+temperature climbs 0.024 a tick to 1.32 —
+reading 38.19, score 9 (high) — then all six
+recover 0.5 a tick once antibiotics and oxygen
+settle it, the temperature drift gone at 62 s,
+the saturation drift at 69 s, the diastolic
+drift at 76 s, the systolic at 87 s, the
+respiratory-rate drift at 92 s, and the heart
+rate back to zero at 114 s, while bed 1, not
+targeted, never drifts.
+
 ## Acute-diverticulitis hooks
 
 A patient developing acute diverticulitis
@@ -12795,3 +12957,21 @@ the hook totals.
   every snapshot, WebSocket frame, and the run
   summary)
   — done in v0.157.0
+- Acute pneumonia (a chaos event that puts a
+  patient developing acute pneumonia for a
+  window — the respiratory rate, temperature,
+  and heart rate climb and the saturation and
+  the systolic and diastolic pressures fall, by
+  configured rates per second, as infection
+  consolidates lung tissue and impairs gas
+  exchange, so the tachypnea alarm, the NEWS2
+  score, trend alerts, and escalations all
+  respond, and an `acute_pneumonia` alarm raises
+  until antibiotics and oxygen settle it, with
+  the drift recovering at a configured rate once
+  it is over; any patient can develop it, so the
+  event targets beds directly with no device
+  flag to gate on; in every snapshot, WebSocket
+  frame, a `GET /acute-pneumonia` endpoint, and
+  the run summary)
+  — done in v0.158.0
