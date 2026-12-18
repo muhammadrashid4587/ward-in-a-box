@@ -81,7 +81,11 @@ saturation falls while their heart rate and
 blood pressure climb, myocardial infarction
 that starves a patient's heart muscle until their
 heart rate, breathing, and temperature climb and
-their saturation and blood pressure fall,
+their saturation and blood pressure fall, aortic
+dissection that splits a patient's aortic wall
+until their heart rate, breathing, and temperature
+climb and their saturation and blood pressure
+fall,
 and lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
 CLI runs a scenario file.
@@ -994,6 +998,26 @@ python3 -m ward.cli scenarios/myocardial-infarction.json --seed 42
 # a dead endpoint is logged, never fatal)
 python3 -m ward.cli scenarios/myocardial-infarction-hooks.json --seed 42
 
+# Aortic dissection: bed 0's patient is having a
+# severe aortic dissection from 5 s to 60 s — an
+# aortic_dissection alarm raises at 5 s and clears
+# at 60 s, the respiratory rate climbs 0.4 a tick
+# to 22.0 by 59 s — reading 35.34, tachypnea from
+# 20 s — the saturation falls 0.15 a tick to -8.25
+# — reading 87.92, low_spo2 from 47 s to 62 s —
+# the heart rate climbs 0.8 bpm a tick to 44.0 —
+# reading 119.36 — the systolic falls 0.45 a tick
+# to -24.75 — reading 85.55, hypotension from
+# 57 s — and the temperature climbs 0.01 a tick
+# to 0.55 — reading 37.42, score 11 (high) — then
+# all five recover 0.5 a tick once impulse control
+# and repair settle it, the temperature drift gone
+# at 61 s, the saturation drift at 76 s, the
+# respiratory-rate drift at 103 s, the systolic at
+# 109 s, and the heart rate back to zero at
+# 147 s, while bed 1, not targeted, is untouched
+python3 -m ward.cli scenarios/aortic-dissection.json --seed 42
+
 # Stale-reading hooks: bed 0's monitor freezes on its last
 # reading from 5 s to 35 s — every tick in the window repeats
 # the t=4 s reading, flagged stale, while bed 1 keeps ticking
@@ -1427,6 +1451,15 @@ python3 -m ward.cli scenarios/example.json --seed 42
   infarction, how many beds are drifting, and
   the largest drift per vital — as JSON
   (503 while partitioned)
+- `GET /aortic-dissection` — per-bed
+  aortic-dissection state: whether the patient
+  is having an aortic dissection, when impulse
+  control and repair end the window, and how far
+  each vital has drifted from the dissection,
+  plus ward totals — how many beds have a
+  patient having an aortic dissection, how many
+  beds are drifting, and the largest drift per
+  vital — as JSON (503 while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -1643,7 +1676,9 @@ asthma-exacerbation summary from
 serotonin-syndrome summary from
 `/serotonin-syndrome`, the
 myocardial-infarction summary from
-`/myocardial-infarction`,
+`/myocardial-infarction`, the
+aortic-dissection summary from
+`/aortic-dissection`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -2343,6 +2378,31 @@ Chaos types:
   at `recovery_rate` per second, the patient
   stabilising on treatment. See Myocardial
   infarction below.
+
+- `aortic_dissection` — a patient is having a
+  severe aortic dissection for `duration`
+  seconds; needs `"aortic_dissection"`, a map
+  with `"drift"` (a map of vital to drift rate
+  per second, required — for example
+  `{"heart_rate": 0.8, "resp_rate": 0.4,
+  "systolic": -0.45, "spo2": -0.15,
+  "temperature": 0.01}`), and `"recovery_rate"`
+  (how fast each vital's drift shrinks back per
+  second once impulse control and repair settle
+  it, default the largest absolute drift rate).
+  While the dissection lasts the patient drifts:
+  their true vitals move by the configured rates
+  per second, the alarms, the NEWS2 score, trend
+  alerts, and escalations all respond, and an
+  `aortic_dissection` alarm raises until the
+  dissection settles. Any patient can develop an
+  aortic dissection — there is no device to be
+  on, so no bed is exempt — and which patient is
+  affected is the event's target beds. Once the
+  dissection settles the drift recovers at
+  `recovery_rate` per second, the patient
+  stabilising on treatment. See Aortic
+  dissection below.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -6947,6 +7007,105 @@ reperfusion therapy settles the infarction at
 hook deliveries invoked and 0 failed against a
 stub server.
 
+## Aortic dissection
+
+An `aortic_dissection` chaos event puts a patient
+having an aortic dissection for a window, so the
+patient deteriorates off a stable baseline:
+
+```json
+{"type": "aortic_dissection", "at": 5,
+ "duration": 55,
+ "aortic_dissection":
+   {"drift": {"heart_rate": 0.8,
+              "resp_rate": 0.4,
+              "systolic": -0.45,
+              "spo2": -0.15,
+              "temperature": 0.01},
+    "recovery_rate": 0.5}}
+```
+
+Any patient can develop an aortic dissection:
+there is no device to be on, so no patient flag
+gates the event — which patient is affected is
+the event's target beds, and a bed the event does
+not target is untouched. While the dissection
+lasts, the patient's true vitals move by the
+configured `drift` rates per second — an intimal
+tear splits the aortic wall and the false lumen
+expands, so the respiratory rate climbs with the
+tearing pain, the saturation falls as
+malperfusion and pleural fluid build, the heart
+rate climbs to compensate while the systolic
+pressure falls as the false lumen steals flow
+and blood is lost into the wall (hypotension
+here is the grave sign, not the usual
+hypertensive surge), and the temperature climbs
+— so the tachypnea, low_spo2, and hypotension
+alarms, the NEWS2 score, trend alerts, and
+escalations all respond exactly as they would to
+a patient genuinely having an aortic dissection,
+and an `aortic_dissection` alarm raises the tick
+it starts and clears the tick impulse control
+and repair settle the dissection. It is a real
+change, not a sensor error: the drift is added
+to the patient's walked vitals, like the
+myocardial-infarction drift, and the reported
+reading is still clamped inside the plausible
+envelope. Once the dissection settles the drift
+shrinks back toward zero at `recovery_rate` per
+second, the patient stabilising on treatment.
+The drift is cleared on a new admission, like
+the oxygen deficit — and a dissection still
+running starts drifting the new patient again
+from zero. Every reading carries its drift
+(`"aortic_dissection_drift"`), every snapshot
+carries an `"aortic_dissection"` object with the
+per-bed state — whether the patient is having a
+severe aortic dissection, when impulse control
+and repair end the window, and how far each
+vital has drifted — and ward totals (how many
+beds have a patient having an aortic dissection,
+how many beds are drifting, and the largest
+drift per vital), served on its own by
+`GET /aortic-dissection` and carried in every
+WebSocket frame, and the run summary
+(`--summary`) reports the same totals from the
+last tick. Two honest limitations, shared with
+myocardial infarction: the drift has no cap of
+its own — a very long dissection keeps
+deteriorating the patient until it ends, and
+only the plausible-envelope clamp on the
+reported reading bounds it, so a scenario with a
+long window should use a modest rate — and there
+is no pain score, imaging finding, or
+inter-arm blood-pressure differential of its
+own, so the dissection is visible only through
+the drift and the `aortic_dissection` alarm, not
+a tearing-pain number. See
+`scenarios/aortic-dissection.json` for a
+runnable example: over a seeded 220-tick run bed
+0's patient is having an aortic dissection from
+5 s to 60 s, the `aortic_dissection` alarm
+raises at 5 s and clears at 60 s, the
+respiratory rate climbs 0.4 a tick to 22.0 at
+59 s — reading 35.34, with tachypnea raised at
+20 s and the NEWS2 respiratory component at 3 —
+the saturation falls 0.15 a tick to -8.25 —
+reading 87.92, with low_spo2 raised at 47 s and
+cleared at 62 s — the heart rate climbs 0.8 bpm
+a tick to 44.0 — reading 119.36 — the systolic
+falls 0.45 a tick to -24.75 — reading 85.55,
+with hypotension raised at 57 s — and the
+temperature climbs 0.01 a tick to 0.55 — reading
+37.42, score 11 (high) — then all five recover
+0.5 a tick once impulse control and repair
+settle it, the temperature drift gone at 61 s,
+the saturation drift at 76 s, the
+respiratory-rate drift at 103 s, the systolic
+at 109 s, and the heart rate back to zero at
+147 s, while bed 1, not targeted, never drifts.
+
 ## Hyperkalemia hooks
 
 A patient's serum potassium climbing is the moment
@@ -10549,3 +10708,20 @@ the hook totals.
   `GET /myocardial-infarction`, every snapshot,
   WebSocket frame, and the run summary)
   — done in v0.141.0
+- Aortic dissection (a chaos event that puts a
+  patient having an aortic dissection for a
+  window — the respiratory rate climbs, the
+  saturation falls, and the heart rate and
+  temperature climb and the systolic pressure
+  falls, by configured rates per second, so the
+  tachypnea, low_spo2, and hypotension alarms,
+  the NEWS2 score, trend alerts, and escalations
+  all respond, and an `aortic_dissection` alarm
+  raises until impulse control and repair settle
+  it, with the drift recovering at a configured
+  rate once it is over; any patient can develop
+  it, so the event targets beds directly with no
+  device flag to gate on; in every snapshot,
+  WebSocket frame, a `GET /aortic-dissection`
+  endpoint, and the run summary)
+  — done in v0.142.0

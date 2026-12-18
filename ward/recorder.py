@@ -183,6 +183,7 @@ def summarize(path):
     last_pericardial_tamponade = None
     last_asthma_exacerbation = None
     last_myocardial_infarction = None
+    last_aortic_dissection = None
     last_serotonin_syndrome = None
     last_partition = None
     last_dropout = None
@@ -356,6 +357,12 @@ def summarize(path):
             ):
                 last_myocardial_infarction = obj[
                     "myocardial_infarction"
+                ]
+            if isinstance(
+                obj.get("aortic_dissection"), dict
+            ):
+                last_aortic_dissection = obj[
+                    "aortic_dissection"
                 ]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
@@ -2421,6 +2428,39 @@ def summarize(path):
                 ),
             }
             if last_myocardial_infarction is not None
+            else None
+        ),
+        # Aortic-dissection totals from the last
+        # tick: how many beds have a patient in a
+        # severe aortic dissection, how many are
+        # drifting, the largest drift per vital, and
+        # each drifting bed's drift — so a run's
+        # aortic dissection and its clinical cost
+        # are visible without replaying every tick.
+        "aortic_dissection": (
+            {
+                "beds_affected": (
+                    last_aortic_dissection[
+                        "beds_affected"
+                    ]
+                ),
+                "beds_drifting": (
+                    last_aortic_dissection[
+                        "beds_drifting"
+                    ]
+                ),
+                "max_drift": last_aortic_dissection[
+                    "max_drift"
+                ],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_aortic_dissection[
+                        "beds"
+                    ]
+                    if b["drifting"]
+                },
+            }
+            if last_aortic_dissection is not None
             else None
         ),
     }

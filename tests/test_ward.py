@@ -84,6 +84,7 @@ from ward.chaos import (
     validate_cardiogenic_shock,
     validate_pericardial_tamponade,
     validate_myocardial_infarction,
+    validate_aortic_dissection,
     validate_asthma_exacerbation,
     validate_serotonin_syndrome,
 )
@@ -41419,3 +41420,483 @@ class TestMyocardialInfarctionHooks(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+class TestAorticDissection(unittest.TestCase):
+    # Aortic dissection: bed 0's patient is having a
+    # severe aortic dissection from t=5 for 55 s —
+    # their respiratory rate climbs 0.4 a tick with
+    # the tearing pain as an intimal tear splits the
+    # aortic wall, their saturation falls 0.15 a
+    # tick, their heart rate climbs 0.8 bpm a tick,
+    # their systolic falls 0.45 a tick as the false
+    # lumen steals flow, and their temperature climbs
+    # 0.01 a tick while it lasts, then all five
+    # recover 0.5 a tick once impulse control and
+    # repair settle it — and an aortic_dissection
+    # alarm raises until they do. Bed 1, not
+    # targeted, is untouched.
+    AORTIC_DISSECTION = {
+        "drift": {"heart_rate": 0.8, "resp_rate": 0.4,
+                  "spo2": -0.15, "systolic": -0.45,
+                  "temperature": 0.01},
+        "recovery_rate": 0.5,
+    }
+
+    def _aortic_dissection_ward(self):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "aortic_dissection",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    aortic_dissection=(
+                        self.AORTIC_DISSECTION
+                    ),
+                )
+            ],
+            seed=42,
+        )
+
+    def test_aortic_dissection_config_validation(self):
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "aortic_dissection", at=0, duration=10,
+                bed=0,
+            )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "aortic_dissection", at=0, duration=10,
+                bed=0, aortic_dissection="torn",
+            )
+        with self.assertRaises(ValueError):
+            validate_aortic_dissection(None)
+        for bad_drift in (None, {}, {"spo2": 0},
+                          {"d_dimer": 1.0}):
+            with self.assertRaises(ValueError):
+                ChaosEvent(
+                    "aortic_dissection", at=0,
+                    duration=10, bed=0,
+                    aortic_dissection={
+                        "drift": bad_drift
+                    },
+                )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "aortic_dissection", at=0, duration=10,
+                bed=0,
+                aortic_dissection={
+                    "drift": {"resp_rate": 0.4},
+                    "recovery_rate": 0,
+                },
+            )
+        ev = ChaosEvent(
+            "aortic_dissection", at=0, duration=10,
+            bed=0,
+            aortic_dissection={
+                "drift": {"heart_rate": 0.8,
+                          "resp_rate": 0.4}
+            },
+        )
+        self.assertEqual(
+            ev.aortic_dissection,
+            {
+                "drift": {"heart_rate": 0.8,
+                          "resp_rate": 0.4},
+                "recovery_rate": 0.8,
+            },
+        )
+        ev = ChaosEvent(
+            "aortic_dissection", at=0, duration=10,
+            bed=0,
+            aortic_dissection=(
+                self.AORTIC_DISSECTION
+            ),
+        )
+        self.assertEqual(
+            ev.aortic_dissection,
+            self.AORTIC_DISSECTION,
+        )
+
+    def test_vitals_drift_while_in_aortic_dissection(self):
+        ward = self._aortic_dissection_ward()
+        snaps = [ward.tick() for _ in range(60)]
+        self.assertEqual(
+            snaps[3]["beds"][0][
+                "aortic_dissection_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            snaps[4]["beds"][0][
+                "aortic_dissection_drift"
+            ],
+            {"heart_rate": 0.8, "resp_rate": 0.4,
+             "spo2": -0.15, "systolic": -0.45,
+             "temperature": 0.01},
+        )
+        # 55 ticks of drift by t=59.
+        self.assertEqual(
+            snaps[58]["beds"][0][
+                "aortic_dissection_drift"
+            ],
+            {"heart_rate": 44.0, "resp_rate": 22.0,
+             "spo2": -8.25, "systolic": -24.75,
+             "temperature": 0.55},
+        )
+        self.assertEqual(snaps[58]["beds"][0]["heart_rate"],
+                         119.36)
+        self.assertEqual(snaps[58]["beds"][0]["resp_rate"],
+                         35.34)
+        self.assertEqual(snaps[58]["beds"][0]["spo2"], 87.92)
+        self.assertEqual(snaps[58]["beds"][0]["systolic"],
+                         85.55)
+        self.assertEqual(
+            snaps[58]["beds"][0]["temperature"], 37.42
+        )
+        self.assertTrue(
+            all(
+                s["beds"][1][
+                    "aortic_dissection_drift"
+                ] == {}
+                for s in snaps
+            )
+        )
+        # NEWS2 at t=59: resp 3, spo2 3, systolic 3,
+        # heart rate 2 — score 11, high, red.
+        news2 = snaps[58]["beds"][0]["news2"]
+        self.assertEqual(news2["components"]["resp_rate"], 3)
+        self.assertEqual(news2["components"]["spo2"], 3)
+        self.assertEqual(news2["components"]["systolic"], 3)
+        self.assertEqual(news2["components"]["heart_rate"], 2)
+        self.assertEqual(
+            news2["components"]["temperature"], 0
+        )
+        self.assertEqual(news2["score"], 11)
+        self.assertEqual(news2["risk"], "high")
+        self.assertTrue(news2["red_score"])
+        detail = snaps[29]["aortic_dissection"]["beds"][0]
+        self.assertTrue(
+            detail["aortic_dissection_active"]
+        )
+        self.assertEqual(
+            detail["aortic_dissection_until"], 60.0
+        )
+        self.assertEqual(
+            detail["drift"],
+            {"heart_rate": 20.8, "resp_rate": 10.4,
+             "spo2": -3.9, "systolic": -11.7,
+             "temperature": 0.26},
+        )
+        self.assertTrue(detail["drifting"])
+        summary = snaps[29]["aortic_dissection"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(summary["max_drift"], detail["drift"])
+
+    def test_aortic_dissection_alarm(self):
+        ward = self._aortic_dissection_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertNotIn(
+            "aortic_dissection",
+            snaps[3]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "aortic_dissection",
+            snaps[4]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "aortic_dissection",
+            snaps[58]["beds"][0]["alarms"],
+        )
+        self.assertNotIn(
+            "aortic_dissection",
+            snaps[59]["beds"][0]["alarms"],
+        )
+        self.assertTrue(
+            all(
+                "aortic_dissection"
+                not in s["beds"][1]["alarms"]
+                for s in snaps
+            )
+        )
+        history = list(ward.monitors[0].alarm_history)
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "aortic_dissection"],
+            [{"alarm": "aortic_dissection",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
+        # The tearing pain trips tachypnea, the
+        # malperfusion low_spo2, and the stolen flow
+        # hypotension as the systolic falls.
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "tachypnea"],
+            [{"alarm": "tachypnea", "raised_t": 20.0,
+              "cleared_t": 89.0}],
+        )
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "low_spo2"],
+            [{"alarm": "low_spo2", "raised_t": 47.0,
+              "cleared_t": 62.0}],
+        )
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "hypotension"],
+            [{"alarm": "hypotension", "raised_t": 57.0,
+              "cleared_t": 69.0}],
+        )
+
+    def test_drift_recovers_after_dissection_settles(self):
+        ward = self._aortic_dissection_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        # Dissection settles at t=60: all five shrink
+        # 0.5 a tick; temperature gone at t=61, spo2
+        # at t=76, resp_rate at t=103, systolic at
+        # t=109, and heart_rate — the largest — at
+        # t=147.
+        self.assertEqual(
+            snaps[59]["beds"][0][
+                "aortic_dissection_drift"
+            ],
+            {"heart_rate": 43.5, "resp_rate": 21.5,
+             "spo2": -7.75, "systolic": -24.25,
+             "temperature": 0.05},
+        )
+        self.assertEqual(
+            snaps[60]["beds"][0][
+                "aortic_dissection_drift"
+            ],
+            {"heart_rate": 43.0, "resp_rate": 21.0,
+             "spo2": -7.25, "systolic": -23.75},
+        )
+        self.assertEqual(
+            snaps[75]["beds"][0][
+                "aortic_dissection_drift"
+            ],
+            {"heart_rate": 35.5, "resp_rate": 13.5,
+             "systolic": -16.25},
+        )
+        self.assertEqual(
+            snaps[102]["beds"][0][
+                "aortic_dissection_drift"
+            ],
+            {"heart_rate": 22.0, "systolic": -2.75},
+        )
+        self.assertEqual(
+            snaps[108]["beds"][0][
+                "aortic_dissection_drift"
+            ],
+            {"heart_rate": 19.0},
+        )
+        self.assertEqual(
+            snaps[146]["beds"][0][
+                "aortic_dissection_drift"
+            ],
+            {},
+        )
+        self.assertFalse(
+            snaps[146]["aortic_dissection"]["beds"][0][
+                "drifting"
+            ]
+        )
+        self.assertEqual(
+            snaps[146]["aortic_dissection"][
+                "beds_drifting"
+            ],
+            0,
+        )
+        self.assertEqual(
+            snaps[146]["aortic_dissection"]["max_drift"],
+            {},
+        )
+
+    def test_drift_clears_on_new_admission(self):
+        ward = Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "aortic_dissection", at=5,
+                    duration=55, bed=0,
+                    aortic_dissection=(
+                        self.AORTIC_DISSECTION
+                    ),
+                )
+            ],
+            seed=42,
+            cleaning_s=1.0,
+        )
+        for _ in range(30):
+            ward.tick()
+        m = ward.monitors[0]
+        self.assertEqual(
+            m.aortic_dissection_drift,
+            {"heart_rate": 20.8, "resp_rate": 10.4,
+             "spo2": -3.9, "systolic": -11.7,
+             "temperature": 0.26},
+        )
+        ward.discharge(0)
+        ward.tick()
+        ward.admit(0, profile="stable")
+        self.assertEqual(m.aortic_dissection_drift, {})
+
+    def test_aortic_dissection_summary_and_endpoint(self):
+        ward = self._aortic_dissection_ward()
+        snaps = [ward.tick() for _ in range(40)]
+        summary = snaps[39]["aortic_dissection"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"heart_rate": 28.8, "resp_rate": 14.4,
+             "spo2": -5.4, "systolic": -16.2,
+             "temperature": 0.36},
+        )
+        server, port = serve_in_thread(ward)
+        try:
+            status, body = get(
+                port, "/aortic-dissection"
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                json.loads(body)["beds"][0]["drift"],
+                summary["max_drift"],
+            )
+            self.assertEqual(
+                json.loads(body)["beds_affected"], 1
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        partitioned = Ward(
+            beds=2,
+            chaos=[ChaosEvent("partition", at=1, duration=5)],
+            seed=4,
+        )
+        partitioned.tick()
+        server, port = serve_in_thread(partitioned)
+        try:
+            status, body = get(
+                port, "/aortic-dissection"
+            )
+            self.assertEqual(status, 503)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_websocket_carries_aortic_dissection(self):
+        ward = self._aortic_dissection_ward()
+        for _ in range(10):
+            ward.tick()  # t=10
+        server, port = serve_in_thread(ward)
+        try:
+            ws = WsClient(port)
+            try:
+                msg = json.loads(ws.read_until_opcode(1))
+                # Next tick t=11: one more drift step.
+                self.assertEqual(
+                    msg["aortic_dissection"][
+                        "beds_affected"
+                    ],
+                    1,
+                )
+                expected = {"heart_rate": 5.6,
+                            "resp_rate": 2.8,
+                            "spo2": -1.05,
+                            "systolic": -3.15,
+                            "temperature": 0.07}
+                self.assertEqual(
+                    msg["aortic_dissection"]["beds"][0][
+                        "drift"
+                    ],
+                    expected,
+                )
+                self.assertEqual(
+                    msg["beds"][0][
+                        "aortic_dissection_drift"
+                    ],
+                    expected,
+                )
+            finally:
+                ws.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_summary_reports_aortic_dissection(self):
+        ward = self._aortic_dissection_ward()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        with Recorder(path, ward.beds, ward.rate_hz,
+                      seed=42) as rec:
+            ward.recorder = rec
+            for _ in range(40):
+                ward.tick()
+        summary = summarize(path)
+        drift = {"heart_rate": 28.8, "resp_rate": 14.4,
+                 "spo2": -5.4, "systolic": -16.2,
+                 "temperature": 0.36}
+        self.assertEqual(
+            summary["aortic_dissection"],
+            {
+                "beds_affected": 1,
+                "beds_drifting": 1,
+                "max_drift": drift,
+                "beds": {"0": drift},
+            },
+        )
+
+    def test_scenario_file_loads_and_runs(self):
+        cfg = load_scenario(
+            "scenarios/aortic-dissection.json"
+        )
+        self.assertEqual(len(cfg["chaos"]), 1)
+        self.assertEqual(cfg["chaos"][0].type,
+                         "aortic_dissection")
+        self.assertEqual(
+            cfg["chaos"][0].aortic_dissection,
+            self.AORTIC_DISSECTION,
+        )
+        ward = build_ward(cfg, seed=42)
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertEqual(
+            snaps[58]["aortic_dissection"][
+                "beds_affected"
+            ],
+            1,
+        )
+        self.assertEqual(
+            snaps[58]["aortic_dissection"][
+                "beds_drifting"
+            ],
+            1,
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0][
+                "aortic_dissection_drift"
+            ],
+            {"heart_rate": 44.0, "resp_rate": 22.0,
+             "spo2": -8.25, "systolic": -24.75,
+             "temperature": 0.55},
+        )
+        self.assertEqual(
+            snaps[58]["beds"][1][
+                "aortic_dissection_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            snaps[146]["beds"][0][
+                "aortic_dissection_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            [a for a in ward.monitors[0].alarm_history
+             if a["alarm"] == "aortic_dissection"],
+            [{"alarm": "aortic_dissection",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )

@@ -815,6 +815,34 @@ class Monitor:
         self.myocardial_infarction_until = None
         self.myocardial_infarction_cfg = None
         self.myocardial_infarction_drift = {}
+        # Aortic dissection: an intimal tear splits
+        # the aortic wall and the false lumen expands
+        # until ``aortic_dissection_until`` (elapsed
+        # seconds), with ``aortic_dissection_cfg``
+        # carrying the drift rates and the recovery
+        # rate. While it lasts the patient's true
+        # vitals drift by the configured rates — the
+        # respiratory rate climbing with the tearing
+        # pain, the saturation falling, the heart
+        # rate climbing to compensate, the systolic
+        # pressure falling as the false lumen steals
+        # flow, the temperature climbing — a real
+        # dissection, not a sensor error — held in
+        # ``aortic_dissection_drift`` per vital, in
+        # that vital's own units. Once impulse control
+        # and repair settle it the drift shrinks back
+        # toward zero at the recovery rate, the
+        # patient stabilising on treatment. Only
+        # vitals with a non-zero drift are listed. The
+        # drift feeds the alarms and the NEWS2 score
+        # exactly like the myocardial-infarction drift
+        # does, and it is cleared on a new admission.
+        # There is no device to gate on — any patient
+        # can develop it — so it drifts whoever the
+        # event targets.
+        self.aortic_dissection_until = None
+        self.aortic_dissection_cfg = None
+        self.aortic_dissection_drift = {}
         # Serotonin syndrome: excess serotonergic
         # activity drives hyperthermia until
         # ``serotonin_syndrome_until`` (elapsed
@@ -1986,6 +2014,37 @@ class Monitor:
             ),
         }
 
+    def aortic_dissection_detail(self, now):
+        """Per-bed aortic-dissection state as plain JSON data.
+
+        ``aortic_dissection_active`` is True while a
+        patient is having an aortic dissection, with
+        when impulse control and repair end the
+        window; ``drift`` is how far each vital has
+        moved from the patient's walked vitals from
+        the dissection, and ``drifting`` is True while
+        any vital is off — including after the
+        dissection settles, while the patient is
+        still stabilising.
+        """
+        active = (
+            self.aortic_dissection_until is not None
+            and now < self.aortic_dissection_until
+        )
+        return {
+            "bed": self.bed_id,
+            "admitted": self.admitted,
+            "aortic_dissection_active": active,
+            "aortic_dissection_until": (
+                self.aortic_dissection_until
+                if active else None
+            ),
+            "drift": dict(self.aortic_dissection_drift),
+            "drifting": bool(
+                self.aortic_dissection_drift
+            ),
+        }
+
     def stale_detail(self, now):
         """Per-bed stale-reading state as plain JSON data.
 
@@ -2296,6 +2355,7 @@ class Monitor:
         self.pericardial_tamponade_drift = {}
         self.asthma_exacerbation_drift = {}
         self.myocardial_infarction_drift = {}
+        self.aortic_dissection_drift = {}
         self.serotonin_syndrome_drift = {}
         self.power_went_dark = False
         self.power_dark_ticks = 0
@@ -3728,6 +3788,62 @@ class Monitor:
                         vital
                     ] = round(drift + step, 3)
 
+    def _step_aortic_dissection(self, now, dt=1.0):
+        """Grow or recover the aortic-dissection drift.
+
+        Any patient can develop an aortic dissection
+        when an intimal tear splits the aortic wall,
+        so no device gates on: while it lasts, each
+        configured vital drifts by its rate per
+        second — a real dissection, not a sensor
+        error, so the alarms and the NEWS2 score see
+        it exactly like a patient genuinely having an
+        aortic dissection. Once impulse control and
+        repair settle it the drift shrinks by the
+        event's ``recovery_rate`` per second until the
+        patient is back to their walked vitals. The
+        drift is pure arithmetic on dt — no RNG — so
+        a seeded run reproduces it exactly.
+        """
+        if self.aortic_dissection_cfg is None:
+            return
+        cfg = self.aortic_dissection_cfg
+        active = (
+            self.aortic_dissection_until is not None
+            and now < self.aortic_dissection_until
+        )
+        if active:
+            for vital, rate in cfg["drift"].items():
+                self.aortic_dissection_drift[vital] = (
+                    round(
+                        self.aortic_dissection_drift.get(
+                            vital, 0.0
+                        )
+                        + rate * dt,
+                        3,
+                    )
+                )
+        elif self.aortic_dissection_drift:
+            step = cfg["recovery_rate"] * dt
+            for vital in list(
+                self.aortic_dissection_drift
+            ):
+                drift = self.aortic_dissection_drift[
+                    vital
+                ]
+                if abs(drift) <= step:
+                    self.aortic_dissection_drift.pop(
+                        vital, None
+                    )
+                elif drift > 0:
+                    self.aortic_dissection_drift[
+                        vital
+                    ] = round(drift - step, 3)
+                else:
+                    self.aortic_dissection_drift[
+                        vital
+                    ] = round(drift + step, 3)
+
     def reported_signs(self):
         """The vitals as the sensor reports them: true vitals
         plus the accumulated drift bias, clamped inside the
@@ -3798,7 +3914,10 @@ class Monitor:
         serotonin-syndrome drift the same way. A
         patient having a myocardial infarction
         reports the walked vitals plus the
-        myocardial-infarction drift the same way."""
+        myocardial-infarction drift the same way. A
+        patient having an aortic dissection reports
+        the walked vitals plus the
+        aortic-dissection drift the same way."""
         out = {}
         for key, value in self.signs.items():
             lo, hi = PLAUSIBLE[key]
@@ -3846,6 +3965,9 @@ class Monitor:
                 key, 0.0
             )
             v += self.myocardial_infarction_drift.get(
+                key, 0.0
+            )
+            v += self.aortic_dissection_drift.get(
                 key, 0.0
             )
             if key == "spo2" and self.oxygen_deficit > 0:
@@ -4202,6 +4324,15 @@ class Monitor:
         # as fast. Any patient can develop it.
         self._step_myocardial_infarction(now, dt)
 
+        # Aortic dissection takes hold before the
+        # reading is built, so this tick's reading,
+        # alarms, and NEWS2 score already carry the
+        # drift — and a patient whose dissection
+        # settles on impulse control and repair climbs
+        # back just as fast. Any patient can develop
+        # it.
+        self._step_aortic_dissection(now, dt)
+
         # Consciousness moves before the reading is built, so this
         # tick's reading, score, and snapshot already carry the new
         # level — a change is visible in the same tick it happens.
@@ -4302,6 +4433,9 @@ class Monitor:
             ),
             "myocardial_infarction_drift": dict(
                 self.myocardial_infarction_drift
+            ),
+            "aortic_dissection_drift": dict(
+                self.aortic_dissection_drift
             ),
             "labs_pending": self.labs.pending,
             **reported,
@@ -4640,6 +4774,20 @@ class Monitor:
             # their own).
             reading["alarms"] = reading["alarms"] + [
                 "myocardial_infarction"
+            ]
+        if (
+            self.aortic_dissection_until is not None
+            and now < self.aortic_dissection_until
+        ):
+            # Aortic dissection raises an alarm until
+            # impulse control and repair settle it —
+            # the dissection itself, not the drift it
+            # causes (the climbing respiratory and
+            # heart rates and falling saturation trip
+            # the separate tachypnea, tachycardia, and
+            # low_spo2 alarms on their own).
+            reading["alarms"] = reading["alarms"] + [
+                "aortic_dissection"
             ]
         # NEWS2 early-warning score for this tick's vitals. The
         # score is a parallel track to the alarm list: it never

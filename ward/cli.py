@@ -241,6 +241,9 @@ def load_scenario(path):
                     myocardial_infarction=ev.get(
                         "myocardial_infarction"
                     ),
+                    aortic_dissection=ev.get(
+                        "aortic_dissection"
+                    ),
                 )
             )
         except KeyError as e:
