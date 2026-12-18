@@ -7960,6 +7960,80 @@ respiratory-rate drift at 86 s, the systolic at
 97 s, and the heart rate back to zero at 123 s,
 while bed 1, not targeted, never drifts.
 
+## Acute-cholecystitis hooks
+
+A patient developing acute cholecystitis
+is the moment a ward most needs the outside world
+to hear about it — and the moment someone needs to
+start antibiotics, fluids and supportive care, because
+the patient is deteriorating now and will keep
+drifting until the cholecystitis settles, as an
+obstructed cystic duct inflames the gallbladder
+and the systemic inflammation builds. A ward that wants the outside
+world to hear about that moment — a dashboard, a
+pager, the team treating the cholecystitis —
+configures acute-cholecystitis hooks, the same
+channels as the NEWS2 hooks (webhook and/or
+in-process callback), on the same best-effort,
+never-fatal terms:
+
+```json
+{"acute_cholecystitis_hooks": {"webhook_url": "http://127.0.0.1:18099/hooks"}}
+```
+
+Two events fire. `acute_cholecystitis_started`
+fires once, in the tick a patient starts
+developing acute cholecystitis, with the
+acute-cholecystitis window (`"at"`, `"ends"`,
+`"duration"`), the beds it covers — an
+acute-cholecystitis window is per-bed, so
+only the beds the event targets — and the
+acute-cholecystitis config, its drift rates
+and its recovery rate, so a hook knows how fast
+the patient will drift and recover.
+`acute_cholecystitis_ended` fires once, in
+the tick antibiotics, fluids and supportive care
+settle the cholecystitis, with the same window
+and config. A patient with cholecystitis for
+fifty-five ticks fires once, not fifty-five
+times, and a second acute-cholecystitis
+window fires again — the start and end are per
+event, not per run. An in-process callback gets
+the same payloads in the tick the event fires
+(Python API only — a scenario file cannot hold a
+callable), so scenario code can page the team
+directly. Each event records whether the hook was
+invoked (`"hook_invoked"`, False with no hooks)
+and any synchronous error (`"hook_errors"`), and
+the acute-cholecystitis summary carries the
+current state (`"beds_affected"`, `"beds_drifting"`,
+`"max_drift"`, per-bed
+`"acute_cholecystitis_active"`,
+`"acute_cholecystitis_until"`, and `"drift"`),
+the event totals (`"event_count"`, the full
+`"events"` history) and the ward
+acute-cholecystitis-hook totals
+(`"acute_cholecystitis_hooks"`: whether any
+hook is configured, how many deliveries were
+invoked, how many failed, how many retries were
+spent, and how many deliveries eventually landed)
+— in `GET /acute-cholecystitis`, every
+snapshot and WebSocket frame, and the run summary
+(`--summary`). The same retry rules as the NEWS2
+hooks apply — a failed webhook POST is retried
+with backoff up to `"max_retries"` times, and the
+event records `"hook_retries"` and
+`"hook_final_status"` alongside `"hook_invoked"`.
+Hooks are off by default, so a ward with none
+configured behaves exactly as before. See
+`scenarios/acute-cholecystitis-hooks.json`
+for a runnable example: over a seeded 65-tick run
+bed 0's patient develops cholecystitis from 5 s and
+antibiotics, fluids and supportive care settle the
+cholecystitis at 60 s — POSTed to the configured
+webhook, with 2 hook deliveries invoked and 0
+failed against a stub server.
+
 ## Acute-pancreatitis hooks
 
 A patient developing acute pancreatitis
@@ -11873,3 +11947,19 @@ the hook totals.
   `GET /acute-cholecystitis` endpoint, and the
   run summary)
   — done in v0.150.0
+- Acute-cholecystitis hooks (when a patient
+  starts developing acute cholecystitis or
+  antibiotics, fluids and supportive care settle
+  the cholecystitis, the ward POSTs a
+  `acute_cholecystitis_started` /
+  `acute_cholecystitis_ended` event to a
+  configured webhook and/or in-process callback,
+  on the same best-effort, never-fatal terms as
+  the other chaos hooks — with the
+  acute-cholecystitis window, the beds it
+  covers, and the acute-cholecystitis drift
+  and recovery config; the event history and
+  hook totals in `GET /acute-cholecystitis`,
+  every snapshot, WebSocket frame, and the run
+  summary)
+  — done in v0.151.0

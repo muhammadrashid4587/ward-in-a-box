@@ -3080,6 +3080,15 @@ class ChaosEngine:
         # fires again.
         self._acute_pancreatitis_started = set()
         self._acute_pancreatitis_ended = set()
+        # Acute-cholecystitis events fire their
+        # start hook once, on the first tick
+        # inside the window, and their end hook
+        # once, on the first tick after it — a
+        # second acute cholecystitis window on
+        # the same beds is a new event, so it
+        # fires again.
+        self._acute_cholecystitis_started = set()
+        self._acute_cholecystitis_ended = set()
 
     def stockouts(self, ward, now):
         """Active pharmacy stockouts: ``{bed_id: {med, ...}}``.
@@ -3951,6 +3960,32 @@ class ChaosEngine:
                 ):
                     self._acute_pancreatitis_ended.add(id(ev))
                     ward._acute_pancreatitis_ended(ev, now)
+            # Acute cholecystitis: the start hook
+            # fires once, on the first tick inside
+            # the window, and the end hook once, on
+            # the first tick after it — so scenario
+            # code hears the acute cholecystitis
+            # start and antibiotics, fluids and
+            # supportive care settling the
+            # cholecystitis exactly once per event,
+            # even across a run that ticks past the
+            # end. The check runs before the active
+            # gate below, so an end is caught on the
+            # tick the window closes. An
+            # acute-cholecystitis window is per-bed,
+            # so the payload names the beds the
+            # event covers, not the whole ward.
+            if ev.type == "acute_cholecystitis":
+                if ev.active(now):
+                    if id(ev) not in self._acute_cholecystitis_started:
+                        self._acute_cholecystitis_started.add(id(ev))
+                        ward._acute_cholecystitis_started(ev, now)
+                elif (
+                    id(ev) in self._acute_cholecystitis_started
+                    and id(ev) not in self._acute_cholecystitis_ended
+                ):
+                    self._acute_cholecystitis_ended.add(id(ev))
+                    ward._acute_cholecystitis_ended(ev, now)
             # Staff shortage: the start hook fires once, on the
             # first tick inside the window, and the end hook
             # once, on the first tick after it — so scenario
