@@ -2559,9 +2559,15 @@ def summarize(path):
         # last tick: how many beds have a patient
         # with meningitis, how many are drifting,
         # the largest drift per vital, and each
-        # drifting bed's drift — so a run's
-        # meningitis and its clinical cost are
-        # visible without replaying every tick.
+        # drifting bed's drift — plus how many
+        # bacterial-meningitis hook events fired
+        # this run, and whether the
+        # bacterial-meningitis hooks are
+        # configured and how many hook deliveries
+        # were invoked, failed, retried, and
+        # delivered — so a run's meningitis and
+        # its clinical cost are visible without
+        # replaying every tick.
         "bacterial_meningitis": (
             {
                 "beds_affected": (
@@ -2584,6 +2590,23 @@ def summarize(path):
                     ]
                     if b["drifting"]
                 },
+                "event_count": (
+                    last_bacterial_meningitis.get(
+                        "event_count", 0
+                    )
+                ),
+                "bacterial_meningitis_hooks": (
+                    last_bacterial_meningitis.get(
+                        "bacterial_meningitis_hooks",
+                        {
+                            "configured": False,
+                            "invoked": 0,
+                            "failed": 0,
+                            "retries": 0,
+                            "delivered": 0,
+                        },
+                    )
+                ),
             }
             if last_bacterial_meningitis is not None
             else None

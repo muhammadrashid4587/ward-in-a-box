@@ -62,6 +62,7 @@ from ward.alert_hooks import (
     validate_myocardial_infarction_hooks,
     validate_aortic_dissection_hooks,
     validate_carbon_monoxide_poisoning_hooks,
+    validate_bacterial_meningitis_hooks,
     validate_staff_shortage_hooks,
     validate_stale_hooks,
     validate_trend_alert_hooks,
@@ -43666,6 +43667,11 @@ class TestBacterialMeningitis(unittest.TestCase):
                 "beds_drifting": 1,
                 "max_drift": drift,
                 "beds": {"0": drift},
+                "event_count": 1,
+                "bacterial_meningitis_hooks": {
+                    "configured": False, "invoked": 0,
+                    "failed": 0, "retries": 0,
+                    "delivered": 0},
             },
         )
 
@@ -43722,3 +43728,401 @@ class TestBacterialMeningitis(unittest.TestCase):
             [{"alarm": "bacterial_meningitis",
               "raised_t": 5.0, "cleared_t": 60.0}],
         )
+
+class TestBacterialMeningitisHooks(unittest.TestCase):
+    # Bacterial-meningitis hooks: a patient
+    # developing bacterial meningitis or
+    # antibiotics and supportive care settling
+    # the meningitis fires the ward's
+    # bacterial_meningitis_hooks, the same
+    # webhook/callback machinery as the NEWS2
+    # hooks, so something outside the ward hears
+    # a patient developing meningitis and
+    # stabilise once it settles. A callback can
+    # use the start to page the team: the
+    # patient is developing meningitis now, and
+    # they will keep drifting until it settles.
+    BACTERIAL_MENINGITIS = {
+        "drift": {"heart_rate": 0.55, "resp_rate": 0.3,
+                  "spo2": -0.04, "systolic": -0.35,
+                  "diastolic": -0.2,
+                  "temperature": 0.03},
+        "recovery_rate": 0.5,
+    }
+
+    def _bacterial_meningitis_hook_ward(self, hooks=None):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "bacterial_meningitis",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    bacterial_meningitis=(
+                        self.BACTERIAL_MENINGITIS
+                    ),
+                )
+            ],
+            seed=42,
+            bacterial_meningitis_hooks=hooks,
+        )
+
+    def test_validate_bacterial_meningitis_hooks(self):
+        hooks = validate_bacterial_meningitis_hooks(None)
+        self.assertIsInstance(hooks, TrendAlertHooks)
+        self.assertFalse(hooks.configured)
+        self.assertEqual(hooks.kind, "bacterial_meningitis")
+        custom = validate_bacterial_meningitis_hooks(
+            {"webhook_url": "https://example.invalid/hooks",
+             "timeout_s": 2}
+        )
+        self.assertTrue(custom.configured)
+        self.assertEqual(custom.kind, "bacterial_meningitis")
+        self.assertEqual(custom.timeout_s, 2.0)
+        seen = []
+        append = seen.append
+        cb = validate_bacterial_meningitis_hooks(
+            {"callback": append}
+        )
+        self.assertTrue(cb.configured)
+        self.assertIs(cb.callback, append)
+        with self.assertRaises(ValueError):
+            validate_bacterial_meningitis_hooks(
+                {"webhook_url": "ftp://x/hooks"}
+            )
+        with self.assertRaises(ValueError):
+            validate_bacterial_meningitis_hooks(
+                {"callback": "not callable"}
+            )
+        with self.assertRaises(ValueError):
+            validate_bacterial_meningitis_hooks(
+                {"timeout_s": 0}
+            )
+        with self.assertRaises(ValueError):
+            validate_bacterial_meningitis_hooks(
+                {"url": "http://x/hooks"}
+            )
+        with self.assertRaises(ValueError):
+            validate_bacterial_meningitis_hooks(
+                "http://x/hooks"
+            )
+
+    def test_hooks_off_by_default(self):
+        # No hooks configured: the patient still
+        # develops bacterial meningitis and
+        # the meningitis still settles,
+        # and each event is recorded with no hook
+        # invoked.
+        ward = self._bacterial_meningitis_hook_ward()
+        self.assertFalse(
+            ward.bacterial_meningitis_hooks.configured
+        )
+        for _ in range(65):
+            ward.tick()
+        summary = ward.bacterial_meningitis_summary()
+        self.assertEqual(summary["event_count"], 2)
+        self.assertEqual(
+            [(e["event"], e["t"]) for e in summary["events"]],
+            [
+                ("bacterial_meningitis_started", 5.0),
+                ("bacterial_meningitis_ended", 60.0),
+            ],
+        )
+        for event in summary["events"]:
+            self.assertFalse(event["hook_invoked"])
+            self.assertEqual(event["hook_errors"], [])
+            self.assertEqual(event["hook_retries"], 0)
+            self.assertEqual(
+                event["hook_final_status"], "not_invoked"
+            )
+        self.assertEqual(
+            summary["bacterial_meningitis_hooks"],
+            {"configured": False, "invoked": 0, "failed": 0,
+             "retries": 0, "delivered": 0},
+        )
+        self.assertEqual(
+            ward.snapshot()["bacterial_meningitis"][
+                "event_count"
+            ],
+            2,
+        )
+
+    def test_callback_hook_fires_for_start_and_end(self):
+        seen = []
+        ward = self._bacterial_meningitis_hook_ward(
+            {"callback": seen.append}
+        )
+        self.assertTrue(
+            ward.bacterial_meningitis_hooks.configured
+        )
+        snap = None
+        for _ in range(65):
+            snap = ward.tick()
+        # Two events over the run: the meningitis
+        # starts at 5 s and settles at 60 s. The vitals
+        # drift every tick in between, but the event
+        # fires once on start and once on end, not once
+        # a tick.
+        self.assertEqual(
+            [(p["event"], p["t"]) for p in seen],
+            [
+                ("bacterial_meningitis_started", 5.0),
+                ("bacterial_meningitis_ended", 60.0),
+            ],
+        )
+        start, end = seen
+        self.assertEqual(
+            {k: v for k, v in start.items()
+             if k not in ("hook_retries", "hook_final_status")},
+            {
+                "event": "bacterial_meningitis_started",
+                "t": 5.0,
+                "at": 5.0,
+                "ends": 60.0,
+                "duration": 55,
+                "beds": [0],
+                "bacterial_meningitis": (
+                    self.BACTERIAL_MENINGITIS
+                ),
+            },
+        )
+        self.assertEqual(
+            end["event"], "bacterial_meningitis_ended"
+        )
+        self.assertEqual(end["t"], 60.0)
+        self.assertEqual(end["beds"], [0])
+        self.assertEqual(
+            end["bacterial_meningitis"],
+            self.BACTERIAL_MENINGITIS,
+        )
+        summary = ward.bacterial_meningitis_summary()
+        self.assertEqual(summary["event_count"], 2)
+        for event in summary["events"]:
+            self.assertTrue(event["hook_invoked"])
+            self.assertEqual(event["hook_errors"], [])
+            self.assertEqual(
+                event["hook_final_status"], "delivered"
+            )
+        self.assertEqual(
+            summary["bacterial_meningitis_hooks"],
+            {"configured": True, "invoked": 2, "failed": 0,
+             "retries": 0, "delivered": 2},
+        )
+        # The meningitis really ran: at the end of
+        # the run the patient is stabilising and
+        # no bed still has meningitis.
+        self.assertEqual(summary["beds_affected"], 0)
+        self.assertFalse(
+            snap["bacterial_meningitis"]["beds"][0][
+                "bacterial_meningitis_active"
+            ]
+        )
+
+    def test_start_and_end_fire_again_for_a_second_window(self):
+        seen = []
+        ward = Ward(
+            beds=1,
+            profiles=["stable"],
+            chaos=[
+                ChaosEvent(
+                    "bacterial_meningitis", at=5,
+                    duration=10, bed=0,
+                    bacterial_meningitis=(
+                        self.BACTERIAL_MENINGITIS
+                    ),
+                ),
+                ChaosEvent(
+                    "bacterial_meningitis", at=30,
+                    duration=10, bed=0,
+                    bacterial_meningitis=(
+                        self.BACTERIAL_MENINGITIS
+                    ),
+                ),
+            ],
+            seed=42,
+            bacterial_meningitis_hooks={
+                "callback": seen.append
+            },
+        )
+        for _ in range(45):
+            ward.tick()
+        self.assertEqual(
+            [(p["event"], p["t"]) for p in seen],
+            [
+                ("bacterial_meningitis_started", 5.0),
+                ("bacterial_meningitis_ended", 15.0),
+                ("bacterial_meningitis_started", 30.0),
+                ("bacterial_meningitis_ended", 40.0),
+            ],
+        )
+        self.assertEqual(
+            ward.bacterial_meningitis_summary()[
+                "bacterial_meningitis_hooks"
+            ],
+            {"configured": True, "invoked": 4, "failed": 0,
+             "retries": 0, "delivered": 4},
+        )
+
+    def test_callback_failure_is_not_fatal(self):
+        def boom(payload):
+            raise ValueError("meningitis team is down")
+
+        ward = self._bacterial_meningitis_hook_ward(
+            {"callback": boom}
+        )
+        for _ in range(5):
+            ward.tick()  # t=5: window opens, hook raises
+        snap = ward.tick()  # t=6: tick still completes
+        self.assertIn(
+            "bacterial_meningitis", snap["beds"][0]["alarms"]
+        )
+        event = ward.bacterial_meningitis_summary()[
+            "events"
+        ][0]
+        self.assertEqual(
+            event["event"], "bacterial_meningitis_started"
+        )
+        self.assertTrue(event["hook_invoked"])
+        self.assertEqual(
+            event["hook_errors"], ["meningitis team is down"]
+        )
+        self.assertEqual(event["hook_final_status"], "failed")
+        summary = ward.bacterial_meningitis_summary()[
+            "bacterial_meningitis_hooks"
+        ]
+        self.assertEqual(summary["invoked"], 1)
+        self.assertEqual(summary["failed"], 1)
+
+    def test_webhook_posts_to_stub_server(self):
+        server, port, received = capture_server()
+        try:
+            ward = self._bacterial_meningitis_hook_ward(
+                {"webhook_url":
+                 "http://127.0.0.1:%d/hooks" % port}
+            )
+            for _ in range(65):
+                ward.tick()
+            self.assertTrue(
+                ward.bacterial_meningitis_hooks.wait(timeout=5)
+            )
+            self.assertEqual(len(received), 2)
+            payloads = sorted(
+                (json.loads(r[2]) for r in received),
+                key=lambda p: p["t"],
+            )
+            self.assertEqual(
+                [(p["event"], p["t"]) for p in payloads],
+                [
+                    ("bacterial_meningitis_started", 5.0),
+                    ("bacterial_meningitis_ended", 60.0),
+                ],
+            )
+            path, content_type, body = received[0]
+            self.assertEqual(path, "/hooks")
+            self.assertEqual(content_type, "application/json")
+            start = payloads[0]
+            self.assertEqual(start["beds"], [0])
+            self.assertEqual(
+                start["bacterial_meningitis"],
+                self.BACTERIAL_MENINGITIS,
+            )
+            summary = ward.bacterial_meningitis_summary()
+            self.assertEqual(
+                summary["bacterial_meningitis_hooks"],
+                {"configured": True, "invoked": 2,
+                 "failed": 0, "retries": 0, "delivered": 2},
+            )
+            # GET endpoint carries the same totals.
+            http_server, http_port = serve_in_thread(ward)
+            try:
+                status, body = get(
+                    http_port,
+                    "/bacterial-meningitis",
+                )
+                self.assertEqual(status, 200)
+                payload = json.loads(body)
+                self.assertEqual(payload["event_count"], 2)
+                self.assertEqual(
+                    payload["bacterial_meningitis_hooks"],
+                    summary["bacterial_meningitis_hooks"],
+                )
+            finally:
+                http_server.shutdown()
+                http_server.server_close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_scenario_bacterial_meningitis_hooks(self):
+        cfg = load_scenario(
+            os.path.join(
+                HERE, "..", "scenarios",
+                "bacterial-meningitis-hooks.json",
+            )
+        )
+        self.assertTrue(
+            cfg["bacterial_meningitis_hooks"].configured
+        )
+        server, port, received = capture_server()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        try:
+            cfg["bacterial_meningitis_hooks"] = (
+                validate_bacterial_meningitis_hooks(
+                    {"webhook_url":
+                     "http://127.0.0.1:%d/hooks" % port}
+                )
+            )
+            ward = build_ward(cfg, seed=42)
+            with Recorder(
+                path, ward.beds, ward.rate_hz, seed=42
+            ) as rec:
+                ward.recorder = rec
+                for _ in range(65):
+                    snap = ward.tick()
+            self.assertTrue(
+                ward.bacterial_meningitis_hooks.wait(timeout=5)
+            )
+            self.assertEqual(len(received), 2)
+            payloads = sorted(
+                (json.loads(r[2]) for r in received),
+                key=lambda p: p["t"],
+            )
+            self.assertEqual(
+                [(p["event"], p["t"], p.get("bed"))
+                 for p in payloads],
+                [
+                    ("bacterial_meningitis_started", 5.0, None),
+                    ("bacterial_meningitis_ended", 60.0, None),
+                ],
+            )
+            for event in snap["bacterial_meningitis"][
+                "events"
+            ]:
+                self.assertTrue(event["hook_invoked"])
+            summary = ward.bacterial_meningitis_summary()
+            self.assertEqual(summary["event_count"], 2)
+            self.assertEqual(
+                summary["bacterial_meningitis_hooks"],
+                {"configured": True, "invoked": 2,
+                 "failed": 0, "retries": 0, "delivered": 2},
+            )
+            run = summarize(path)
+            self.assertEqual(
+                run["bacterial_meningitis"]["event_count"], 2
+            )
+            self.assertTrue(
+                run["bacterial_meningitis"][
+                    "bacterial_meningitis_hooks"
+                ]["configured"]
+            )
+            self.assertEqual(
+                run["bacterial_meningitis"][
+                    "bacterial_meningitis_hooks"
+                ]["invoked"],
+                2,
+            )
+        finally:
+            server.shutdown()
+            server.server_close()

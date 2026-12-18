@@ -46,6 +46,7 @@ from .alert_hooks import (
     validate_myocardial_infarction_hooks,
     validate_aortic_dissection_hooks,
     validate_carbon_monoxide_poisoning_hooks,
+    validate_bacterial_meningitis_hooks,
     validate_staff_shortage_hooks,
     validate_stale_hooks,
     validate_trend_alert_hooks,
@@ -972,6 +973,24 @@ def load_scenario(path):
             raise ValueError(
                 "carbon_monoxide_poisoning_hooks: %s" % e
             )
+    bacterial_meningitis_hooks = None
+    if "bacterial_meningitis_hooks" in data:
+        if not isinstance(
+            data["bacterial_meningitis_hooks"], dict
+        ):
+            raise ValueError(
+                "bacterial_meningitis_hooks must be an object"
+            )
+        try:
+            bacterial_meningitis_hooks = (
+                validate_bacterial_meningitis_hooks(
+                    data["bacterial_meningitis_hooks"]
+                )
+            )
+        except ValueError as e:
+            raise ValueError(
+                "bacterial_meningitis_hooks: %s" % e
+            )
     staff_shortage_hooks = None
     if "staff_shortage_hooks" in data:
         if not isinstance(data["staff_shortage_hooks"], dict):
@@ -1092,6 +1111,7 @@ def load_scenario(path):
         "myocardial_infarction_hooks": myocardial_infarction_hooks,
         "aortic_dissection_hooks": aortic_dissection_hooks,
         "carbon_monoxide_poisoning_hooks": carbon_monoxide_poisoning_hooks,
+        "bacterial_meningitis_hooks": bacterial_meningitis_hooks,
         "staff_shortage_hooks": staff_shortage_hooks,
         "partition_hooks": partition_hooks,
         "dropout_hooks": dropout_hooks,
@@ -1212,6 +1232,9 @@ def build_ward(cfg, seed=None, recorder=None):
         ),
         carbon_monoxide_poisoning_hooks=cfg.get(
             "carbon_monoxide_poisoning_hooks"
+        ),
+        bacterial_meningitis_hooks=cfg.get(
+            "bacterial_meningitis_hooks"
         ),
         staff_shortage_hooks=cfg.get(
             "staff_shortage_hooks"

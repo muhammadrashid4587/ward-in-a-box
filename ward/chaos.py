@@ -2901,6 +2901,15 @@ class ChaosEngine:
         # fires again.
         self._carbon_monoxide_poisoning_started = set()
         self._carbon_monoxide_poisoning_ended = set()
+        # Bacterial-meningitis events fire their
+        # start hook once, on the first tick
+        # inside the window, and their end hook
+        # once, on the first tick after it — a
+        # second bacterial meningitis window on
+        # the same beds is a new event, so it
+        # fires again.
+        self._bacterial_meningitis_started = set()
+        self._bacterial_meningitis_ended = set()
 
     def stockouts(self, ward, now):
         """Active pharmacy stockouts: ``{bed_id: {med, ...}}``.
@@ -3720,6 +3729,32 @@ class ChaosEngine:
                 ):
                     self._carbon_monoxide_poisoning_ended.add(id(ev))
                     ward._carbon_monoxide_poisoning_ended(ev, now)
+            # Bacterial meningitis: the start hook
+            # fires once, on the first tick inside
+            # the window, and the end hook once, on
+            # the first tick after it — so scenario
+            # code hears the bacterial meningitis
+            # start and antibiotics and supportive
+            # care settling the meningitis exactly
+            # once per event, even across a run that
+            # ticks past the end. The check runs
+            # before the active gate below, so an
+            # end is caught on the tick the window
+            # closes. A bacterial-meningitis window
+            # is per-bed, so the payload names the
+            # beds the event covers, not the whole
+            # ward.
+            if ev.type == "bacterial_meningitis":
+                if ev.active(now):
+                    if id(ev) not in self._bacterial_meningitis_started:
+                        self._bacterial_meningitis_started.add(id(ev))
+                        ward._bacterial_meningitis_started(ev, now)
+                elif (
+                    id(ev) in self._bacterial_meningitis_started
+                    and id(ev) not in self._bacterial_meningitis_ended
+                ):
+                    self._bacterial_meningitis_ended.add(id(ev))
+                    ward._bacterial_meningitis_ended(ev, now)
             # Staff shortage: the start hook fires once, on the
             # first tick inside the window, and the end hook
             # once, on the first tick after it — so scenario

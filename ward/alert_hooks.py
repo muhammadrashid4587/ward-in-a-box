@@ -146,14 +146,19 @@ tissues in carbon monoxide poisoning or removal
 from the source and high-flow oxygen settling it
 again — carbon monoxide poisoning starting or
 ending — fires the ward's
-``carbon_monoxide_poisoning_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+``carbon_monoxide_poisoning_hooks``; bacteria
+inflaming a patient's meninges in bacterial
+meningitis or antibiotics and supportive care
+settling it again — bacterial meningitis
+starting or ending — fires the ward's
+``bacterial_meningitis_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All forty-eight share
+All forty-nine share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -876,6 +881,22 @@ def validate_carbon_monoxide_poisoning_hooks(value):
     return _validate_hooks(
         value, "carbon_monoxide_poisoning",
         "carbon_monoxide_poisoning_hooks",
+    )
+
+
+def validate_bacterial_meningitis_hooks(value):
+    """Normalize a bacterial-meningitis hook config (see
+    :func:`_validate_hooks`).
+
+    Fires when bacterial meningitis starts or
+    ends — when bacteria inflame a patient's
+    meninges and when antibiotics and supportive
+    care settle the meningitis again — rather
+    than when a NEWS2 event fires.
+    """
+    return _validate_hooks(
+        value, "bacterial_meningitis",
+        "bacterial_meningitis_hooks",
     )
 
 
