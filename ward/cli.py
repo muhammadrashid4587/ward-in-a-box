@@ -42,6 +42,7 @@ from .alert_hooks import (
     validate_cardiogenic_shock_hooks,
     validate_pericardial_tamponade_hooks,
     validate_asthma_exacerbation_hooks,
+    validate_serotonin_syndrome_hooks,
     validate_staff_shortage_hooks,
     validate_stale_hooks,
     validate_trend_alert_hooks,
@@ -884,6 +885,24 @@ def load_scenario(path):
             raise ValueError(
                 "asthma_exacerbation_hooks: %s" % e
             )
+    serotonin_syndrome_hooks = None
+    if "serotonin_syndrome_hooks" in data:
+        if not isinstance(
+            data["serotonin_syndrome_hooks"], dict
+        ):
+            raise ValueError(
+                "serotonin_syndrome_hooks must be an object"
+            )
+        try:
+            serotonin_syndrome_hooks = (
+                validate_serotonin_syndrome_hooks(
+                    data["serotonin_syndrome_hooks"]
+                )
+            )
+        except ValueError as e:
+            raise ValueError(
+                "serotonin_syndrome_hooks: %s" % e
+            )
     staff_shortage_hooks = None
     if "staff_shortage_hooks" in data:
         if not isinstance(data["staff_shortage_hooks"], dict):
@@ -1000,6 +1019,7 @@ def load_scenario(path):
         "cardiogenic_shock_hooks": cardiogenic_shock_hooks,
         "pericardial_tamponade_hooks": pericardial_tamponade_hooks,
         "asthma_exacerbation_hooks": asthma_exacerbation_hooks,
+        "serotonin_syndrome_hooks": serotonin_syndrome_hooks,
         "staff_shortage_hooks": staff_shortage_hooks,
         "partition_hooks": partition_hooks,
         "dropout_hooks": dropout_hooks,
@@ -1108,6 +1128,9 @@ def build_ward(cfg, seed=None, recorder=None):
         ),
         asthma_exacerbation_hooks=cfg.get(
             "asthma_exacerbation_hooks"
+        ),
+        serotonin_syndrome_hooks=cfg.get(
+            "serotonin_syndrome_hooks"
         ),
         staff_shortage_hooks=cfg.get(
             "staff_shortage_hooks"

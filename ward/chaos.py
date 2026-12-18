@@ -2533,6 +2533,14 @@ class ChaosEngine:
         # event, so it fires again.
         self._asthma_exacerbation_started = set()
         self._asthma_exacerbation_ended = set()
+        # Serotonin-syndrome events fire their start
+        # hook once, on the first tick inside the
+        # window, and their end hook once, on the first
+        # tick after it — a second serotonin
+        # syndrome window on the same beds is a new
+        # event, so it fires again.
+        self._serotonin_syndrome_started = set()
+        self._serotonin_syndrome_ended = set()
 
     def stockouts(self, ward, now):
         """Active pharmacy stockouts: ``{bed_id: {med, ...}}``.
@@ -3252,6 +3260,30 @@ class ChaosEngine:
                 ):
                     self._asthma_exacerbation_ended.add(id(ev))
                     ward._asthma_exacerbation_ended(ev, now)
+            # Serotonin syndrome: the start hook fires
+            # once, on the first tick inside the window,
+            # and the end hook once, on the first tick
+            # after it — so scenario code hears the
+            # serotonin syndrome start and
+            # benzodiazepines and cooling settling the
+            # syndrome exactly once per event, even across
+            # a run that ticks past the end. The check
+            # runs before the active gate below, so an
+            # end is caught on the tick the window
+            # closes. A serotonin-syndrome window is
+            # per-bed, so the payload names the beds the
+            # event covers, not the whole ward.
+            if ev.type == "serotonin_syndrome":
+                if ev.active(now):
+                    if id(ev) not in self._serotonin_syndrome_started:
+                        self._serotonin_syndrome_started.add(id(ev))
+                        ward._serotonin_syndrome_started(ev, now)
+                elif (
+                    id(ev) in self._serotonin_syndrome_started
+                    and id(ev) not in self._serotonin_syndrome_ended
+                ):
+                    self._serotonin_syndrome_ended.add(id(ev))
+                    ward._serotonin_syndrome_ended(ev, now)
             # Staff shortage: the start hook fires once, on the
             # first tick inside the window, and the end hook
             # once, on the first tick after it — so scenario

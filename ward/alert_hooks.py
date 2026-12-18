@@ -125,14 +125,19 @@ tamponade starting or ending — fires the ward's
 narrowing in a severe asthma exacerbation or
 bronchodilators and steroids opening them again —
 an asthma exacerbation starting or ending — fires
-the ward's ``asthma_exacerbation_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+the ward's ``asthma_exacerbation_hooks``; excess
+serotonin flooding a patient in a severe serotonin
+syndrome or benzodiazepines and cooling settling
+it again — a serotonin syndrome starting or
+ending — fires the ward's
+``serotonin_syndrome_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All forty-four share
+All forty-five share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -790,6 +795,22 @@ def validate_asthma_exacerbation_hooks(value):
     return _validate_hooks(
         value, "asthma_exacerbation",
         "asthma_exacerbation_hooks",
+    )
+
+
+def validate_serotonin_syndrome_hooks(value):
+    """Normalize a serotonin-syndrome hook config (see
+    :func:`_validate_hooks`).
+
+    Fires when a severe serotonin syndrome starts or
+    ends — when excess serotonin floods a patient and
+    when benzodiazepines and cooling settle the
+    syndrome again — rather than when
+    a NEWS2 event fires.
+    """
+    return _validate_hooks(
+        value, "serotonin_syndrome",
+        "serotonin_syndrome_hooks",
     )
 
 
