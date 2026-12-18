@@ -2372,7 +2372,12 @@ def summarize(path):
         # tick: how many beds have a patient in a
         # severe myocardial infarction, how many are
         # drifting, the largest drift per vital, and
-        # each drifting bed's drift — so a run's
+        # each drifting bed's drift — plus how many
+        # myocardial-infarction hook events fired
+        # this run, and whether the
+        # myocardial-infarction hooks are configured
+        # and how many hook deliveries were invoked,
+        # failed, retried, and delivered — so a run's
         # myocardial infarction and its clinical cost
         # are visible without replaying every tick.
         "myocardial_infarction": (
@@ -2397,6 +2402,23 @@ def summarize(path):
                     ]
                     if b["drifting"]
                 },
+                "event_count": (
+                    last_myocardial_infarction.get(
+                        "event_count", 0
+                    )
+                ),
+                "myocardial_infarction_hooks": (
+                    last_myocardial_infarction.get(
+                        "myocardial_infarction_hooks",
+                        {
+                            "configured": False,
+                            "invoked": 0,
+                            "failed": 0,
+                            "retries": 0,
+                            "delivered": 0,
+                        },
+                    )
+                ),
             }
             if last_myocardial_infarction is not None
             else None

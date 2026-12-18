@@ -986,6 +986,14 @@ python3 -m ward.cli scenarios/serotonin-syndrome-hooks.json --seed 42
 # not targeted, is untouched
 python3 -m ward.cli scenarios/myocardial-infarction.json --seed 42
 
+# Myocardial-infarction hooks: the same ward, with
+# the myocardial infarction starting at 5 s
+# and reperfusion therapy settling the
+# infarction at 60 s also POSTed to a webhook (here a
+# placeholder URL — point it at your own endpoint;
+# a dead endpoint is logged, never fatal)
+python3 -m ward.cli scenarios/myocardial-infarction-hooks.json --seed 42
+
 # Stale-reading hooks: bed 0's monitor freezes on its last
 # reading from 5 s to 35 s — every tick in the window repeats
 # the t=4 s reading, flagged stale, while bed 1 keeps ticking
@@ -6866,6 +6874,79 @@ the respiratory-rate drift at 98 s, and the
 heart rate back to zero at 131 s, while bed 1,
 not targeted, never drifts.
 
+## Myocardial-infarction hooks
+
+A patient having a myocardial infarction
+is the moment a ward most needs the outside world
+to hear about it — and the moment someone needs to
+give reperfusion therapy, because the
+patient is deteriorating now and will keep
+drifting until the infarction settles and their
+heart muscle is perfused again. A ward that wants the outside world to
+hear about that moment — a dashboard, a pager, the
+team treating the infarction — configures
+myocardial-infarction hooks, the same
+channels as the NEWS2 hooks (webhook and/or
+in-process callback), on the same best-effort,
+never-fatal terms:
+
+```json
+{"myocardial_infarction_hooks": {"webhook_url": "http://127.0.0.1:18099/hooks"}}
+```
+
+Two events fire. `myocardial_infarction_started`
+fires once, in the tick a patient starts having a
+myocardial infarction, with the
+myocardial-infarction window (`"at"`, `"ends"`,
+`"duration"`), the beds it covers — a
+myocardial-infarction window is per-bed, so only
+the beds the event targets — and the
+myocardial-infarction config, its drift rates and
+its recovery rate, so a hook knows how fast the
+patient will drift and recover.
+`myocardial_infarction_ended` fires once, in the
+tick reperfusion therapy settles the
+infarction, with the same window and config. A
+patient having a myocardial infarction for
+fifty-five ticks fires once, not fifty-five
+times, and a second myocardial-infarction window
+fires again — the start and end are per event,
+not per run. An in-process callback gets the same
+payloads in the tick the event fires (Python API
+only — a scenario file cannot hold a callable),
+so scenario code can page the team directly. Each
+event records whether the hook was invoked
+(`"hook_invoked"`, False with no hooks) and any
+synchronous error (`"hook_errors"`), and the
+myocardial-infarction summary carries the current
+state (`"beds_affected"`, `"beds_drifting"`,
+`"max_drift"`, per-bed
+`"myocardial_infarction_active"`,
+`"myocardial_infarction_until"`, and `"drift"`),
+the event totals (`"event_count"`, the full
+`"events"` history) and the ward
+myocardial-infarction-hook totals
+(`"myocardial_infarction_hooks"`: whether any hook
+is configured, how many deliveries were invoked,
+how many failed, how many retries were spent, and
+how many deliveries eventually landed) — in
+`GET /myocardial-infarction`, every snapshot and
+WebSocket frame, and the run summary
+(`--summary`). The same retry rules as the NEWS2
+hooks apply — a failed webhook POST is retried
+with backoff up to `"max_retries"` times, and the
+event records `"hook_retries"` and
+`"hook_final_status"` alongside `"hook_invoked"`.
+Hooks are off by default, so a ward with none
+configured behaves exactly as before. See
+`scenarios/myocardial-infarction-hooks.json` for a
+runnable example: over a seeded 65-tick run bed
+0's myocardial infarction starts at 5 s and
+reperfusion therapy settles the infarction at
+60 s — POSTed to the configured webhook, with 2
+hook deliveries invoked and 0 failed against a
+stub server.
+
 ## Hyperkalemia hooks
 
 A patient's serum potassium climbing is the moment
@@ -10453,3 +10534,18 @@ the hook totals.
   `GET /myocardial-infarction` endpoint, and the
   run summary)
   — done in v0.140.0
+- Myocardial-infarction hooks (when a patient
+  starts having a myocardial infarction or
+  reperfusion therapy settles the infarction,
+  the ward POSTs a
+  `myocardial_infarction_started` /
+  `myocardial_infarction_ended` event to a
+  configured webhook and/or in-process callback,
+  on the same best-effort, never-fatal terms as
+  the other chaos hooks — with the
+  myocardial-infarction window, the beds it covers,
+  and the myocardial-infarction drift and recovery
+  config; the event history and hook totals in
+  `GET /myocardial-infarction`, every snapshot,
+  WebSocket frame, and the run summary)
+  — done in v0.141.0

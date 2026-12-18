@@ -2622,6 +2622,14 @@ class ChaosEngine:
         # event, so it fires again.
         self._serotonin_syndrome_started = set()
         self._serotonin_syndrome_ended = set()
+        # Myocardial-infarction events fire their
+        # start hook once, on the first tick inside
+        # the window, and their end hook once, on
+        # the first tick after it — a second
+        # myocardial infarction window on the same
+        # beds is a new event, so it fires again.
+        self._myocardial_infarction_started = set()
+        self._myocardial_infarction_ended = set()
 
     def stockouts(self, ward, now):
         """Active pharmacy stockouts: ``{bed_id: {med, ...}}``.
@@ -3365,6 +3373,31 @@ class ChaosEngine:
                 ):
                     self._serotonin_syndrome_ended.add(id(ev))
                     ward._serotonin_syndrome_ended(ev, now)
+            # Myocardial infarction: the start hook
+            # fires once, on the first tick inside the
+            # window, and the end hook once, on the
+            # first tick after it — so scenario code
+            # hears the myocardial infarction start
+            # and reperfusion therapy settling the
+            # infarction exactly once per event, even
+            # across a run that ticks past the end.
+            # The check runs before the active gate
+            # below, so an end is caught on the tick
+            # the window closes. A
+            # myocardial-infarction window is per-bed,
+            # so the payload names the beds the event
+            # covers, not the whole ward.
+            if ev.type == "myocardial_infarction":
+                if ev.active(now):
+                    if id(ev) not in self._myocardial_infarction_started:
+                        self._myocardial_infarction_started.add(id(ev))
+                        ward._myocardial_infarction_started(ev, now)
+                elif (
+                    id(ev) in self._myocardial_infarction_started
+                    and id(ev) not in self._myocardial_infarction_ended
+                ):
+                    self._myocardial_infarction_ended.add(id(ev))
+                    ward._myocardial_infarction_ended(ev, now)
             # Staff shortage: the start hook fires once, on the
             # first tick inside the window, and the end hook
             # once, on the first tick after it — so scenario

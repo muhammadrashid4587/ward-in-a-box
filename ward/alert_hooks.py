@@ -130,14 +130,19 @@ serotonin flooding a patient in a severe serotonin
 syndrome or benzodiazepines and cooling settling
 it again — a serotonin syndrome starting or
 ending — fires the ward's
-``serotonin_syndrome_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+``serotonin_syndrome_hooks``; a blocked coronary
+artery starving a patient's heart muscle in a
+myocardial infarction or reperfusion therapy
+settling it again — a myocardial infarction
+starting or ending — fires the ward's
+``myocardial_infarction_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All forty-five share
+All forty-six share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -811,6 +816,22 @@ def validate_serotonin_syndrome_hooks(value):
     return _validate_hooks(
         value, "serotonin_syndrome",
         "serotonin_syndrome_hooks",
+    )
+
+
+def validate_myocardial_infarction_hooks(value):
+    """Normalize a myocardial-infarction hook config (see
+    :func:`_validate_hooks`).
+
+    Fires when a myocardial infarction starts or
+    ends — when a blocked coronary artery starves
+    a patient's heart muscle and when reperfusion
+    therapy settles the infarction again — rather
+    than when a NEWS2 event fires.
+    """
+    return _validate_hooks(
+        value, "myocardial_infarction",
+        "myocardial_infarction_hooks",
     )
 
 
