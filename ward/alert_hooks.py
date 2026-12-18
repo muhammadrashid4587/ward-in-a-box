@@ -171,14 +171,19 @@ colonic diverticula inflaming a patient's bowel wall in acute
 diverticulitis or antibiotics, fluids and bowel
 rest settling it again — acute diverticulitis
 starting or ending — fires the ward's
-``acute_diverticulitis_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+``acute_diverticulitis_hooks``; bacteria
+ascending the urinary tract and infecting a patient's
+kidney and renal pelvis in pyelonephritis or
+antibiotics and fluids settling it again —
+pyelonephritis starting or ending — fires the ward's
+``pyelonephritis_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All fifty-three share
+All fifty-four share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -981,6 +986,23 @@ def validate_acute_diverticulitis_hooks(value):
     return _validate_hooks(
         value, "acute_diverticulitis",
         "acute_diverticulitis_hooks",
+    )
+
+
+def validate_pyelonephritis_hooks(value):
+    """Normalize a pyelonephritis hook config (see
+    :func:`_validate_hooks`).
+
+    Fires when pyelonephritis starts or ends —
+    when bacteria ascend the urinary tract and
+    infect a patient's kidney and renal pelvis
+    and when antibiotics and fluids settle the
+    pyelonephritis again — rather than when a
+    NEWS2 event fires.
+    """
+    return _validate_hooks(
+        value, "pyelonephritis",
+        "pyelonephritis_hooks",
     )
 
 

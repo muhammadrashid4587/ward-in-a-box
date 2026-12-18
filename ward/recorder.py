@@ -2874,9 +2874,13 @@ def summarize(path):
         # how many beds have a patient with
         # pyelonephritis, how many are drifting, the
         # largest drift per vital, and each drifting
-        # bed's drift — so a run's pyelonephritis
-        # and its clinical cost are visible without
-        # replaying every tick.
+        # bed's drift — plus how many pyelonephritis
+        # hook events fired this run, and whether
+        # the pyelonephritis hooks are configured
+        # and how many hook deliveries were invoked,
+        # failed, retried, and delivered — so a
+        # run's pyelonephritis and its clinical cost
+        # are visible without replaying every tick.
         "pyelonephritis": (
             {
                 "beds_affected": (
@@ -2899,6 +2903,23 @@ def summarize(path):
                     ]
                     if b["drifting"]
                 },
+                "event_count": (
+                    last_pyelonephritis.get(
+                        "event_count", 0
+                    )
+                ),
+                "pyelonephritis_hooks": (
+                    last_pyelonephritis.get(
+                        "pyelonephritis_hooks",
+                        {
+                            "configured": False,
+                            "invoked": 0,
+                            "failed": 0,
+                            "retries": 0,
+                            "delivered": 0,
+                        },
+                    )
+                ),
             }
             if last_pyelonephritis is not None
             else None
