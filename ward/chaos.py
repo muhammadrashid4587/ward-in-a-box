@@ -2714,6 +2714,14 @@ class ChaosEngine:
         # beds is a new event, so it fires again.
         self._myocardial_infarction_started = set()
         self._myocardial_infarction_ended = set()
+        # Aortic-dissection events fire their
+        # start hook once, on the first tick inside
+        # the window, and their end hook once, on
+        # the first tick after it — a second
+        # aortic dissection window on the same
+        # beds is a new event, so it fires again.
+        self._aortic_dissection_started = set()
+        self._aortic_dissection_ended = set()
 
     def stockouts(self, ward, now):
         """Active pharmacy stockouts: ``{bed_id: {med, ...}}``.
@@ -3482,6 +3490,31 @@ class ChaosEngine:
                 ):
                     self._myocardial_infarction_ended.add(id(ev))
                     ward._myocardial_infarction_ended(ev, now)
+            # Aortic dissection: the start hook
+            # fires once, on the first tick inside the
+            # window, and the end hook once, on the
+            # first tick after it — so scenario code
+            # hears the aortic dissection start
+            # and impulse control and repair settling
+            # the dissection exactly once per event, even
+            # across a run that ticks past the end.
+            # The check runs before the active gate
+            # below, so an end is caught on the tick
+            # the window closes. A
+            # aortic-dissection window is per-bed,
+            # so the payload names the beds the event
+            # covers, not the whole ward.
+            if ev.type == "aortic_dissection":
+                if ev.active(now):
+                    if id(ev) not in self._aortic_dissection_started:
+                        self._aortic_dissection_started.add(id(ev))
+                        ward._aortic_dissection_started(ev, now)
+                elif (
+                    id(ev) in self._aortic_dissection_started
+                    and id(ev) not in self._aortic_dissection_ended
+                ):
+                    self._aortic_dissection_ended.add(id(ev))
+                    ward._aortic_dissection_ended(ev, now)
             # Staff shortage: the start hook fires once, on the
             # first tick inside the window, and the end hook
             # once, on the first tick after it — so scenario

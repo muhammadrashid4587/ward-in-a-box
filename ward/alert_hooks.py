@@ -135,14 +135,19 @@ artery starving a patient's heart muscle in a
 myocardial infarction or reperfusion therapy
 settling it again — a myocardial infarction
 starting or ending — fires the ward's
-``myocardial_infarction_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+``myocardial_infarction_hooks``; an intimal tear
+splitting a patient's aortic wall in an
+aortic dissection or impulse control and
+repair settling it again — an aortic dissection
+starting or ending — fires the ward's
+``aortic_dissection_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All forty-six share
+All forty-seven share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -832,6 +837,22 @@ def validate_myocardial_infarction_hooks(value):
     return _validate_hooks(
         value, "myocardial_infarction",
         "myocardial_infarction_hooks",
+    )
+
+
+def validate_aortic_dissection_hooks(value):
+    """Normalize an aortic-dissection hook config (see
+    :func:`_validate_hooks`).
+
+    Fires when an aortic dissection starts or
+    ends — when an intimal tear splits
+    a patient's aortic wall and when impulse
+    control and repair settle the dissection again — rather
+    than when a NEWS2 event fires.
+    """
+    return _validate_hooks(
+        value, "aortic_dissection",
+        "aortic_dissection_hooks",
     )
 
 

@@ -2434,7 +2434,12 @@ def summarize(path):
         # tick: how many beds have a patient in a
         # severe aortic dissection, how many are
         # drifting, the largest drift per vital, and
-        # each drifting bed's drift — so a run's
+        # each drifting bed's drift — plus how many
+        # aortic-dissection hook events fired
+        # this run, and whether the
+        # aortic-dissection hooks are configured
+        # and how many hook deliveries were invoked,
+        # failed, retried, and delivered — so a run's
         # aortic dissection and its clinical cost
         # are visible without replaying every tick.
         "aortic_dissection": (
@@ -2459,6 +2464,23 @@ def summarize(path):
                     ]
                     if b["drifting"]
                 },
+                "event_count": (
+                    last_aortic_dissection.get(
+                        "event_count", 0
+                    )
+                ),
+                "aortic_dissection_hooks": (
+                    last_aortic_dissection.get(
+                        "aortic_dissection_hooks",
+                        {
+                            "configured": False,
+                            "invoked": 0,
+                            "failed": 0,
+                            "retries": 0,
+                            "delivered": 0,
+                        },
+                    )
+                ),
             }
             if last_aortic_dissection is not None
             else None
