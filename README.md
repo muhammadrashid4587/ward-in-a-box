@@ -1284,6 +1284,13 @@ python3 -m ward.cli scenarios/pyelonephritis-hooks.json --seed 42
 # bed 1, not targeted, is untouched
 python3 -m ward.cli scenarios/acute-pneumonia.json --seed 42
 
+# Acute-pneumonia hooks: the same ward, with the
+# acute pneumonia starting at 5 s and antibiotics and
+# oxygen settling it at 60 s also POSTed to a
+# webhook (here a placeholder URL — point it at your own
+# endpoint; a dead endpoint is logged, never fatal)
+python3 -m ward.cli scenarios/acute-pneumonia-hooks.json --seed 42
+
 # Bacterial-meningitis hooks: the same ward,
 # with the meningitis starting at 5 s and
 # antibiotics and supportive care settling it
@@ -8699,6 +8706,80 @@ respiratory-rate drift at 92 s, and the heart
 rate back to zero at 114 s, while bed 1, not
 targeted, never drifts.
 
+## Acute-pneumonia hooks
+
+A patient developing acute pneumonia
+is the moment a ward most needs the outside world
+to hear about it — and the moment someone needs to
+start antibiotics and oxygen, because
+the patient is deteriorating now and will keep
+drifting until the acute pneumonia settles, as
+infection consolidates lung tissue and impairs
+gas exchange. A ward that wants the outside
+world to hear about that moment — a dashboard, a
+pager, the team treating the acute pneumonia —
+configures acute-pneumonia hooks, the same
+channels as the NEWS2 hooks (webhook and/or
+in-process callback), on the same best-effort,
+never-fatal terms:
+
+```json
+{"acute_pneumonia_hooks": {"webhook_url": "http://127.0.0.1:18099/hooks"}}
+```
+
+Two events fire. `acute_pneumonia_started`
+fires once, in the tick a patient starts
+developing acute pneumonia, with the
+acute-pneumonia window (`"at"`, `"ends"`,
+`"duration"`), the beds it covers — an
+acute-pneumonia window is per-bed, so
+only the beds the event targets — and the
+acute-pneumonia config, its drift rates
+and its recovery rate, so a hook knows how fast
+the patient will drift and recover.
+`acute_pneumonia_ended` fires once, in
+the tick antibiotics and oxygen
+settle the acute pneumonia, with the same window
+and config. A patient with acute pneumonia for
+fifty-five ticks fires once, not fifty-five
+times, and a second acute-pneumonia
+window fires again — the start and end are per
+event, not per run. An in-process callback gets
+the same payloads in the tick the event fires
+(Python API only — a scenario file cannot hold a
+callable), so scenario code can page the team
+directly. Each event records whether the hook was
+invoked (`"hook_invoked"`, False with no hooks)
+and any synchronous error (`"hook_errors"`), and
+the acute-pneumonia summary carries the
+current state (`"beds_affected"`, `"beds_drifting"`,
+`"max_drift"`, per-bed
+`"acute_pneumonia_active"`,
+`"acute_pneumonia_until"`, and `"drift"`),
+the event totals (`"event_count"`, the full
+`"events"` history) and the ward
+acute-pneumonia-hook totals
+(`"acute_pneumonia_hooks"`: whether any
+hook is configured, how many deliveries were
+invoked, how many failed, how many retries were
+spent, and how many deliveries eventually landed)
+— in `GET /acute-pneumonia`, every
+snapshot and WebSocket frame, and the run summary
+(`--summary`). The same retry rules as the NEWS2
+hooks apply — a failed webhook POST is retried
+with backoff up to `"max_retries"` times, and the
+event records `"hook_retries"` and
+`"hook_final_status"` alongside `"hook_invoked"`.
+Hooks are off by default, so a ward with none
+configured behaves exactly as before. See
+`scenarios/acute-pneumonia-hooks.json`
+for a runnable example: over a seeded 65-tick run
+bed 0's patient develops acute pneumonia from 5 s and
+antibiotics and oxygen settle the
+acute pneumonia at 60 s — POSTed to the configured
+webhook, with 2 hook deliveries invoked and 0
+failed against a stub server.
+
 ## Acute-diverticulitis hooks
 
 A patient developing acute diverticulitis
@@ -12975,3 +13056,19 @@ the hook totals.
   frame, a `GET /acute-pneumonia` endpoint, and
   the run summary)
   — done in v0.158.0
+- Acute-pneumonia hooks (when a patient
+  starts developing acute pneumonia or
+  antibiotics and oxygen settle
+  the acute pneumonia, the ward POSTs an
+  `acute_pneumonia_started` /
+  `acute_pneumonia_ended` event to a
+  configured webhook and/or in-process callback,
+  on the same best-effort, never-fatal terms as
+  the other chaos hooks — with the
+  acute-pneumonia window, the beds it
+  covers, and the acute-pneumonia drift
+  and recovery config; the event history and
+  hook totals in `GET /acute-pneumonia`,
+  every snapshot, WebSocket frame, and the run
+  summary)
+  — done in v0.159.0

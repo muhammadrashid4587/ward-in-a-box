@@ -176,14 +176,19 @@ ascending the urinary tract and infecting a patient's
 kidney and renal pelvis in pyelonephritis or
 antibiotics and fluids settling it again —
 pyelonephritis starting or ending — fires the ward's
-``pyelonephritis_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+``pyelonephritis_hooks``; infection
+consolidating a patient's lung tissue and
+impairing gas exchange in acute pneumonia or
+antibiotics and oxygen settling it again —
+acute pneumonia starting or ending — fires
+the ward's ``acute_pneumonia_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All fifty-four share
+All fifty-five share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -1003,6 +1008,23 @@ def validate_pyelonephritis_hooks(value):
     return _validate_hooks(
         value, "pyelonephritis",
         "pyelonephritis_hooks",
+    )
+
+
+def validate_acute_pneumonia_hooks(value):
+    """Normalize an acute-pneumonia hook config (see
+    :func:`_validate_hooks`).
+
+    Fires when acute pneumonia starts or ends —
+    when infection consolidates a patient's lung
+    tissue and impairs gas exchange and when
+    antibiotics and oxygen settle the acute
+    pneumonia again — rather than when a NEWS2
+    event fires.
+    """
+    return _validate_hooks(
+        value, "acute_pneumonia",
+        "acute_pneumonia_hooks",
     )
 
 

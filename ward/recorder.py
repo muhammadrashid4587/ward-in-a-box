@@ -2935,7 +2935,12 @@ def summarize(path):
         # tick: how many beds have a patient with
         # acute pneumonia, how many are drifting,
         # the largest drift per vital, and each
-        # drifting bed's drift — so a run's acute
+        # drifting bed's drift — plus how many
+        # acute-pneumonia hook events fired this
+        # run, and whether the acute-pneumonia
+        # hooks are configured and how many hook
+        # deliveries were invoked, failed,
+        # retried, and delivered — so a run's acute
         # pneumonia and its clinical cost are
         # visible without replaying every tick.
         "acute_pneumonia": (
@@ -2960,6 +2965,23 @@ def summarize(path):
                     ]
                     if b["drifting"]
                 },
+                "event_count": (
+                    last_acute_pneumonia.get(
+                        "event_count", 0
+                    )
+                ),
+                "acute_pneumonia_hooks": (
+                    last_acute_pneumonia.get(
+                        "acute_pneumonia_hooks",
+                        {
+                            "configured": False,
+                            "invoked": 0,
+                            "failed": 0,
+                            "retries": 0,
+                            "delivered": 0,
+                        },
+                    )
+                ),
             }
             if last_acute_pneumonia is not None
             else None

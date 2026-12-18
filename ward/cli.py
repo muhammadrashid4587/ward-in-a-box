@@ -52,6 +52,7 @@ from .alert_hooks import (
     validate_acute_appendicitis_hooks,
     validate_acute_diverticulitis_hooks,
     validate_pyelonephritis_hooks,
+    validate_acute_pneumonia_hooks,
     validate_staff_shortage_hooks,
     validate_stale_hooks,
     validate_trend_alert_hooks,
@@ -1104,6 +1105,24 @@ def load_scenario(path):
             raise ValueError(
                 "pyelonephritis_hooks: %s" % e
             )
+    acute_pneumonia_hooks = None
+    if "acute_pneumonia_hooks" in data:
+        if not isinstance(
+            data["acute_pneumonia_hooks"], dict
+        ):
+            raise ValueError(
+                "acute_pneumonia_hooks must be an object"
+            )
+        try:
+            acute_pneumonia_hooks = (
+                validate_acute_pneumonia_hooks(
+                    data["acute_pneumonia_hooks"]
+                )
+            )
+        except ValueError as e:
+            raise ValueError(
+                "acute_pneumonia_hooks: %s" % e
+            )
     staff_shortage_hooks = None
     if "staff_shortage_hooks" in data:
         if not isinstance(data["staff_shortage_hooks"], dict):
@@ -1230,6 +1249,7 @@ def load_scenario(path):
         "acute_appendicitis_hooks": acute_appendicitis_hooks,
         "acute_diverticulitis_hooks": acute_diverticulitis_hooks,
         "pyelonephritis_hooks": pyelonephritis_hooks,
+        "acute_pneumonia_hooks": acute_pneumonia_hooks,
         "staff_shortage_hooks": staff_shortage_hooks,
         "partition_hooks": partition_hooks,
         "dropout_hooks": dropout_hooks,
@@ -1368,6 +1388,9 @@ def build_ward(cfg, seed=None, recorder=None):
         ),
         pyelonephritis_hooks=cfg.get(
             "pyelonephritis_hooks"
+        ),
+        acute_pneumonia_hooks=cfg.get(
+            "acute_pneumonia_hooks"
         ),
         staff_shortage_hooks=cfg.get(
             "staff_shortage_hooks"
