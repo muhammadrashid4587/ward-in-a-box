@@ -108,6 +108,10 @@ acute diverticulitis that inflames a patient's
 bowel wall until their temperature, heart rate,
 and breathing climb and their saturation and
 blood pressure fall,
+pyelonephritis that infects a patient's kidney
+until their temperature, heart rate, and
+breathing climb and their saturation and blood
+pressure fall,
 and lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
 CLI runs a scenario file.
@@ -1224,6 +1228,28 @@ python3 -m ward.cli scenarios/acute-diverticulitis.json --seed 42
 # endpoint; a dead endpoint is logged, never fatal)
 python3 -m ward.cli scenarios/acute-diverticulitis-hooks.json --seed 42
 
+# Pyelonephritis: bed 0's patient develops
+# pyelonephritis from 5 s to 60 s — a
+# pyelonephritis alarm raises at 5 s and clears
+# at 60 s, the respiratory rate climbs 0.22 a
+# tick to 12.1 by 59 s — reading 25.44,
+# tachypnea from 45 s — the heart rate climbs
+# 0.55 bpm a tick to 30.25 — reading 105.61 —
+# the saturation falls 0.04 a tick to -2.2 —
+# reading 93.97 — the systolic falls 0.32 a tick
+# to -17.6 — reading 92.7, no hypotension — the
+# diastolic falls 0.19 a tick to -10.45 —
+# reading 64.07 — and the temperature climbs
+# 0.028 a tick to 1.54 — reading 38.41, score 8
+# (high) — then all six recover 0.5 a tick once
+# antibiotics and fluids settle it, the
+# temperature drift gone at 63 s, the saturation
+# drift at 64 s, the diastolic drift at 80 s, the
+# respiratory-rate drift at 84 s, the systolic at
+# 95 s, and the heart rate back to zero at
+# 120 s, while bed 1, not targeted, is untouched
+python3 -m ward.cli scenarios/pyelonephritis.json --seed 42
+
 # Bacterial-meningitis hooks: the same ward,
 # with the meningitis starting at 5 s and
 # antibiotics and supportive care settling it
@@ -1729,6 +1755,15 @@ python3 -m ward.cli scenarios/example.json --seed 42
   with diverticulitis, how many beds are
   drifting, and the largest drift per vital — as
   JSON (503 while partitioned)
+- `GET /pyelonephritis` — per-bed
+  pyelonephritis state: whether the patient has
+  pyelonephritis, when antibiotics and fluids
+  end the window, and how far each vital has
+  drifted from the pyelonephritis, plus ward
+  totals — how many beds have a patient with
+  pyelonephritis, how many beds are drifting,
+  and the largest drift per vital — as JSON
+  (503 while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -1959,7 +1994,9 @@ acute-cholecystitis summary from
 acute-appendicitis summary from
 `/acute-appendicitis`, the
 acute-diverticulitis summary from
-`/acute-diverticulitis`,
+`/acute-diverticulitis`, the
+pyelonephritis summary from
+`/pyelonephritis`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -2841,6 +2878,31 @@ Chaos types:
   settles the drift recovers at `recovery_rate`
   per second, the patient stabilising on
   treatment. See Acute diverticulitis below.
+
+- `pyelonephritis` — a patient develops
+  pyelonephritis for `duration` seconds; needs
+  `"pyelonephritis"`, a map with `"drift"` (a
+  map of vital to drift rate per second,
+  required — for example `{"heart_rate": 0.55,
+  "resp_rate": 0.22, "spo2": -0.04, "systolic":
+  -0.32, "diastolic": -0.19, "temperature":
+  0.028}`), and `"recovery_rate"` (how fast
+  each vital's drift shrinks back per second
+  once antibiotics and fluids settle it,
+  default the largest absolute drift rate).
+  While the pyelonephritis lasts the patient
+  drifts: their true vitals move by the
+  configured rates per second, the alarms, the
+  NEWS2 score, trend alerts, and escalations
+  all respond, and a `pyelonephritis` alarm
+  raises until the pyelonephritis settles. Any
+  patient can develop it — there is no device
+  to be on, so no bed is exempt — and which
+  patient is affected is the event's target
+  beds. Once the pyelonephritis settles the
+  drift recovers at `recovery_rate` per second,
+  the patient stabilising on treatment. See
+  Pyelonephritis below.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -8297,6 +8359,103 @@ drift at 79 s, the respiratory-rate drift at
 back to zero at 117 s, while bed 1, not
 targeted, never drifts.
 
+## Pyelonephritis
+
+A `pyelonephritis` chaos event puts a patient
+developing pyelonephritis for a window, so the
+patient deteriorates off a stable baseline:
+
+```json
+{"type": "pyelonephritis", "at": 5,
+ "duration": 55,
+ "pyelonephritis":
+   {"drift": {"heart_rate": 0.55,
+              "resp_rate": 0.22,
+              "spo2": -0.04,
+              "systolic": -0.32,
+              "diastolic": -0.19,
+              "temperature": 0.028},
+    "recovery_rate": 0.5}}
+```
+
+Any patient can develop it: there is no device
+to be on, so no patient flag gates the event —
+which patient is affected is the event's target
+beds, and a bed the event does not target is
+untouched. While the pyelonephritis lasts, the
+patient's true vitals move by the configured
+`drift` rates per second — bacteria ascend the
+urinary tract and infect the kidney and renal
+pelvis, so the temperature climbs as the fever
+mounts, the heart and respiratory rates climb
+to compensate, the saturation falls as
+ventilation worsens, and the systolic and
+diastolic pressures fall as vasodilation and
+capillary leak set in — so the tachypnea alarm,
+the NEWS2 score, trend alerts, and escalations
+all respond exactly as they would to a patient
+genuinely developing pyelonephritis, and a
+`pyelonephritis` alarm raises the tick it
+starts and clears the tick antibiotics and
+fluids settle the pyelonephritis. It is a real
+change, not a sensor error: the drift is added
+to the patient's walked vitals, like the
+acute-diverticulitis drift, and the reported
+reading is still clamped inside the plausible
+envelope. Once the pyelonephritis settles the
+drift shrinks back toward zero at
+`recovery_rate` per second, the patient
+stabilising on treatment. The drift is cleared
+on a new admission, like the oxygen deficit —
+and a pyelonephritis still running starts
+drifting the new patient again from zero. Every
+reading carries its drift
+(`"pyelonephritis_drift"`), every snapshot
+carries a `"pyelonephritis"` object with the
+per-bed state — whether the patient has
+pyelonephritis, when antibiotics and fluids end
+the window, and how far each vital has drifted
+— and ward totals (how many beds have a
+patient with pyelonephritis, how many beds are
+drifting, and the largest drift per vital),
+served on its own by `GET /pyelonephritis` and
+carried in every WebSocket frame, and the run
+summary (`--summary`) reports the same totals
+from the last tick. Two honest limitations,
+shared with acute diverticulitis: the drift has
+no cap of its own — a very long pyelonephritis
+keeps deteriorating the patient until it ends,
+and only the plausible-envelope clamp on the
+reported reading bounds it, so a scenario with
+a long window should use a modest rate — and
+there is no urine culture, flank-pain score,
+white-cell count, or consciousness change of
+its own, so the pyelonephritis is visible only
+through the drift and the `pyelonephritis`
+alarm. See `scenarios/pyelonephritis.json` for
+a runnable example: over a seeded 220-tick run
+bed 0's patient develops pyelonephritis from
+5 s to 60 s, the `pyelonephritis` alarm raises
+at 5 s and clears at 60 s, the respiratory rate
+climbs 0.22 a tick to 12.1 at 59 s — reading
+25.44, with tachypnea raised at 45 s and the
+NEWS2 respiratory component at 3 — the heart
+rate climbs 0.55 bpm a tick to 30.25 — reading
+105.61 — the saturation falls 0.04 a tick to
+-2.2 — reading 93.97 — the systolic falls 0.32
+a tick to -17.6 — reading 92.7, with no
+hypotension — the diastolic falls 0.19 a tick
+to -10.45 — reading 64.07 — and the
+temperature climbs 0.028 a tick to 1.54 —
+reading 38.41, score 8 (high) — then all six
+recover 0.5 a tick once antibiotics and fluids
+settle it, the temperature drift gone at 63 s,
+the saturation drift at 64 s, the diastolic
+drift at 80 s, the respiratory-rate drift at
+84 s, the systolic at 95 s, and the heart rate
+back to zero at 120 s, while bed 1, not
+targeted, never drifts.
+
 ## Acute-diverticulitis hooks
 
 A patient developing acute diverticulitis
@@ -12521,3 +12680,21 @@ the hook totals.
   every snapshot, WebSocket frame, and the run
   summary)
   — done in v0.155.0
+- Pyelonephritis (a chaos event that puts a
+  patient developing pyelonephritis for a
+  window — the temperature, heart rate, and
+  respiratory rate climb and the saturation and
+  the systolic and diastolic pressures fall, by
+  configured rates per second, as bacteria
+  ascend the urinary tract and infect the kidney
+  and renal pelvis, so the tachypnea alarm, the
+  NEWS2 score, trend alerts, and escalations all
+  respond, and a `pyelonephritis` alarm raises
+  until antibiotics and fluids settle it, with
+  the drift recovering at a configured rate once
+  it is over; any patient can develop it, so the
+  event targets beds directly with no device
+  flag to gate on; in every snapshot, WebSocket
+  frame, a `GET /pyelonephritis` endpoint, and
+  the run summary)
+  — done in v0.156.0

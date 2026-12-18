@@ -96,6 +96,7 @@ from ward.chaos import (
     validate_bacterial_meningitis,
     validate_acute_appendicitis,
     validate_acute_diverticulitis,
+    validate_pyelonephritis,
     validate_acute_pancreatitis,
     validate_acute_cholecystitis,
     validate_asthma_exacerbation,
@@ -47746,3 +47747,501 @@ class TestAcuteDiverticulitisHooks(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+class TestPyelonephritis(unittest.TestCase):
+    # Pyelonephritis: bed 0's patient develops
+    # pyelonephritis from t=5 for 55 s — bacteria
+    # ascend the urinary tract and infect the kidney
+    # and renal pelvis, so their heart rate climbs
+    # 0.55 bpm a tick, their respiratory rate climbs
+    # 0.22 a tick, their saturation falls 0.04 a
+    # tick, their systolic falls 0.32 a tick, their
+    # diastolic falls 0.19 a tick, and their
+    # temperature climbs 0.028 a tick as the fever
+    # mounts. Then all six recover 0.5 a tick once
+    # antibiotics and fluids settle it — and a
+    # pyelonephritis alarm raises until they do.
+    # Bed 1, not targeted, is untouched.
+    PYELONEPHRITIS = {
+        "drift": {"heart_rate": 0.55, "resp_rate": 0.22,
+                  "spo2": -0.04, "systolic": -0.32,
+                  "diastolic": -0.19,
+                  "temperature": 0.028},
+        "recovery_rate": 0.5,
+    }
+
+    def _pyelonephritis_ward(self):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "pyelonephritis",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    pyelonephritis=(
+                        self.PYELONEPHRITIS
+                    ),
+                )
+            ],
+            seed=42,
+        )
+
+    def test_pyelonephritis_config_validation(self):
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "pyelonephritis", at=0,
+                duration=10, bed=0,
+            )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "pyelonephritis", at=0,
+                duration=10, bed=0,
+                pyelonephritis="pyelonephritis",
+            )
+        with self.assertRaises(ValueError):
+            validate_pyelonephritis(None)
+        for bad_drift in (None, {}, {"spo2": 0},
+                          {"kidney": 1.0}):
+            with self.assertRaises(ValueError):
+                ChaosEvent(
+                    "pyelonephritis", at=0,
+                    duration=10, bed=0,
+                    pyelonephritis={
+                        "drift": bad_drift
+                    },
+                )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "pyelonephritis", at=0,
+                duration=10, bed=0,
+                pyelonephritis={
+                    "drift": {"temperature": 0.03},
+                    "recovery_rate": 0,
+                },
+            )
+        ev = ChaosEvent(
+            "pyelonephritis", at=0,
+            duration=10, bed=0,
+            pyelonephritis={
+                "drift": {"heart_rate": 0.5,
+                          "temperature": 0.03}
+            },
+        )
+        self.assertEqual(
+            ev.pyelonephritis,
+            {
+                "drift": {"heart_rate": 0.5,
+                          "temperature": 0.03},
+                "recovery_rate": 0.5,
+            },
+        )
+        ev = ChaosEvent(
+            "pyelonephritis", at=0,
+            duration=10, bed=0,
+            pyelonephritis=(
+                self.PYELONEPHRITIS
+            ),
+        )
+        self.assertEqual(
+            ev.pyelonephritis,
+            self.PYELONEPHRITIS,
+        )
+
+    def test_vitals_drift_while_pyelonephritis(self):
+        ward = self._pyelonephritis_ward()
+        snaps = [ward.tick() for _ in range(60)]
+        self.assertEqual(
+            snaps[3]["beds"][0][
+                "pyelonephritis_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            snaps[4]["beds"][0][
+                "pyelonephritis_drift"
+            ],
+            {"heart_rate": 0.55, "resp_rate": 0.22,
+             "spo2": -0.04, "systolic": -0.32,
+             "diastolic": -0.19, "temperature": 0.028},
+        )
+        # 55 ticks of drift by t=59.
+        self.assertEqual(
+            snaps[58]["beds"][0][
+                "pyelonephritis_drift"
+            ],
+            {"heart_rate": 30.25, "resp_rate": 12.1,
+             "spo2": -2.2, "systolic": -17.6,
+             "diastolic": -10.45, "temperature": 1.54},
+        )
+        self.assertEqual(snaps[58]["beds"][0]["heart_rate"],
+                         105.61)
+        self.assertEqual(snaps[58]["beds"][0]["resp_rate"],
+                         25.44)
+        self.assertEqual(snaps[58]["beds"][0]["spo2"], 93.97)
+        self.assertEqual(snaps[58]["beds"][0]["systolic"],
+                         92.7)
+        self.assertEqual(snaps[58]["beds"][0]["diastolic"],
+                         64.07)
+        self.assertEqual(
+            snaps[58]["beds"][0]["temperature"], 38.41
+        )
+        self.assertTrue(
+            all(
+                s["beds"][1][
+                    "pyelonephritis_drift"
+                ] == {}
+                for s in snaps
+            )
+        )
+        # NEWS2 at t=59: resp 3, spo2 1, systolic 2,
+        # heart rate 1, temperature 1 — score 8,
+        # high, red.
+        news2 = snaps[58]["beds"][0]["news2"]
+        self.assertEqual(news2["components"]["resp_rate"], 3)
+        self.assertEqual(news2["components"]["spo2"], 1)
+        self.assertEqual(news2["components"]["systolic"], 2)
+        self.assertEqual(news2["components"]["heart_rate"], 1)
+        self.assertEqual(
+            news2["components"]["temperature"], 1
+        )
+        self.assertEqual(news2["score"], 8)
+        self.assertEqual(news2["risk"], "high")
+        self.assertTrue(news2["red_score"])
+        detail = snaps[29][
+            "pyelonephritis"
+        ]["beds"][0]
+        self.assertTrue(
+            detail["pyelonephritis_active"]
+        )
+        self.assertEqual(
+            detail["pyelonephritis_until"], 60.0
+        )
+        self.assertEqual(
+            detail["drift"],
+            {"heart_rate": 14.3, "resp_rate": 5.72,
+             "spo2": -1.04, "systolic": -8.32,
+             "diastolic": -4.94, "temperature": 0.728},
+        )
+        self.assertTrue(detail["drifting"])
+        summary = snaps[29]["pyelonephritis"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(summary["max_drift"], detail["drift"])
+
+    def test_pyelonephritis_alarm(self):
+        ward = self._pyelonephritis_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertNotIn(
+            "pyelonephritis",
+            snaps[3]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "pyelonephritis",
+            snaps[4]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "pyelonephritis",
+            snaps[58]["beds"][0]["alarms"],
+        )
+        self.assertNotIn(
+            "pyelonephritis",
+            snaps[59]["beds"][0]["alarms"],
+        )
+        self.assertTrue(
+            all(
+                "pyelonephritis"
+                not in s["beds"][1]["alarms"]
+                for s in snaps
+            )
+        )
+        history = list(ward.monitors[0].alarm_history)
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "pyelonephritis"],
+            [{"alarm": "pyelonephritis",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
+        # The climbing respiratory rate trips the
+        # tachypnea alarm in one episode; the
+        # systolic never falls far enough for
+        # hypotension.
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "tachypnea"],
+            [{"alarm": "tachypnea", "raised_t": 45.0,
+              "cleared_t": 61.0}],
+        )
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "hypotension"],
+            [],
+        )
+
+    def test_drift_recovers_after_pyelonephritis_settles(self):
+        ward = self._pyelonephritis_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        # Pyelonephritis settles at t=60: all six
+        # shrink 0.5 a tick; temperature gone at
+        # t=63, spo2 at t=64, diastolic at t=80,
+        # resp_rate at t=84, systolic at t=95, and
+        # heart_rate — the largest — at t=120.
+        self.assertEqual(
+            snaps[59]["beds"][0][
+                "pyelonephritis_drift"
+            ],
+            {"heart_rate": 29.75, "resp_rate": 11.6,
+             "spo2": -1.7, "systolic": -17.1,
+             "diastolic": -9.95, "temperature": 1.04},
+        )
+        self.assertEqual(
+            snaps[61]["beds"][0][
+                "pyelonephritis_drift"
+            ],
+            {"heart_rate": 28.75, "resp_rate": 10.6,
+             "spo2": -0.7, "systolic": -16.1,
+             "diastolic": -8.95, "temperature": 0.04},
+        )
+        self.assertEqual(
+            snaps[63]["beds"][0][
+                "pyelonephritis_drift"
+            ],
+            {"heart_rate": 27.75, "resp_rate": 9.6,
+             "systolic": -15.1, "diastolic": -7.95},
+        )
+        self.assertEqual(
+            snaps[79]["beds"][0][
+                "pyelonephritis_drift"
+            ],
+            {"heart_rate": 19.75, "resp_rate": 1.6,
+             "systolic": -7.1},
+        )
+        self.assertEqual(
+            snaps[83]["beds"][0][
+                "pyelonephritis_drift"
+            ],
+            {"heart_rate": 17.75, "systolic": -5.1},
+        )
+        self.assertEqual(
+            snaps[94]["beds"][0][
+                "pyelonephritis_drift"
+            ],
+            {"heart_rate": 12.25},
+        )
+        self.assertEqual(
+            snaps[119]["beds"][0][
+                "pyelonephritis_drift"
+            ],
+            {},
+        )
+        self.assertFalse(
+            snaps[119]["pyelonephritis"][
+                "beds"
+            ][0]["drifting"]
+        )
+        self.assertEqual(
+            snaps[119]["pyelonephritis"][
+                "beds_drifting"
+            ],
+            0,
+        )
+        self.assertEqual(
+            snaps[130]["pyelonephritis"][
+                "max_drift"
+            ],
+            {},
+        )
+
+    def test_drift_clears_on_new_admission(self):
+        ward = Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "pyelonephritis", at=5,
+                    duration=55, bed=0,
+                    pyelonephritis=(
+                        self.PYELONEPHRITIS
+                    ),
+                )
+            ],
+            seed=42,
+            cleaning_s=1.0,
+        )
+        for _ in range(30):
+            ward.tick()
+        m = ward.monitors[0]
+        self.assertEqual(
+            m.pyelonephritis_drift,
+            {"heart_rate": 14.3, "resp_rate": 5.72,
+             "spo2": -1.04, "systolic": -8.32,
+             "diastolic": -4.94, "temperature": 0.728},
+        )
+        ward.discharge(0)
+        ward.tick()
+        ward.admit(0, profile="stable")
+        self.assertEqual(
+            m.pyelonephritis_drift, {}
+        )
+
+    def test_pyelonephritis_summary_and_endpoint(self):
+        ward = self._pyelonephritis_ward()
+        snaps = [ward.tick() for _ in range(40)]
+        summary = snaps[39]["pyelonephritis"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"heart_rate": 19.8, "resp_rate": 7.92,
+             "spo2": -1.44, "systolic": -11.52,
+             "diastolic": -6.84, "temperature": 1.008},
+        )
+        server, port = serve_in_thread(ward)
+        try:
+            status, body = get(
+                port, "/pyelonephritis"
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                json.loads(body)["beds"][0]["drift"],
+                summary["max_drift"],
+            )
+            self.assertEqual(
+                json.loads(body)["beds_affected"], 1
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        partitioned = Ward(
+            beds=2,
+            chaos=[ChaosEvent("partition", at=1, duration=5)],
+            seed=4,
+        )
+        partitioned.tick()
+        server, port = serve_in_thread(partitioned)
+        try:
+            status, body = get(
+                port, "/pyelonephritis"
+            )
+            self.assertEqual(status, 503)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_websocket_carries_pyelonephritis(self):
+        ward = self._pyelonephritis_ward()
+        for _ in range(10):
+            ward.tick()  # t=10
+        server, port = serve_in_thread(ward)
+        try:
+            ws = WsClient(port)
+            try:
+                msg = json.loads(ws.read_until_opcode(1))
+                # Next tick t=11: one more drift step.
+                self.assertEqual(
+                    msg["pyelonephritis"][
+                        "beds_affected"
+                    ],
+                    1,
+                )
+                expected = {"heart_rate": 3.85,
+                            "resp_rate": 1.54,
+                            "spo2": -0.28,
+                            "systolic": -2.24,
+                            "diastolic": -1.33,
+                            "temperature": 0.196}
+                self.assertEqual(
+                    msg["pyelonephritis"][
+                        "beds"
+                    ][0]["drift"],
+                    expected,
+                )
+                self.assertEqual(
+                    msg["beds"][0][
+                        "pyelonephritis_drift"
+                    ],
+                    expected,
+                )
+            finally:
+                ws.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_summary_reports_pyelonephritis(self):
+        ward = self._pyelonephritis_ward()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        with Recorder(path, ward.beds, ward.rate_hz,
+                      seed=42) as rec:
+            ward.recorder = rec
+            for _ in range(40):
+                ward.tick()
+        summary = summarize(path)
+        drift = {"heart_rate": 19.8, "resp_rate": 7.92,
+                 "spo2": -1.44, "systolic": -11.52,
+                 "diastolic": -6.84, "temperature": 1.008}
+        self.assertEqual(
+            summary["pyelonephritis"],
+            {
+                "beds_affected": 1,
+                "beds_drifting": 1,
+                "max_drift": drift,
+                "beds": {"0": drift},
+            },
+        )
+
+    def test_scenario_file_loads_and_runs(self):
+        cfg = load_scenario(
+            "scenarios/pyelonephritis.json"
+        )
+        self.assertEqual(len(cfg["chaos"]), 1)
+        self.assertEqual(
+            cfg["chaos"][0].type,
+            "pyelonephritis",
+        )
+        self.assertEqual(
+            cfg["chaos"][0].pyelonephritis,
+            self.PYELONEPHRITIS,
+        )
+        ward = build_ward(cfg, seed=42)
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertEqual(
+            snaps[58]["pyelonephritis"][
+                "beds_affected"
+            ],
+            1,
+        )
+        self.assertEqual(
+            snaps[58]["pyelonephritis"][
+                "beds_drifting"
+            ],
+            1,
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0][
+                "pyelonephritis_drift"
+            ],
+            {"heart_rate": 30.25, "resp_rate": 12.1,
+             "spo2": -2.2, "systolic": -17.6,
+             "diastolic": -10.45, "temperature": 1.54},
+        )
+        self.assertEqual(
+            snaps[58]["beds"][1][
+                "pyelonephritis_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            snaps[130]["beds"][0][
+                "pyelonephritis_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            [a for a in ward.monitors[0].alarm_history
+             if a["alarm"] == "pyelonephritis"],
+            [{"alarm": "pyelonephritis",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
+
+
