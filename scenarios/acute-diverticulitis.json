@@ -1,0 +1,1 @@
+{"beds":2,"chaos":[{"acute_diverticulitis":{"drift":{"diastolic":-0.18,"heart_rate":0.52,"resp_rate":0.21,"spo2":-0.04,"systolic":-0.3,"temperature":0.022},"recovery_rate":0.5},"at":5,"bed":0,"duration":55,"type":"acute_diverticulitis"}],"host":"127.0.0.1","patients":[{"bed":0,"profile":"stable"},{"bed":1,"profile":"stable"}],"port":8080,"rate_hz":1.0}

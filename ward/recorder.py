@@ -188,6 +188,7 @@ def summarize(path):
     last_bacterial_meningitis = None
     last_acute_pancreatitis = None
     last_acute_appendicitis = None
+    last_acute_diverticulitis = None
     last_acute_cholecystitis = None
     last_serotonin_syndrome = None
     last_partition = None
@@ -398,6 +399,12 @@ def summarize(path):
             ):
                 last_acute_appendicitis = obj[
                     "acute_appendicitis"
+                ]
+            if isinstance(
+                obj.get("acute_diverticulitis"), dict
+            ):
+                last_acute_diverticulitis = obj[
+                    "acute_diverticulitis"
                 ]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
@@ -2798,6 +2805,39 @@ def summarize(path):
                 ),
             }
             if last_acute_appendicitis is not None
+            else None
+        ),
+        # Acute-diverticulitis totals from the last
+        # tick: how many beds have a patient with
+        # diverticulitis, how many are drifting, the
+        # largest drift per vital, and each drifting
+        # bed's drift — so a run's diverticulitis
+        # and its clinical cost are visible without
+        # replaying every tick.
+        "acute_diverticulitis": (
+            {
+                "beds_affected": (
+                    last_acute_diverticulitis[
+                        "beds_affected"
+                    ]
+                ),
+                "beds_drifting": (
+                    last_acute_diverticulitis[
+                        "beds_drifting"
+                    ]
+                ),
+                "max_drift": last_acute_diverticulitis[
+                    "max_drift"
+                ],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_acute_diverticulitis[
+                        "beds"
+                    ]
+                    if b["drifting"]
+                },
+            }
+            if last_acute_diverticulitis is not None
             else None
         ),
     }

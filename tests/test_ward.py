@@ -94,6 +94,7 @@ from ward.chaos import (
     validate_carbon_monoxide_poisoning,
     validate_bacterial_meningitis,
     validate_acute_appendicitis,
+    validate_acute_diverticulitis,
     validate_acute_pancreatitis,
     validate_acute_cholecystitis,
     validate_asthma_exacerbation,
@@ -46441,6 +46442,504 @@ class TestAcuteAppendicitis(unittest.TestCase):
             [a for a in ward.monitors[0].alarm_history
              if a["alarm"] == "acute_appendicitis"],
             [{"alarm": "acute_appendicitis",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
+
+
+class TestAcuteDiverticulitis(unittest.TestCase):
+    # Acute diverticulitis: bed 0's patient develops
+    # diverticulitis from t=5 for 55 s — infected
+    # colonic diverticula inflame the bowel wall and
+    # systemic inflammation builds, so their heart
+    # rate climbs 0.52 bpm a tick, their respiratory
+    # rate climbs 0.21 a tick, their saturation
+    # falls 0.04 a tick, their systolic falls 0.3 a
+    # tick, their diastolic falls 0.18 a tick, and
+    # their temperature climbs 0.022 a tick as the
+    # inflammation mounts. Then all six recover 0.5
+    # a tick once antibiotics, fluids and bowel
+    # rest settle it — and an acute_diverticulitis
+    # alarm raises until they do. Bed 1, not
+    # targeted, is untouched.
+    ACUTE_DIVERTICULITIS = {
+        "drift": {"heart_rate": 0.52, "resp_rate": 0.21,
+                  "spo2": -0.04, "systolic": -0.3,
+                  "diastolic": -0.18,
+                  "temperature": 0.022},
+        "recovery_rate": 0.5,
+    }
+
+    def _acute_diverticulitis_ward(self):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "acute_diverticulitis",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    acute_diverticulitis=(
+                        self.ACUTE_DIVERTICULITIS
+                    ),
+                )
+            ],
+            seed=42,
+        )
+
+    def test_acute_diverticulitis_config_validation(self):
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "acute_diverticulitis", at=0,
+                duration=10, bed=0,
+            )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "acute_diverticulitis", at=0,
+                duration=10, bed=0,
+                acute_diverticulitis="diverticulitis",
+            )
+        with self.assertRaises(ValueError):
+            validate_acute_diverticulitis(None)
+        for bad_drift in (None, {}, {"spo2": 0},
+                          {"colon": 1.0}):
+            with self.assertRaises(ValueError):
+                ChaosEvent(
+                    "acute_diverticulitis", at=0,
+                    duration=10, bed=0,
+                    acute_diverticulitis={
+                        "drift": bad_drift
+                    },
+                )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "acute_diverticulitis", at=0,
+                duration=10, bed=0,
+                acute_diverticulitis={
+                    "drift": {"temperature": 0.03},
+                    "recovery_rate": 0,
+                },
+            )
+        ev = ChaosEvent(
+            "acute_diverticulitis", at=0,
+            duration=10, bed=0,
+            acute_diverticulitis={
+                "drift": {"heart_rate": 0.5,
+                          "temperature": 0.03}
+            },
+        )
+        self.assertEqual(
+            ev.acute_diverticulitis,
+            {
+                "drift": {"heart_rate": 0.5,
+                          "temperature": 0.03},
+                "recovery_rate": 0.5,
+            },
+        )
+        ev = ChaosEvent(
+            "acute_diverticulitis", at=0,
+            duration=10, bed=0,
+            acute_diverticulitis=(
+                self.ACUTE_DIVERTICULITIS
+            ),
+        )
+        self.assertEqual(
+            ev.acute_diverticulitis,
+            self.ACUTE_DIVERTICULITIS,
+        )
+
+    def test_vitals_drift_while_diverticulitis(self):
+        ward = self._acute_diverticulitis_ward()
+        snaps = [ward.tick() for _ in range(60)]
+        self.assertEqual(
+            snaps[3]["beds"][0][
+                "acute_diverticulitis_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            snaps[4]["beds"][0][
+                "acute_diverticulitis_drift"
+            ],
+            {"heart_rate": 0.52, "resp_rate": 0.21,
+             "spo2": -0.04, "systolic": -0.3,
+             "diastolic": -0.18, "temperature": 0.022},
+        )
+        # 55 ticks of drift by t=59.
+        self.assertEqual(
+            snaps[58]["beds"][0][
+                "acute_diverticulitis_drift"
+            ],
+            {"heart_rate": 28.6, "resp_rate": 11.55,
+             "spo2": -2.2, "systolic": -16.5,
+             "diastolic": -9.9, "temperature": 1.21},
+        )
+        self.assertEqual(snaps[58]["beds"][0]["heart_rate"],
+                         103.96)
+        self.assertEqual(snaps[58]["beds"][0]["resp_rate"],
+                         24.89)
+        self.assertEqual(snaps[58]["beds"][0]["spo2"], 93.97)
+        self.assertEqual(snaps[58]["beds"][0]["systolic"],
+                         93.8)
+        self.assertEqual(snaps[58]["beds"][0]["diastolic"],
+                         64.62)
+        self.assertEqual(
+            snaps[58]["beds"][0]["temperature"], 38.08
+        )
+        self.assertTrue(
+            all(
+                s["beds"][1][
+                    "acute_diverticulitis_drift"
+                ] == {}
+                for s in snaps
+            )
+        )
+        # NEWS2 at t=59: resp 3, spo2 1, systolic 2,
+        # heart rate 1, temperature 1 — score 8,
+        # high, red.
+        news2 = snaps[58]["beds"][0]["news2"]
+        self.assertEqual(news2["components"]["resp_rate"], 3)
+        self.assertEqual(news2["components"]["spo2"], 1)
+        self.assertEqual(news2["components"]["systolic"], 2)
+        self.assertEqual(news2["components"]["heart_rate"], 1)
+        self.assertEqual(
+            news2["components"]["temperature"], 1
+        )
+        self.assertEqual(news2["score"], 8)
+        self.assertEqual(news2["risk"], "high")
+        self.assertTrue(news2["red_score"])
+        detail = snaps[29][
+            "acute_diverticulitis"
+        ]["beds"][0]
+        self.assertTrue(
+            detail["acute_diverticulitis_active"]
+        )
+        self.assertEqual(
+            detail["acute_diverticulitis_until"], 60.0
+        )
+        self.assertEqual(
+            detail["drift"],
+            {"heart_rate": 13.52, "resp_rate": 5.46,
+             "spo2": -1.04, "systolic": -7.8,
+             "diastolic": -4.68, "temperature": 0.572},
+        )
+        self.assertTrue(detail["drifting"])
+        summary = snaps[29]["acute_diverticulitis"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(summary["max_drift"], detail["drift"])
+
+    def test_acute_diverticulitis_alarm(self):
+        ward = self._acute_diverticulitis_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertNotIn(
+            "acute_diverticulitis",
+            snaps[3]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "acute_diverticulitis",
+            snaps[4]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "acute_diverticulitis",
+            snaps[58]["beds"][0]["alarms"],
+        )
+        self.assertNotIn(
+            "acute_diverticulitis",
+            snaps[59]["beds"][0]["alarms"],
+        )
+        self.assertTrue(
+            all(
+                "acute_diverticulitis"
+                not in s["beds"][1]["alarms"]
+                for s in snaps
+            )
+        )
+        history = list(ward.monitors[0].alarm_history)
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "acute_diverticulitis"],
+            [{"alarm": "acute_diverticulitis",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
+        # The climbing respiratory rate trips the
+        # tachypnea alarm in one episode; the
+        # systolic never falls far enough for
+        # hypotension.
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "tachypnea"],
+            [{"alarm": "tachypnea", "raised_t": 45.0,
+              "cleared_t": 60.0}],
+        )
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "hypotension"],
+            [],
+        )
+
+    def test_drift_recovers_after_diverticulitis_settles(self):
+        ward = self._acute_diverticulitis_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        # Diverticulitis settles at t=60: all six
+        # shrink 0.5 a tick; temperature gone at
+        # t=62, spo2 at t=64, diastolic at t=79,
+        # resp_rate at t=83, systolic at t=92, and
+        # heart_rate — the largest — at t=117.
+        self.assertEqual(
+            snaps[59]["beds"][0][
+                "acute_diverticulitis_drift"
+            ],
+            {"heart_rate": 28.1, "resp_rate": 11.05,
+             "spo2": -1.7, "systolic": -16.0,
+             "diastolic": -9.4, "temperature": 0.71},
+        )
+        self.assertEqual(
+            snaps[61]["beds"][0][
+                "acute_diverticulitis_drift"
+            ],
+            {"heart_rate": 27.1, "resp_rate": 10.05,
+             "spo2": -0.7, "systolic": -15.0,
+             "diastolic": -8.4},
+        )
+        self.assertEqual(
+            snaps[63]["beds"][0][
+                "acute_diverticulitis_drift"
+            ],
+            {"heart_rate": 26.1, "resp_rate": 9.05,
+             "systolic": -14.0, "diastolic": -7.4},
+        )
+        self.assertEqual(
+            snaps[78]["beds"][0][
+                "acute_diverticulitis_drift"
+            ],
+            {"heart_rate": 18.6, "resp_rate": 1.55,
+             "systolic": -6.5},
+        )
+        self.assertEqual(
+            snaps[82]["beds"][0][
+                "acute_diverticulitis_drift"
+            ],
+            {"heart_rate": 16.6, "systolic": -4.5},
+        )
+        self.assertEqual(
+            snaps[91]["beds"][0][
+                "acute_diverticulitis_drift"
+            ],
+            {"heart_rate": 12.1},
+        )
+        self.assertEqual(
+            snaps[116]["beds"][0][
+                "acute_diverticulitis_drift"
+            ],
+            {},
+        )
+        self.assertFalse(
+            snaps[116]["acute_diverticulitis"][
+                "beds"
+            ][0]["drifting"]
+        )
+        self.assertEqual(
+            snaps[116]["acute_diverticulitis"][
+                "beds_drifting"
+            ],
+            0,
+        )
+        self.assertEqual(
+            snaps[130]["acute_diverticulitis"][
+                "max_drift"
+            ],
+            {},
+        )
+
+    def test_drift_clears_on_new_admission(self):
+        ward = Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "acute_diverticulitis", at=5,
+                    duration=55, bed=0,
+                    acute_diverticulitis=(
+                        self.ACUTE_DIVERTICULITIS
+                    ),
+                )
+            ],
+            seed=42,
+            cleaning_s=1.0,
+        )
+        for _ in range(30):
+            ward.tick()
+        m = ward.monitors[0]
+        self.assertEqual(
+            m.acute_diverticulitis_drift,
+            {"heart_rate": 13.52, "resp_rate": 5.46,
+             "spo2": -1.04, "systolic": -7.8,
+             "diastolic": -4.68, "temperature": 0.572},
+        )
+        ward.discharge(0)
+        ward.tick()
+        ward.admit(0, profile="stable")
+        self.assertEqual(
+            m.acute_diverticulitis_drift, {}
+        )
+
+    def test_acute_diverticulitis_summary_and_endpoint(self):
+        ward = self._acute_diverticulitis_ward()
+        snaps = [ward.tick() for _ in range(40)]
+        summary = snaps[39]["acute_diverticulitis"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"heart_rate": 18.72, "resp_rate": 7.56,
+             "spo2": -1.44, "systolic": -10.8,
+             "diastolic": -6.48, "temperature": 0.792},
+        )
+        server, port = serve_in_thread(ward)
+        try:
+            status, body = get(
+                port, "/acute-diverticulitis"
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                json.loads(body)["beds"][0]["drift"],
+                summary["max_drift"],
+            )
+            self.assertEqual(
+                json.loads(body)["beds_affected"], 1
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        partitioned = Ward(
+            beds=2,
+            chaos=[ChaosEvent("partition", at=1, duration=5)],
+            seed=4,
+        )
+        partitioned.tick()
+        server, port = serve_in_thread(partitioned)
+        try:
+            status, body = get(
+                port, "/acute-diverticulitis"
+            )
+            self.assertEqual(status, 503)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_websocket_carries_acute_diverticulitis(self):
+        ward = self._acute_diverticulitis_ward()
+        for _ in range(10):
+            ward.tick()  # t=10
+        server, port = serve_in_thread(ward)
+        try:
+            ws = WsClient(port)
+            try:
+                msg = json.loads(ws.read_until_opcode(1))
+                # Next tick t=11: one more drift step.
+                self.assertEqual(
+                    msg["acute_diverticulitis"][
+                        "beds_affected"
+                    ],
+                    1,
+                )
+                expected = {"heart_rate": 3.64,
+                            "resp_rate": 1.47,
+                            "spo2": -0.28,
+                            "systolic": -2.1,
+                            "diastolic": -1.26,
+                            "temperature": 0.154}
+                self.assertEqual(
+                    msg["acute_diverticulitis"][
+                        "beds"
+                    ][0]["drift"],
+                    expected,
+                )
+                self.assertEqual(
+                    msg["beds"][0][
+                        "acute_diverticulitis_drift"
+                    ],
+                    expected,
+                )
+            finally:
+                ws.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_summary_reports_acute_diverticulitis(self):
+        ward = self._acute_diverticulitis_ward()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        with Recorder(path, ward.beds, ward.rate_hz,
+                      seed=42) as rec:
+            ward.recorder = rec
+            for _ in range(40):
+                ward.tick()
+        summary = summarize(path)
+        drift = {"heart_rate": 18.72, "resp_rate": 7.56,
+                 "spo2": -1.44, "systolic": -10.8,
+                 "diastolic": -6.48, "temperature": 0.792}
+        self.assertEqual(
+            summary["acute_diverticulitis"],
+            {
+                "beds_affected": 1,
+                "beds_drifting": 1,
+                "max_drift": drift,
+                "beds": {"0": drift},
+            },
+        )
+
+    def test_scenario_file_loads_and_runs(self):
+        cfg = load_scenario(
+            "scenarios/acute-diverticulitis.json"
+        )
+        self.assertEqual(len(cfg["chaos"]), 1)
+        self.assertEqual(
+            cfg["chaos"][0].type,
+            "acute_diverticulitis",
+        )
+        self.assertEqual(
+            cfg["chaos"][0].acute_diverticulitis,
+            self.ACUTE_DIVERTICULITIS,
+        )
+        ward = build_ward(cfg, seed=42)
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertEqual(
+            snaps[58]["acute_diverticulitis"][
+                "beds_affected"
+            ],
+            1,
+        )
+        self.assertEqual(
+            snaps[58]["acute_diverticulitis"][
+                "beds_drifting"
+            ],
+            1,
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0][
+                "acute_diverticulitis_drift"
+            ],
+            {"heart_rate": 28.6, "resp_rate": 11.55,
+             "spo2": -2.2, "systolic": -16.5,
+             "diastolic": -9.9, "temperature": 1.21},
+        )
+        self.assertEqual(
+            snaps[58]["beds"][1][
+                "acute_diverticulitis_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            snaps[130]["beds"][0][
+                "acute_diverticulitis_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            [a for a in ward.monitors[0].alarm_history
+             if a["alarm"] == "acute_diverticulitis"],
+            [{"alarm": "acute_diverticulitis",
               "raised_t": 5.0, "cleared_t": 60.0}],
         )
 

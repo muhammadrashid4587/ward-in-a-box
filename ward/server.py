@@ -383,6 +383,14 @@ def make_handler(ward):
                     200,
                     ward.acute_appendicitis_summary(),
                 )
+            elif path == "/acute-diverticulitis":
+                if ward.partitioned:
+                    self._send_json(503, {"error": "partitioned"})
+                    return
+                self._send_json(
+                    200,
+                    ward.acute_diverticulitis_summary(),
+                )
             elif path == "/partition":
                 if ward.partitioned:
                     self._send_json(503, {"error": "partitioned"})
@@ -635,6 +643,9 @@ def make_handler(ward):
                         ),
                         "acute_appendicitis": (
                             ward.acute_appendicitis_summary()
+                        ),
+                        "acute_diverticulitis": (
+                            ward.acute_diverticulitis_summary()
                         ),
                         "partition": ward.partition_summary(),
                         "dropout": ward.dropout_summary(),

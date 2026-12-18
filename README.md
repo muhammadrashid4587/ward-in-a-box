@@ -104,6 +104,10 @@ acute appendicitis that inflames a patient's
 appendix until their temperature, heart rate,
 and breathing climb and their saturation and
 blood pressure fall,
+acute diverticulitis that inflames a patient's
+bowel wall until their temperature, heart rate,
+and breathing climb and their saturation and
+blood pressure fall,
 and lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
 CLI runs a scenario file.
@@ -1191,6 +1195,28 @@ python3 -m ward.cli scenarios/acute-appendicitis.json --seed 42
 # endpoint; a dead endpoint is logged, never fatal)
 python3 -m ward.cli scenarios/acute-appendicitis-hooks.json --seed 42
 
+# Acute diverticulitis: bed 0's patient develops
+# diverticulitis from 5 s to 60 s — an
+# acute_diverticulitis alarm raises at 5 s and
+# clears at 60 s, the respiratory rate climbs 0.21
+# a tick to 11.55 by 59 s — reading 24.89,
+# tachypnea from 45 s — the heart rate climbs
+# 0.52 bpm a tick to 28.6 — reading 103.96 — the
+# saturation falls 0.04 a tick to -2.2 — reading
+# 93.97 — the systolic falls 0.3 a tick to
+# -16.5 — reading 93.8, no hypotension — the
+# diastolic falls 0.18 a tick to -9.9 — reading
+# 64.62 — and the temperature climbs 0.022 a tick
+# to 1.21 — reading 38.08, score 8 (high) — then
+# all six recover 0.5 a tick once antibiotics,
+# fluids and bowel rest settle it, the
+# temperature drift gone at 62 s, the saturation
+# drift at 64 s, the diastolic drift at 79 s, the
+# respiratory-rate drift at 83 s, the systolic at
+# 92 s, and the heart rate back to zero at
+# 117 s, while bed 1, not targeted, is untouched
+python3 -m ward.cli scenarios/acute-diverticulitis.json --seed 42
+
 # Bacterial-meningitis hooks: the same ward,
 # with the meningitis starting at 5 s and
 # antibiotics and supportive care settling it
@@ -1687,6 +1713,15 @@ python3 -m ward.cli scenarios/example.json --seed 42
   how many beds are drifting, and the largest
   drift per vital — as JSON (503 while
   partitioned)
+- `GET /acute-diverticulitis` — per-bed
+  acute-diverticulitis state: whether the patient
+  has diverticulitis, when antibiotics, fluids
+  and bowel rest end the window, and how far each
+  vital has drifted from the diverticulitis, plus
+  ward totals — how many beds have a patient
+  with diverticulitis, how many beds are
+  drifting, and the largest drift per vital — as
+  JSON (503 while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -1915,7 +1950,9 @@ acute-pancreatitis summary from
 acute-cholecystitis summary from
 `/acute-cholecystitis`, the
 acute-appendicitis summary from
-`/acute-appendicitis`,
+`/acute-appendicitis`, the
+acute-diverticulitis summary from
+`/acute-diverticulitis`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -2772,6 +2809,31 @@ Chaos types:
   settles the drift recovers at `recovery_rate`
   per second, the patient stabilising on
   treatment. See Acute appendicitis below.
+
+- `acute_diverticulitis` — a patient develops
+  acute diverticulitis for `duration` seconds;
+  needs `"acute_diverticulitis"`, a map with
+  `"drift"` (a map of vital to drift rate per
+  second, required — for example
+  `{"heart_rate": 0.52, "resp_rate": 0.21,
+  "spo2": -0.04, "systolic": -0.3,
+  "diastolic": -0.18, "temperature": 0.022}`),
+  and `"recovery_rate"` (how fast each vital's
+  drift shrinks back per second once antibiotics,
+  fluids and bowel rest settle it, default the
+  largest absolute drift rate). While the
+  diverticulitis lasts the patient drifts: their
+  true vitals move by the configured rates per
+  second, the alarms, the NEWS2 score, trend
+  alerts, and escalations all respond, and an
+  `acute_diverticulitis` alarm raises until the
+  diverticulitis settles. Any patient can develop
+  it — there is no device to be on, so no bed is
+  exempt — and which patient is affected is the
+  event's target beds. Once the diverticulitis
+  settles the drift recovers at `recovery_rate`
+  per second, the patient stabilising on
+  treatment. See Acute diverticulitis below.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -8128,6 +8190,106 @@ respiratory-rate drift at 86 s, the systolic at
 97 s, and the heart rate back to zero at 123 s,
 while bed 1, not targeted, never drifts.
 
+## Acute diverticulitis
+
+A `acute_diverticulitis` chaos event puts a
+patient developing acute diverticulitis for a
+window, so the patient deteriorates off a stable
+baseline:
+
+```json
+{"type": "acute_diverticulitis", "at": 5,
+ "duration": 55,
+ "acute_diverticulitis":
+   {"drift": {"heart_rate": 0.52,
+              "resp_rate": 0.21,
+              "spo2": -0.04,
+              "systolic": -0.3,
+              "diastolic": -0.18,
+              "temperature": 0.022},
+    "recovery_rate": 0.5}}
+```
+
+Any patient can develop it: there is no device
+to be on, so no patient flag gates the event —
+which patient is affected is the event's target
+beds, and a bed the event does not target is
+untouched. While the diverticulitis lasts, the
+patient's true vitals move by the configured
+`drift` rates per second — infected colonic
+diverticula inflame the bowel wall and the
+systemic inflammation builds, so the temperature
+climbs as the inflammation mounts, the heart and
+respiratory rates climb to compensate, the
+saturation falls as ventilation worsens, and the
+systolic and diastolic pressures fall as
+vasodilation and capillary leak set in — so the
+tachypnea alarm, the NEWS2 score, trend alerts,
+and escalations all respond exactly as they
+would to a patient genuinely developing
+diverticulitis, and an `acute_diverticulitis`
+alarm raises the tick it starts and clears the
+tick antibiotics, fluids and bowel rest settle
+the diverticulitis. It is a real change, not a
+sensor error: the drift is added to the
+patient's walked vitals, like the
+acute-appendicitis drift, and the reported
+reading is still clamped inside the plausible
+envelope. Once the diverticulitis settles the
+drift shrinks back toward zero at
+`recovery_rate` per second, the patient
+stabilising on treatment. The drift is cleared
+on a new admission, like the oxygen deficit —
+and a diverticulitis still running starts
+drifting the new patient again from zero. Every
+reading carries its drift
+(`"acute_diverticulitis_drift"`), every snapshot
+carries a `"acute_diverticulitis"` object with
+the per-bed state — whether the patient has
+diverticulitis, when antibiotics, fluids and
+bowel rest end the window, and how far each
+vital has drifted — and ward totals (how many
+beds have a patient with diverticulitis, how
+many beds are drifting, and the largest drift
+per vital), served on its own by
+`GET /acute-diverticulitis` and carried in every
+WebSocket frame, and the run summary
+(`--summary`) reports the same totals from the
+last tick. Two honest limitations, shared with
+acute appendicitis: the drift has no cap of its
+own — a very long diverticulitis keeps
+deteriorating the patient until it ends, and
+only the plausible-envelope clamp on the
+reported reading bounds it, so a scenario with a
+long window should use a modest rate — and there
+is no white-cell count, CT finding, pain score,
+or consciousness change of its own, so the
+diverticulitis is visible only through the drift
+and the `acute_diverticulitis` alarm. See
+`scenarios/acute-diverticulitis.json` for a
+runnable example: over a seeded 220-tick run bed
+0's patient develops diverticulitis from 5 s to
+60 s, the `acute_diverticulitis` alarm raises at
+5 s and clears at 60 s, the respiratory rate
+climbs 0.21 a tick to 11.55 at 59 s — reading
+24.89, with tachypnea raised at 45 s and the
+NEWS2 respiratory component at 3 — the heart
+rate climbs 0.52 bpm a tick to 28.6 — reading
+103.96 — the saturation falls 0.04 a tick to
+-2.2 — reading 93.97 — the systolic falls 0.3 a
+tick to -16.5 — reading 93.8, with no
+hypotension — the diastolic falls 0.18 a tick to
+-9.9 — reading 64.62 — and the temperature
+climbs 0.022 a tick to 1.21 — reading 38.08,
+score 8 (high) — then all six recover 0.5 a
+tick once antibiotics, fluids and bowel rest
+settle it, the temperature drift gone at 62 s,
+the saturation drift at 64 s, the diastolic
+drift at 79 s, the respiratory-rate drift at
+83 s, the systolic at 92 s, and the heart rate
+back to zero at 117 s, while bed 1, not
+targeted, never drifts.
+
 ## Acute-appendicitis hooks
 
 A patient developing acute appendicitis
@@ -12241,3 +12403,24 @@ the hook totals.
   every snapshot, WebSocket frame, and the run
   summary)
   — done in v0.153.0
+- Acute diverticulitis (a chaos event that
+  puts a patient developing acute
+  diverticulitis for a window — the
+  temperature, heart rate, and respiratory
+  rate climb and the saturation and the
+  systolic and diastolic pressures fall, by
+  configured rates per second, as infected
+  colonic diverticula inflame the bowel wall
+  and systemic inflammation builds, so the
+  tachypnea alarm, the NEWS2 score, trend
+  alerts, and escalations all respond, and an
+  `acute_diverticulitis` alarm raises until
+  antibiotics, fluids and bowel rest settle
+  it, with the drift recovering at a
+  configured rate once it is over; any patient
+  can develop it, so the event targets beds
+  directly with no device flag to gate on; in
+  every snapshot, WebSocket frame, a
+  `GET /acute-diverticulitis` endpoint, and
+  the run summary)
+  — done in v0.154.0
