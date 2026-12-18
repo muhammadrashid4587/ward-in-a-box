@@ -2496,9 +2496,15 @@ def summarize(path):
         # the last tick: how many beds have a
         # patient being poisoned, how many are
         # drifting, the largest drift per vital,
-        # and each drifting bed's drift — so a
-        # run's poisoning and its clinical cost
-        # are visible without replaying every tick.
+        # and each drifting bed's drift — plus how
+        # many carbon-monoxide-poisoning hook
+        # events fired this run, and whether the
+        # carbon-monoxide-poisoning hooks are
+        # configured and how many hook deliveries
+        # were invoked, failed, retried, and
+        # delivered — so a run's poisoning and its
+        # clinical cost are visible without
+        # replaying every tick.
         "carbon_monoxide_poisoning": (
             {
                 "beds_affected": (
@@ -2521,6 +2527,23 @@ def summarize(path):
                     ]
                     if b["drifting"]
                 },
+                "event_count": (
+                    last_carbon_monoxide_poisoning.get(
+                        "event_count", 0
+                    )
+                ),
+                "carbon_monoxide_poisoning_hooks": (
+                    last_carbon_monoxide_poisoning.get(
+                        "carbon_monoxide_poisoning_hooks",
+                        {
+                            "configured": False,
+                            "invoked": 0,
+                            "failed": 0,
+                            "retries": 0,
+                            "delivered": 0,
+                        },
+                    )
+                ),
             }
             if last_carbon_monoxide_poisoning is not None
             else None

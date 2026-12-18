@@ -140,14 +140,20 @@ splitting a patient's aortic wall in an
 aortic dissection or impulse control and
 repair settling it again — an aortic dissection
 starting or ending — fires the ward's
-``aortic_dissection_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+``aortic_dissection_hooks``; carbon monoxide
+binding a patient's haemoglobin and starving the
+tissues in carbon monoxide poisoning or removal
+from the source and high-flow oxygen settling it
+again — carbon monoxide poisoning starting or
+ending — fires the ward's
+``carbon_monoxide_poisoning_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All forty-seven share
+All forty-eight share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -853,6 +859,23 @@ def validate_aortic_dissection_hooks(value):
     return _validate_hooks(
         value, "aortic_dissection",
         "aortic_dissection_hooks",
+    )
+
+
+def validate_carbon_monoxide_poisoning_hooks(value):
+    """Normalize a carbon-monoxide-poisoning hook config (see
+    :func:`_validate_hooks`).
+
+    Fires when carbon monoxide poisoning starts or
+    ends — when carbon monoxide binds a patient's
+    haemoglobin and starves the tissues and when
+    removal from the source and high-flow oxygen
+    settle the poisoning again — rather than when a
+    NEWS2 event fires.
+    """
+    return _validate_hooks(
+        value, "carbon_monoxide_poisoning",
+        "carbon_monoxide_poisoning_hooks",
     )
 
 
