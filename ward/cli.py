@@ -47,6 +47,7 @@ from .alert_hooks import (
     validate_aortic_dissection_hooks,
     validate_carbon_monoxide_poisoning_hooks,
     validate_bacterial_meningitis_hooks,
+    validate_acute_pancreatitis_hooks,
     validate_staff_shortage_hooks,
     validate_stale_hooks,
     validate_trend_alert_hooks,
@@ -994,6 +995,24 @@ def load_scenario(path):
             raise ValueError(
                 "bacterial_meningitis_hooks: %s" % e
             )
+    acute_pancreatitis_hooks = None
+    if "acute_pancreatitis_hooks" in data:
+        if not isinstance(
+            data["acute_pancreatitis_hooks"], dict
+        ):
+            raise ValueError(
+                "acute_pancreatitis_hooks must be an object"
+            )
+        try:
+            acute_pancreatitis_hooks = (
+                validate_acute_pancreatitis_hooks(
+                    data["acute_pancreatitis_hooks"]
+                )
+            )
+        except ValueError as e:
+            raise ValueError(
+                "acute_pancreatitis_hooks: %s" % e
+            )
     staff_shortage_hooks = None
     if "staff_shortage_hooks" in data:
         if not isinstance(data["staff_shortage_hooks"], dict):
@@ -1115,6 +1134,7 @@ def load_scenario(path):
         "aortic_dissection_hooks": aortic_dissection_hooks,
         "carbon_monoxide_poisoning_hooks": carbon_monoxide_poisoning_hooks,
         "bacterial_meningitis_hooks": bacterial_meningitis_hooks,
+        "acute_pancreatitis_hooks": acute_pancreatitis_hooks,
         "staff_shortage_hooks": staff_shortage_hooks,
         "partition_hooks": partition_hooks,
         "dropout_hooks": dropout_hooks,
@@ -1238,6 +1258,9 @@ def build_ward(cfg, seed=None, recorder=None):
         ),
         bacterial_meningitis_hooks=cfg.get(
             "bacterial_meningitis_hooks"
+        ),
+        acute_pancreatitis_hooks=cfg.get(
+            "acute_pancreatitis_hooks"
         ),
         staff_shortage_hooks=cfg.get(
             "staff_shortage_hooks"

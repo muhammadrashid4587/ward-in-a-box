@@ -151,14 +151,19 @@ inflaming a patient's meninges in bacterial
 meningitis or antibiotics and supportive care
 settling it again — bacterial meningitis
 starting or ending — fires the ward's
-``bacterial_meningitis_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+``bacterial_meningitis_hooks``; pancreatic
+enzymes inflaming a patient's pancreas in acute
+pancreatitis or fluids, analgesia and supportive
+care settling it again — acute pancreatitis
+starting or ending — fires the ward's
+``acute_pancreatitis_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All forty-nine share
+All fifty share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -897,6 +902,22 @@ def validate_bacterial_meningitis_hooks(value):
     return _validate_hooks(
         value, "bacterial_meningitis",
         "bacterial_meningitis_hooks",
+    )
+
+
+def validate_acute_pancreatitis_hooks(value):
+    """Normalize an acute-pancreatitis hook config (see
+    :func:`_validate_hooks`).
+
+    Fires when acute pancreatitis starts or
+    ends — when pancreatic enzymes inflame a
+    patient's pancreas and when fluids, analgesia
+    and supportive care settle the pancreatitis
+    again — rather than when a NEWS2 event fires.
+    """
+    return _validate_hooks(
+        value, "acute_pancreatitis",
+        "acute_pancreatitis_hooks",
     )
 
 
