@@ -3258,6 +3258,15 @@ class ChaosEngine:
         # fires again.
         self._acute_appendicitis_started = set()
         self._acute_appendicitis_ended = set()
+        # Acute-diverticulitis events fire their
+        # start hook once, on the first tick
+        # inside the window, and their end hook
+        # once, on the first tick after it — a
+        # second acute diverticulitis window on
+        # the same beds is a new event, so it
+        # fires again.
+        self._acute_diverticulitis_started = set()
+        self._acute_diverticulitis_ended = set()
 
     def stockouts(self, ward, now):
         """Active pharmacy stockouts: ``{bed_id: {med, ...}}``.
@@ -4181,6 +4190,32 @@ class ChaosEngine:
                 ):
                     self._acute_appendicitis_ended.add(id(ev))
                     ward._acute_appendicitis_ended(ev, now)
+            # Acute diverticulitis: the start hook
+            # fires once, on the first tick inside
+            # the window, and the end hook once, on
+            # the first tick after it — so scenario
+            # code hears the acute diverticulitis
+            # start and antibiotics, fluids and
+            # bowel rest settling the
+            # diverticulitis exactly once per event,
+            # even across a run that ticks past the
+            # end. The check runs before the active
+            # gate below, so an end is caught on the
+            # tick the window closes. An
+            # acute-diverticulitis window is per-bed,
+            # so the payload names the beds the
+            # event covers, not the whole ward.
+            if ev.type == "acute_diverticulitis":
+                if ev.active(now):
+                    if id(ev) not in self._acute_diverticulitis_started:
+                        self._acute_diverticulitis_started.add(id(ev))
+                        ward._acute_diverticulitis_started(ev, now)
+                elif (
+                    id(ev) in self._acute_diverticulitis_started
+                    and id(ev) not in self._acute_diverticulitis_ended
+                ):
+                    self._acute_diverticulitis_ended.add(id(ev))
+                    ward._acute_diverticulitis_ended(ev, now)
             # Staff shortage: the start hook fires once, on the
             # first tick inside the window, and the end hook
             # once, on the first tick after it — so scenario

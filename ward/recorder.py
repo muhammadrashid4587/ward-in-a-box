@@ -2811,8 +2811,14 @@ def summarize(path):
         # tick: how many beds have a patient with
         # diverticulitis, how many are drifting, the
         # largest drift per vital, and each drifting
-        # bed's drift — so a run's diverticulitis
-        # and its clinical cost are visible without
+        # bed's drift — plus how many
+        # acute-diverticulitis hook events fired
+        # this run, and whether the
+        # acute-diverticulitis hooks are
+        # configured and how many hook deliveries
+        # were invoked, failed, retried, and
+        # delivered — so a run's diverticulitis and
+        # its clinical cost are visible without
         # replaying every tick.
         "acute_diverticulitis": (
             {
@@ -2836,6 +2842,23 @@ def summarize(path):
                     ]
                     if b["drifting"]
                 },
+                "event_count": (
+                    last_acute_diverticulitis.get(
+                        "event_count", 0
+                    )
+                ),
+                "acute_diverticulitis_hooks": (
+                    last_acute_diverticulitis.get(
+                        "acute_diverticulitis_hooks",
+                        {
+                            "configured": False,
+                            "invoked": 0,
+                            "failed": 0,
+                            "retries": 0,
+                            "delivered": 0,
+                        },
+                    )
+                ),
             }
             if last_acute_diverticulitis is not None
             else None
