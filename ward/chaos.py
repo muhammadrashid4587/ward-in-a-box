@@ -19,12 +19,13 @@ acute appendicitis, acute diverticulitis,
 pyelonephritis, acute pneumonia,
 COPD exacerbation,
 acute heart failure,
-alcohol withdrawal, bowel obstruction."""
+alcohol withdrawal, bowel obstruction,
+acute kidney injury."""
 
 from .staffing import ROLES
 from .vitals import NORMAL, PLAUSIBLE
 
-VALID_TYPES = ("dropout", "alarm_storm", "stale", "partition", "discharge", "stockout", "sensor_drift", "staff_shortage", "bed_blocker", "oxygen_outage", "power_outage", "network_outage", "medication_stockout", "pump_failure", "lab_delay", "ventilator_failure", "dialysis_failure", "cardiac_arrest", "sepsis", "anaphylaxis", "hemorrhage", "cold_exposure", "heat_exposure", "smoke_inhalation", "opioid_overdose", "pulmonary_embolism", "stroke", "hypoglycemia", "hyperkalemia", "status_epilepticus", "diabetic_ketoacidosis", "thyroid_storm", "malignant_hyperthermia", "tension_pneumothorax", "adrenal_crisis", "cardiogenic_shock", "pericardial_tamponade", "asthma_exacerbation", "serotonin_syndrome", "myocardial_infarction", "aortic_dissection", "carbon_monoxide_poisoning", "bacterial_meningitis", "acute_pancreatitis", "acute_cholecystitis", "acute_appendicitis", "acute_diverticulitis", "pyelonephritis", "acute_pneumonia", "copd_exacerbation", "acute_heart_failure", "alcohol_withdrawal", "bowel_obstruction")
+VALID_TYPES = ("dropout", "alarm_storm", "stale", "partition", "discharge", "stockout", "sensor_drift", "staff_shortage", "bed_blocker", "oxygen_outage", "power_outage", "network_outage", "medication_stockout", "pump_failure", "lab_delay", "ventilator_failure", "dialysis_failure", "cardiac_arrest", "sepsis", "anaphylaxis", "hemorrhage", "cold_exposure", "heat_exposure", "smoke_inhalation", "opioid_overdose", "pulmonary_embolism", "stroke", "hypoglycemia", "hyperkalemia", "status_epilepticus", "diabetic_ketoacidosis", "thyroid_storm", "malignant_hyperthermia", "tension_pneumothorax", "adrenal_crisis", "cardiogenic_shock", "pericardial_tamponade", "asthma_exacerbation", "serotonin_syndrome", "myocardial_infarction", "aortic_dissection", "carbon_monoxide_poisoning", "bacterial_meningitis", "acute_pancreatitis", "acute_cholecystitis", "acute_appendicitis", "acute_diverticulitis", "pyelonephritis", "acute_pneumonia", "copd_exacerbation", "acute_heart_failure", "alcohol_withdrawal", "bowel_obstruction", "acute_kidney_injury")
 
 # Default readings a monitor buffers locally while the network is
 # down, per bed, before the oldest drops off — ten minutes at
@@ -1937,6 +1938,60 @@ def validate_bowel_obstruction(bowel_obstruction):
         "recovery_rate": float(recovery_rate),
     }
 
+
+def validate_acute_kidney_injury(acute_kidney_injury):
+    """An acute-kidney-injury config: ``{"drift": ..., "recovery_rate": ...}``.
+
+    ``drift`` is required: a map of vital to drift rate per
+    second (see :func:`validate_drift`) — how fast the
+    patient's true vitals move once failing kidneys
+    stop clearing fluid, acid, and potassium: the
+    respiratory rate climbs as acidosis and fluid
+    overload drive breathing, the systolic and
+    diastolic pressures climb with the retained
+    fluid, the heart rate climbs, the temperature
+    climbs slightly, and the saturation slips as
+    fluid backs up into the lungs. ``recovery_rate``
+    is how fast each vital's drift shrinks back
+    toward zero per second once fluids, stopping
+    nephrotoxic drugs, and treating the cause settle
+    the injury (default the largest absolute drift
+    rate) — a positive finite number. A config with
+    no drift does nothing at all, so it is rejected.
+    Which patient is affected is not part of the
+    config: any patient can develop acute kidney
+    injury, so the event targets beds directly, with
+    no device flag to gate on.
+    """
+    if not isinstance(acute_kidney_injury, dict):
+        raise ValueError(
+            "acute_kidney_injury needs a "
+            "acute_kidney_injury config, got %r"
+            % (acute_kidney_injury,)
+        )
+    drift = validate_drift(
+        acute_kidney_injury.get("drift")
+    )
+    recovery_rate = acute_kidney_injury.get(
+        "recovery_rate", max(abs(r) for r in drift.values())
+    )
+    if (
+        not isinstance(recovery_rate, (int, float))
+        or isinstance(recovery_rate, bool)
+        or recovery_rate != recovery_rate
+        or recovery_rate in (float("inf"), float("-inf"))
+        or recovery_rate <= 0
+    ):
+        raise ValueError(
+            "acute_kidney_injury: recovery_rate "
+            "must be a positive finite number, got %r"
+            % (recovery_rate,)
+        )
+    return {
+        "drift": drift,
+        "recovery_rate": float(recovery_rate),
+    }
+
 def validate_lab_delay(lab):
     """A lab-delay config: ``{"name": ..., "delay_s": ...}``.
 
@@ -3143,9 +3198,31 @@ class ChaosEvent:
     shrinks back toward zero at
     ``recovery_rate`` per second, the patient
     stabilising on treatment.
+    ``acute_kidney_injury`` needs
+    ``acute_kidney_injury`` (see
+    :func:`validate_acute_kidney_injury`):
+    failing kidneys stop clearing fluid, acid, and
+    potassium for the window — so the heart rate,
+    respiratory rate, systolic and diastolic
+    pressures, and temperature climb, and the
+    saturation falls: their true vitals move by
+    the configured ``drift`` rates per second while
+    the acute kidney injury lasts, so the alarms,
+    the NEWS2 score, trend alerts, and escalations
+    all respond exactly as they would to a patient
+    genuinely with acute kidney injury, and an
+    ``acute_kidney_injury`` alarm raises while it
+    is present. Any patient can develop it — there
+    is no device to be on, so no bed is exempt —
+    and which patient is affected is the event's
+    target beds, not a patient flag. Once fluids,
+    stopping nephrotoxic drugs, and treating the
+    cause settle it the drift shrinks back toward
+    zero at ``recovery_rate`` per second, the
+    patient stabilising on treatment.
     """
 
-    def __init__(self, type, at, duration=None, bed=None, beds=None, med=None, drift=None, shortage=None, reason=None, oxygen=None, power=None, network=None, medication=None, pump=None, lab=None, ventilator=None, dialysis=None, cardiac_arrest=None, sepsis=None, anaphylaxis=None, hemorrhage=None, cold_exposure=None, heat_exposure=None, smoke_inhalation=None, opioid_overdose=None, pulmonary_embolism=None, stroke=None, hypoglycemia=None, hyperkalemia=None, status_epilepticus=None, diabetic_ketoacidosis=None, thyroid_storm=None, malignant_hyperthermia=None, tension_pneumothorax=None, adrenal_crisis=None, cardiogenic_shock=None, pericardial_tamponade=None, asthma_exacerbation=None, serotonin_syndrome=None, myocardial_infarction=None, aortic_dissection=None, carbon_monoxide_poisoning=None, bacterial_meningitis=None, acute_pancreatitis=None, acute_cholecystitis=None, acute_appendicitis=None, acute_diverticulitis=None, pyelonephritis=None, acute_pneumonia=None, copd_exacerbation=None, acute_heart_failure=None, alcohol_withdrawal=None, bowel_obstruction=None):
+    def __init__(self, type, at, duration=None, bed=None, beds=None, med=None, drift=None, shortage=None, reason=None, oxygen=None, power=None, network=None, medication=None, pump=None, lab=None, ventilator=None, dialysis=None, cardiac_arrest=None, sepsis=None, anaphylaxis=None, hemorrhage=None, cold_exposure=None, heat_exposure=None, smoke_inhalation=None, opioid_overdose=None, pulmonary_embolism=None, stroke=None, hypoglycemia=None, hyperkalemia=None, status_epilepticus=None, diabetic_ketoacidosis=None, thyroid_storm=None, malignant_hyperthermia=None, tension_pneumothorax=None, adrenal_crisis=None, cardiogenic_shock=None, pericardial_tamponade=None, asthma_exacerbation=None, serotonin_syndrome=None, myocardial_infarction=None, aortic_dissection=None, carbon_monoxide_poisoning=None, bacterial_meningitis=None, acute_pancreatitis=None, acute_cholecystitis=None, acute_appendicitis=None, acute_diverticulitis=None, pyelonephritis=None, acute_pneumonia=None, copd_exacerbation=None, acute_heart_failure=None, alcohol_withdrawal=None, bowel_obstruction=None, acute_kidney_injury=None):
         if type not in VALID_TYPES:
             raise ValueError("unknown chaos type: %r" % type)
         if type == "stockout":
@@ -3328,6 +3405,12 @@ class ChaosEvent:
                     bowel_obstruction
                 )
             )
+        if type == "acute_kidney_injury":
+            acute_kidney_injury = (
+                validate_acute_kidney_injury(
+                    acute_kidney_injury
+                )
+            )
         if type == "sensor_drift":
             drift = validate_drift(drift)
         if type == "staff_shortage":
@@ -3399,6 +3482,7 @@ class ChaosEvent:
         self.acute_heart_failure = acute_heart_failure
         self.alcohol_withdrawal = alcohol_withdrawal
         self.bowel_obstruction = bowel_obstruction
+        self.acute_kidney_injury = acute_kidney_injury
         self.acute_cholecystitis = acute_cholecystitis
         self.serotonin_syndrome = serotonin_syndrome
 
@@ -5812,6 +5896,31 @@ class ChaosEngine:
                     m.bowel_obstruction_until = ev.end
                     m.bowel_obstruction_cfg = (
                         ev.bowel_obstruction
+                    )
+            elif ev.type == "acute_kidney_injury":
+                # failing kidneys stop clearing
+                # fluid, acid, and potassium for
+                # the window: heart rate,
+                # breathing, pressures, and
+                # temperature climb, saturation
+                # falls. The monitor holds the
+                # acute-kidney-injury end and the
+                # config; the drift itself grows
+                # and recovers in the monitor tick
+                # (see
+                # Monitor._step_acute_kidney_injury),
+                # with no device to gate on — any
+                # patient can develop it, so every
+                # targeted bed drifts. An
+                # overlapping event only extends
+                # the window and refreshes the
+                # config, like the bowel
+                # obstruction above.
+                for b in ev.targets(ward):
+                    m = ward.monitors[b]
+                    m.acute_kidney_injury_until = ev.end
+                    m.acute_kidney_injury_cfg = (
+                        ev.acute_kidney_injury
                     )
             elif ev.type == "dropout":
                 for b in ev.targets(ward):

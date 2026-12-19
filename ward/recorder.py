@@ -195,6 +195,7 @@ def summarize(path):
     last_acute_heart_failure = None
     last_alcohol_withdrawal = None
     last_bowel_obstruction = None
+    last_acute_kidney_injury = None
     last_acute_cholecystitis = None
     last_serotonin_syndrome = None
     last_partition = None
@@ -447,6 +448,12 @@ def summarize(path):
             ):
                 last_bowel_obstruction = obj[
                     "bowel_obstruction"
+                ]
+            if isinstance(
+                obj.get("acute_kidney_injury"), dict
+            ):
+                last_acute_kidney_injury = obj[
+                    "acute_kidney_injury"
                 ]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
@@ -3232,6 +3239,39 @@ def summarize(path):
                 ),
             }
             if last_bowel_obstruction is not None
+            else None
+        ),
+        # acute-kidney-injury totals from the last
+        # tick: how many beds have a patient with
+        # acute kidney injury, how many are drifting,
+        # the largest drift per vital, and each
+        # drifting bed's drift — so a run's acute
+        # kidney injury and its clinical cost are
+        # visible without replaying every tick.
+        "acute_kidney_injury": (
+            {
+                "beds_affected": (
+                    last_acute_kidney_injury[
+                        "beds_affected"
+                    ]
+                ),
+                "beds_drifting": (
+                    last_acute_kidney_injury[
+                        "beds_drifting"
+                    ]
+                ),
+                "max_drift": last_acute_kidney_injury[
+                    "max_drift"
+                ],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_acute_kidney_injury[
+                        "beds"
+                    ]
+                    if b["drifting"]
+                },
+            }
+            if last_acute_kidney_injury is not None
             else None
         ),
     }

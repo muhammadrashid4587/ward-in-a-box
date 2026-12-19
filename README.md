@@ -132,6 +132,11 @@ bowel obstruction that traps fluid and gas
 until a patient's heart rate, breathing, and
 temperature climb and their blood pressure
 and saturation fall,
+acute kidney injury that stops the kidneys
+clearing fluid, acid, and potassium until a
+patient's heart rate, breathing, blood
+pressure, and temperature climb and their
+saturation falls,
 and lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
 CLI runs a scenario file.
@@ -1395,6 +1400,28 @@ python3 -m ward.cli scenarios/alcohol-withdrawal.json --seed 42
 # not targeted, is untouched
 python3 -m ward.cli scenarios/bowel-obstruction.json --seed 42
 
+# Acute kidney injury: bed 0's patient has acute
+# kidney injury from 5 s to 60 s — an
+# acute_kidney_injury alarm raises at 5 s and
+# clears at 60 s, the heart rate climbs 0.48 bpm
+# a tick to 26.4 by 59 s — reading 101.76 — the
+# respiratory rate climbs 0.28 a tick to 15.4 —
+# reading 28.74, tachypnea from 36 s — the
+# systolic climbs 0.40 a tick to 22.0 — reading
+# 132.3 — the diastolic climbs 0.22 a tick to
+# 12.1 — reading 86.62 — the temperature climbs
+# 0.014 a tick to 0.77 — reading 37.64 — and the
+# saturation slips 0.06 a tick to -3.3 — reading
+# 92.87, score 6 (medium) — then all six recover
+# 0.48 a tick once fluids, stopping nephrotoxic
+# drugs, and treating the cause settle it, the
+# temperature drift gone at 61 s, the saturation
+# drift at 66 s, the diastolic drift at 85 s, the
+# respiratory-rate drift at 92 s, the systolic at
+# 105 s, and the heart rate back to zero at
+# 114 s, while bed 1, not targeted, is untouched
+python3 -m ward.cli scenarios/acute-kidney-injury.json --seed 42
+
 # Bowel-obstruction hooks: the same ward, with the
 # bowel obstruction starting at 5 s and nasogastric
 # decompression, IV fluids, and surgery settling
@@ -1988,6 +2015,16 @@ python3 -m ward.cli scenarios/example.json --seed 42
   with a bowel obstruction, how many beds are
   drifting, and the largest drift per vital — as
   JSON (503 while partitioned)
+- `GET /acute-kidney-injury` — per-bed
+  acute-kidney-injury state: whether the patient
+  has acute kidney injury, when fluids, stopping
+  nephrotoxic drugs, and treating the cause end
+  the window, and how far each vital has drifted
+  from the acute kidney injury, plus ward totals
+  — how many beds have a patient with acute
+  kidney injury, how many beds are drifting, and
+  the largest drift per vital — as JSON (503
+  while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -2230,7 +2267,9 @@ acute-heart-failure summary from
 alcohol-withdrawal summary from
 `/alcohol-withdrawal`, the
 bowel-obstruction summary from
-`/bowel-obstruction`,
+`/bowel-obstruction`, the
+acute-kidney-injury summary from
+`/acute-kidney-injury`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -3256,6 +3295,30 @@ Chaos types:
   drift recovers at `recovery_rate` per second,
   the patient stabilising on treatment. See
   Bowel obstruction below.
+
+- `acute_kidney_injury` — a patient has acute kidney injury for `duration` seconds; needs
+  `"acute_kidney_injury"`, a map with `"drift"`
+  (a map of vital to drift rate per second,
+  required — for example `{"heart_rate": 0.48,
+  "resp_rate": 0.28, "spo2": -0.06, "systolic":
+  0.40, "diastolic": 0.22, "temperature":
+  0.014}`), and `"recovery_rate"` (how fast each
+  vital's drift shrinks back per second once
+  fluids, stopping nephrotoxic drugs, and
+  treating the cause settle it, default the
+  largest absolute drift rate). While the acute
+  kidney injury lasts the patient drifts: their
+  true vitals move by the configured rates per
+  second, the alarms, the NEWS2 score, trend
+  alerts, and escalations all respond, and an
+  `acute_kidney_injury` alarm raises until the
+  injury settles. Any patient can develop it —
+  there is no device to be on, so no bed is
+  exempt — and which patient is affected is the
+  event's target beds. Once the injury settles
+  the drift recovers at `recovery_rate` per
+  second, the patient stabilising on treatment.
+  See Acute kidney injury below.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -9438,6 +9501,106 @@ drift at 92 s, the systolic at 105 s, and the
 heart rate back to zero at 114 s, while bed 1,
 not targeted, never drifts.
 
+## Acute kidney injury
+
+An `acute_kidney_injury` chaos event puts a
+patient with acute kidney injury for a window,
+so the patient deteriorates off a stable
+baseline:
+
+```json
+{"type": "acute_kidney_injury", "at": 5,
+ "duration": 55,
+ "acute_kidney_injury":
+   {"drift": {"heart_rate": 0.48,
+              "resp_rate": 0.28,
+              "spo2": -0.06,
+              "systolic": 0.40,
+              "diastolic": 0.22,
+              "temperature": 0.014},
+    "recovery_rate": 0.48}}
+```
+
+Any patient can develop it: there is no device
+to be on, so no patient flag gates the event —
+which patient is affected is the event's target
+beds, and a bed the event does not target is
+untouched. While the acute kidney injury lasts,
+the patient's true vitals move by the configured
+`drift` rates per second — failing kidneys stop
+clearing fluid, acid, and potassium, so the
+respiratory rate climbs as acidosis and fluid
+overload drive breathing, the systolic and
+diastolic pressures climb with the retained
+fluid, the heart rate climbs, the temperature
+climbs slightly, and the saturation slips as
+fluid backs up into the lungs — so the tachypnea
+alarm, the NEWS2 score, trend alerts, and
+escalations all respond exactly as they would to
+a patient genuinely with acute kidney injury,
+and an `acute_kidney_injury` alarm raises the
+tick it starts and clears the tick fluids,
+stopping nephrotoxic drugs, and treating the
+cause settle the injury. It is a real change,
+not a sensor error: the drift is added to the
+patient's walked vitals, like the
+bowel-obstruction drift, and the reported
+reading is still clamped inside the plausible
+envelope. Once the injury settles the drift
+shrinks back toward zero at `recovery_rate` per
+second, the patient stabilising on treatment.
+The drift is cleared on a new admission, like
+the oxygen deficit — and an acute kidney injury
+still running starts drifting the new patient
+again from zero. Every reading carries its drift
+(`"acute_kidney_injury_drift"`), every snapshot
+carries an `"acute_kidney_injury"` object with
+the per-bed state — whether the patient has
+acute kidney injury, when fluids, stopping
+nephrotoxic drugs, and treating the cause end
+the window, and how far each vital has drifted —
+and ward totals (how many beds have a patient
+with acute kidney injury, how many beds are
+drifting, and the largest drift per vital),
+served on its own by `GET /acute-kidney-injury`
+and carried in every WebSocket frame, and the
+run summary (`--summary`) reports the same
+totals from the last tick. Two honest
+limitations, shared with bowel obstruction: the
+drift has no cap of its own — a very long acute
+kidney injury keeps deteriorating the patient
+until it ends, and only the plausible-envelope
+clamp on the reported reading bounds it, so a
+scenario with a long window should use a modest
+rate — and there is no creatinine, urine-output,
+potassium, or acid-base measure of its own, so
+the injury is visible only through the drift and
+the `acute_kidney_injury` alarm. See
+`scenarios/acute-kidney-injury.json` for a
+runnable example: over a seeded 220-tick run bed
+0's patient has acute kidney injury from 5 s to
+60 s, the `acute_kidney_injury` alarm raises at
+5 s and clears at 60 s, the heart rate climbs
+0.48 bpm a tick to 26.4 at 59 s — reading
+101.76 — the respiratory rate climbs 0.28 a tick
+to 15.4 — reading 28.74, with tachypnea raised
+at 36 s and the NEWS2 respiratory component at
+3 — the systolic climbs 0.40 a tick to 22.0 —
+reading 132.3, NEWS2 systolic component 0 — the
+diastolic climbs 0.22 a tick to 12.1 — reading
+86.62 — the temperature climbs 0.014 a tick to
+0.77 — reading 37.64 — and the saturation slips
+0.06 a tick to -3.3 — reading 92.87, NEWS2
+saturation component 2, score 6 (medium) — then
+all six recover 0.48 a tick once fluids,
+stopping nephrotoxic drugs, and treating the
+cause settle it, the temperature drift gone at
+61 s, the saturation drift at 66 s, the
+diastolic drift at 85 s, the respiratory-rate
+drift at 92 s, the systolic at 105 s, and the
+heart rate back to zero at 114 s, while bed 1,
+not targeted, never drifts.
+
 ## Bowel-obstruction hooks
 
 A patient with a bowel obstruction is the moment a
@@ -14162,3 +14325,21 @@ the hook totals.
   every snapshot, WebSocket frame, and the run
   summary)
   — done in v0.167.0
+- Acute kidney injury (a chaos event that puts a
+  patient with acute kidney injury for a window —
+  the heart rate, respiratory rate, systolic and
+  diastolic pressures, and temperature climb and
+  the saturation falls, by configured rates per
+  second, as failing kidneys stop clearing fluid,
+  acid, and potassium, so the tachypnea alarm,
+  the NEWS2 score, trend alerts, and escalations
+  all respond, and an `acute_kidney_injury` alarm
+  raises until fluids, stopping nephrotoxic
+  drugs, and treating the cause settle it, with
+  the drift recovering at a configured rate once
+  it is over; any patient can develop it, so the
+  event targets beds directly with no device flag
+  to gate on; in every snapshot, WebSocket frame,
+  a `GET /acute-kidney-injury` endpoint, and the
+  run summary)
+  — done in v0.168.0
