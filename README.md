@@ -124,6 +124,10 @@ acute heart failure that floods a patient's
 lungs with pulmonary oedema until their
 breathing, heart rate, and blood pressure
 climb and their saturation falls,
+alcohol withdrawal that unleashes a
+sympathetic surge until a patient's heart
+rate, blood pressure, breathing, and
+temperature climb and their saturation slips,
 and lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
 CLI runs a scenario file.
@@ -1341,6 +1345,29 @@ python3 -m ward.cli scenarios/copd-exacerbation.json --seed 42
 # 114 s, while bed 1, not targeted, is untouched
 python3 -m ward.cli scenarios/acute-heart-failure.json --seed 42
 
+# Alcohol withdrawal: bed 0's patient is in alcohol
+# withdrawal from 5 s to 60 s — an
+# alcohol_withdrawal alarm raises at 5 s and
+# clears at 60 s, the heart rate climbs 0.55 bpm
+# a tick to 30.25 by 59 s — reading 105.61 — the
+# systolic climbs 0.34 a tick to 18.7 — reading
+# 129.0 — the respiratory rate climbs 0.22 a
+# tick to 12.1 — reading 25.44, tachypnea from
+# 45 s — the diastolic climbs 0.20 a tick to
+# 11.0 — reading 85.52 — the temperature climbs
+# 0.012 a tick to 0.66 — reading 37.53 — and
+# the saturation slips 0.05 a tick to -2.75 —
+# reading 93.42, score 5 (medium) — then all
+# six recover 0.55 a tick once benzodiazepines
+# and supportive care settle it, the
+# temperature drift gone at 61 s, the saturation
+# drift at 64 s, the diastolic drift at 79 s,
+# the respiratory-rate drift at 81 s, the
+# systolic at 93 s, and the heart rate back to
+# zero at 114 s, while bed 1, not targeted, is
+# untouched
+python3 -m ward.cli scenarios/alcohol-withdrawal.json --seed 42
+
 # Acute-heart-failure hooks: the same ward, with the
 # acute heart failure starting at 5 s and diuretics,
 # vasodilators, and oxygen settling it at 60 s also
@@ -1899,6 +1926,15 @@ python3 -m ward.cli scenarios/example.json --seed 42
   in acute heart failure, how many beds are
   drifting, and the largest drift per vital — as
   JSON (503 while partitioned)
+- `GET /alcohol-withdrawal` — per-bed
+  alcohol-withdrawal state: whether the patient is
+  in alcohol withdrawal, when
+  benzodiazepines and supportive care end the window, and how far each vital
+  has drifted from the alcohol withdrawal, plus
+  ward totals — how many beds have a patient
+  in alcohol withdrawal, how many beds are
+  drifting, and the largest drift per vital — as
+  JSON (503 while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -2137,7 +2173,9 @@ acute-pneumonia summary from
 COPD-exacerbation summary from
 `/copd-exacerbation`, the
 acute-heart-failure summary from
-`/acute-heart-failure`,
+`/acute-heart-failure`, the
+alcohol-withdrawal summary from
+`/alcohol-withdrawal`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -3117,6 +3155,29 @@ Chaos types:
   drift recovers at `recovery_rate` per second,
   the patient stabilising on treatment. See
   Acute heart failure below.
+
+- `alcohol_withdrawal` — a patient is in alcohol withdrawal for `duration` seconds; needs
+  `"alcohol_withdrawal"`, a map with `"drift"` (a
+  map of vital to drift rate per second,
+  required — for example `{"heart_rate": 0.55,
+  "resp_rate": 0.22, "spo2": -0.05, "systolic":
+  0.34, "diastolic": 0.20, "temperature":
+  0.012}`), and `"recovery_rate"` (how fast each
+  vital's drift shrinks back per second once
+  benzodiazepines and supportive care settle it, default the largest absolute
+  drift rate). While the alcohol withdrawal lasts
+  the patient drifts: their true vitals move by
+  the configured rates per second, the alarms,
+  the NEWS2 score, trend alerts, and escalations
+  all respond, and an `alcohol_withdrawal` alarm
+  raises until the alcohol withdrawal settles.
+  Any patient can have it — there is no device
+  to be on, so no bed is exempt — and which
+  patient is affected is the event's target
+  beds. Once the alcohol withdrawal settles the
+  drift recovers at `recovery_rate` per second,
+  the patient stabilising on treatment. See
+  Alcohol withdrawal below.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -9105,6 +9166,99 @@ respiratory-rate drift at 99 s, and the heart
 rate back to zero at 114 s, while bed 1, not
 targeted, never drifts.
 
+## Alcohol withdrawal
+
+An `alcohol_withdrawal` chaos event puts a patient
+in alcohol withdrawal for a window, so the
+patient deteriorates off a stable baseline:
+
+```json
+{"type": "alcohol_withdrawal", "at": 5,
+ "duration": 55,
+ "alcohol_withdrawal":
+   {"drift": {"heart_rate": 0.55,
+              "resp_rate": 0.22,
+              "spo2": -0.05,
+              "systolic": 0.34,
+              "diastolic": 0.20,
+              "temperature": 0.012},
+    "recovery_rate": 0.55}}
+```
+
+Any patient can have it: there is no device to
+be on, so no patient flag gates the event —
+which patient is affected is the event's target
+beds, and a bed the event does not target is
+untouched. While the alcohol withdrawal lasts,
+the patient's true vitals move by the configured
+`drift` rates per second — abrupt abstinence
+unleashes a sympathetic surge as inhibitory
+GABA tone falls and excitatory glutamate
+rebounds, so the heart rate climbs fastest,
+the systolic and diastolic pressures climb
+with vasoconstriction, the respiratory rate
+and temperature climb with autonomic
+hyperactivity, and the saturation slips
+slightly — so the tachypnea alarm,
+the NEWS2 score, trend alerts, and escalations
+all respond exactly as they would to a patient
+genuinely in alcohol withdrawal, and a
+`alcohol_withdrawal` alarm raises the tick it
+starts and clears the tick benzodiazepines and supportive care settle the alcohol withdrawal. It is a real change, not a sensor
+error: the drift is added to the patient's
+walked vitals, like the acute-heart-failure drift,
+and the reported reading is still clamped inside
+the plausible envelope. Once the alcohol withdrawal settles the drift shrinks back
+toward zero at `recovery_rate` per second, the
+patient stabilising on treatment. The drift is
+cleared on a new admission, like the oxygen
+deficit — and alcohol withdrawal still running
+starts drifting the new patient again from zero.
+Every reading carries its drift
+(`"alcohol_withdrawal_drift"`), every snapshot
+carries a `"alcohol_withdrawal"` object with the
+per-bed state — whether the patient is in alcohol withdrawal, when benzodiazepines and supportive care end the window,
+and how far each vital has drifted — and ward
+totals (how many beds have a patient in alcohol withdrawal, how many beds are drifting,
+and the largest drift per vital), served on its
+own by `GET /alcohol-withdrawal` and carried in
+every WebSocket frame, and the run summary
+(`--summary`) reports the same totals from the
+last tick. Two honest limitations, shared with acute heart failure: the drift has no cap of its
+own — a very long alcohol withdrawal keeps
+deteriorating the patient until it ends, and
+only the plausible-envelope clamp on the
+reported reading bounds it, so a scenario with a
+long window should use a modest rate — and there
+is no tremor, sweating, agitation score, or
+consciousness change of its own, so the
+alcohol withdrawal is visible only through the
+drift and the `alcohol_withdrawal` alarm. See
+`scenarios/alcohol-withdrawal.json` for a
+runnable example: over a seeded 220-tick run bed
+0's patient is in alcohol withdrawal from 5 s
+to 60 s, the `alcohol_withdrawal` alarm raises
+at 5 s and clears at 60 s, the heart rate
+climbs 0.55 bpm a tick to 30.25 at 59 s —
+reading 105.61 — the systolic climbs 0.34 a
+tick to 18.7 — reading 129.0 — the respiratory
+rate climbs 0.22 a tick to 12.1 — reading
+25.44, with tachypnea raised at 45 s and the
+NEWS2 respiratory component at 3 — the
+diastolic climbs 0.20 a tick to 11.0 — reading
+85.52 — the temperature climbs 0.012 a tick to
+0.66 — reading 37.53 — and the saturation
+slips 0.05 a tick to -2.75 — reading 93.42,
+NEWS2 saturation component 1, score 5
+(medium) — then all six recover 0.55 a tick
+once benzodiazepines and supportive care
+settle it, the temperature drift gone at 61 s,
+the saturation drift at 64 s, the diastolic
+drift at 79 s, the respiratory-rate drift at
+81 s, the systolic at 93 s, and the heart rate
+back to zero at 114 s, while bed 1, not
+targeted, never drifts.
+
 ## Acute-heart-failure hooks
 
 A patient in acute heart failure
@@ -13616,3 +13770,21 @@ the hook totals.
   every snapshot, WebSocket frame, and the run
   summary)
   — done in v0.163.0
+- Alcohol withdrawal (a chaos event that puts a
+  patient in alcohol withdrawal for a window —
+  the heart rate, systolic and diastolic
+  pressures, respiratory rate, and temperature
+  climb and the saturation slips, by configured
+  rates per second, as abrupt abstinence
+  unleashes a sympathetic surge, so the
+  tachypnea alarm, the NEWS2 score, trend
+  alerts, and escalations all respond, and an
+  `alcohol_withdrawal` alarm raises until
+  benzodiazepines and supportive care settle it,
+  with the drift recovering at a configured rate
+  once it is over; any patient can be in it, so
+  the event targets beds directly with no device
+  flag to gate on; in every snapshot, WebSocket
+  frame, a `GET /alcohol-withdrawal` endpoint,
+  and the run summary)
+  — done in v0.164.0

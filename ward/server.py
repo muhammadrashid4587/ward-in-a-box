@@ -423,6 +423,14 @@ def make_handler(ward):
                     200,
                     ward.acute_heart_failure_summary(),
                 )
+            elif path == "/alcohol-withdrawal":
+                if ward.partitioned:
+                    self._send_json(503, {"error": "partitioned"})
+                    return
+                self._send_json(
+                    200,
+                    ward.alcohol_withdrawal_summary(),
+                )
             elif path == "/partition":
                 if ward.partitioned:
                     self._send_json(503, {"error": "partitioned"})
@@ -690,6 +698,9 @@ def make_handler(ward):
                         ),
                         "acute_heart_failure": (
                             ward.acute_heart_failure_summary()
+                        ),
+                        "alcohol_withdrawal": (
+                            ward.alcohol_withdrawal_summary()
                         ),
                         "partition": ward.partition_summary(),
                         "dropout": ward.dropout_summary(),

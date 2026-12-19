@@ -104,6 +104,7 @@ from ward.chaos import (
     validate_acute_pneumonia,
     validate_copd_exacerbation,
     validate_acute_heart_failure,
+    validate_alcohol_withdrawal,
     validate_acute_pancreatitis,
     validate_acute_cholecystitis,
     validate_asthma_exacerbation,
@@ -51386,3 +51387,501 @@ class TestAcuteHeartFailureHooks(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+class TestAlcoholWithdrawal(unittest.TestCase):
+    # Alcohol withdrawal: bed 0's patient is in
+    # alcohol withdrawal from t=5 for 55 s —
+    # abrupt abstinence unleashes a sympathetic
+    # surge, so their heart rate climbs 0.55 bpm
+    # a tick, their systolic climbs 0.34 a tick,
+    # their respiratory rate climbs 0.22 a tick,
+    # their diastolic climbs 0.20 a tick, their
+    # temperature climbs 0.012 a tick, and their
+    # saturation slips 0.05 a tick. Then all six
+    # recover 0.55 a tick once benzodiazepines
+    # and supportive care settle it —
+    # and an alcohol_withdrawal alarm raises until
+    # they do. Bed 1, not targeted, is untouched.
+    ALCOHOL_WITHDRAWAL = {
+        "drift": {"heart_rate": 0.55, "resp_rate": 0.22,
+                  "spo2": -0.05, "systolic": 0.34,
+                  "diastolic": 0.20,
+                  "temperature": 0.012},
+        "recovery_rate": 0.55,
+    }
+
+    def _alcohol_withdrawal_ward(self):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "alcohol_withdrawal",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    alcohol_withdrawal=(
+                        self.ALCOHOL_WITHDRAWAL
+                    ),
+                )
+            ],
+            seed=42,
+        )
+
+    def test_alcohol_withdrawal_config_validation(self):
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "alcohol_withdrawal", at=0,
+                duration=10, bed=0,
+            )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "alcohol_withdrawal", at=0,
+                duration=10, bed=0,
+                alcohol_withdrawal="alcohol_withdrawal",
+            )
+        with self.assertRaises(ValueError):
+            validate_alcohol_withdrawal(None)
+        for bad_drift in (None, {}, {"spo2": 0},
+                          {"blood_alcohol": 1.0}):
+            with self.assertRaises(ValueError):
+                ChaosEvent(
+                    "alcohol_withdrawal", at=0,
+                    duration=10, bed=0,
+                    alcohol_withdrawal={
+                        "drift": bad_drift
+                    },
+                )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "alcohol_withdrawal", at=0,
+                duration=10, bed=0,
+                alcohol_withdrawal={
+                    "drift": {"temperature": 0.03},
+                    "recovery_rate": 0,
+                },
+            )
+        ev = ChaosEvent(
+            "alcohol_withdrawal", at=0,
+            duration=10, bed=0,
+            alcohol_withdrawal={
+                "drift": {"heart_rate": 0.5,
+                          "temperature": 0.03}
+            },
+        )
+        self.assertEqual(
+            ev.alcohol_withdrawal,
+            {
+                "drift": {"heart_rate": 0.5,
+                          "temperature": 0.03},
+                "recovery_rate": 0.5,
+            },
+        )
+        ev = ChaosEvent(
+            "alcohol_withdrawal", at=0,
+            duration=10, bed=0,
+            alcohol_withdrawal=(
+                self.ALCOHOL_WITHDRAWAL
+            ),
+        )
+        self.assertEqual(
+            ev.alcohol_withdrawal,
+            self.ALCOHOL_WITHDRAWAL,
+        )
+
+    def test_vitals_drift_while_alcohol_withdrawal(self):
+        ward = self._alcohol_withdrawal_ward()
+        snaps = [ward.tick() for _ in range(60)]
+        self.assertEqual(
+            snaps[3]["beds"][0][
+                "alcohol_withdrawal_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            snaps[4]["beds"][0][
+                "alcohol_withdrawal_drift"
+            ],
+            {"heart_rate": 0.55, "resp_rate": 0.22,
+             "spo2": -0.05, "systolic": 0.34,
+             "diastolic": 0.20, "temperature": 0.012},
+        )
+        # 55 ticks of drift by t=59.
+        self.assertEqual(
+            snaps[58]["beds"][0][
+                "alcohol_withdrawal_drift"
+            ],
+            {"heart_rate": 30.25, "resp_rate": 12.1,
+             "spo2": -2.75, "systolic": 18.7,
+             "diastolic": 11.0, "temperature": 0.66},
+        )
+        self.assertEqual(snaps[58]["beds"][0]["heart_rate"],
+                         105.61)
+        self.assertEqual(snaps[58]["beds"][0]["resp_rate"],
+                         25.44)
+        self.assertEqual(snaps[58]["beds"][0]["spo2"], 93.42)
+        self.assertEqual(snaps[58]["beds"][0]["systolic"],
+                         129.0)
+        self.assertEqual(snaps[58]["beds"][0]["diastolic"],
+                         85.52)
+        self.assertEqual(
+            snaps[58]["beds"][0]["temperature"], 37.53
+        )
+        self.assertTrue(
+            all(
+                s["beds"][1][
+                    "alcohol_withdrawal_drift"
+                ] == {}
+                for s in snaps
+            )
+        )
+        # NEWS2 at t=59: resp 3, spo2 1, systolic 0,
+        # heart rate 1, temperature 0 — score 5,
+        # medium, red.
+        news2 = snaps[58]["beds"][0]["news2"]
+        self.assertEqual(news2["components"]["resp_rate"], 3)
+        self.assertEqual(news2["components"]["spo2"], 1)
+        self.assertEqual(news2["components"]["systolic"], 0)
+        self.assertEqual(news2["components"]["heart_rate"], 1)
+        self.assertEqual(
+            news2["components"]["temperature"], 0
+        )
+        self.assertEqual(news2["score"], 5)
+        self.assertEqual(news2["risk"], "medium")
+        self.assertTrue(news2["red_score"])
+        detail = snaps[29][
+            "alcohol_withdrawal"
+        ]["beds"][0]
+        self.assertTrue(
+            detail["alcohol_withdrawal_active"]
+        )
+        self.assertEqual(
+            detail["alcohol_withdrawal_until"], 60.0
+        )
+        self.assertEqual(
+            detail["drift"],
+            {"heart_rate": 14.3, "resp_rate": 5.72,
+             "spo2": -1.3, "systolic": 8.84,
+             "diastolic": 5.2, "temperature": 0.312},
+        )
+        self.assertTrue(detail["drifting"])
+        summary = snaps[29]["alcohol_withdrawal"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(summary["max_drift"], detail["drift"])
+
+    def test_alcohol_withdrawal_alarm(self):
+        ward = self._alcohol_withdrawal_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertNotIn(
+            "alcohol_withdrawal",
+            snaps[3]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "alcohol_withdrawal",
+            snaps[4]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "alcohol_withdrawal",
+            snaps[58]["beds"][0]["alarms"],
+        )
+        self.assertNotIn(
+            "alcohol_withdrawal",
+            snaps[59]["beds"][0]["alarms"],
+        )
+        self.assertTrue(
+            all(
+                "alcohol_withdrawal"
+                not in s["beds"][1]["alarms"]
+                for s in snaps
+            )
+        )
+        history = list(ward.monitors[0].alarm_history)
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "alcohol_withdrawal"],
+            [{"alarm": "alcohol_withdrawal",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
+        # The climbing respiratory rate trips the
+        # tachypnea alarm from 45 s to 61 s while
+        # the drift recovers; the systolic climbs,
+        # so there is never hypotension.
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "tachypnea"],
+            [{"alarm": "tachypnea", "raised_t": 45.0,
+              "cleared_t": 61.0}],
+        )
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "hypotension"],
+            [],
+        )
+
+    def test_drift_recovers_after_alcohol_withdrawal_settles(self):
+        ward = self._alcohol_withdrawal_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        # The alcohol withdrawal settles at t=60:
+        # all six shrink 0.55 a tick; temperature
+        # gone at t=61, spo2 at t=64, diastolic at
+        # t=79, resp_rate at t=81, systolic at
+        # t=93, and heart_rate — the largest — at
+        # t=114.
+        self.assertEqual(
+            snaps[59]["beds"][0][
+                "alcohol_withdrawal_drift"
+            ],
+            {"heart_rate": 29.7, "resp_rate": 11.55,
+             "spo2": -2.2, "systolic": 18.15,
+             "diastolic": 10.45, "temperature": 0.11},
+        )
+        self.assertEqual(
+            snaps[61]["beds"][0][
+                "alcohol_withdrawal_drift"
+            ],
+            {"heart_rate": 28.6, "resp_rate": 10.45,
+             "spo2": -1.1, "systolic": 17.05,
+             "diastolic": 9.35},
+        )
+        self.assertEqual(
+            snaps[63]["beds"][0][
+                "alcohol_withdrawal_drift"
+            ],
+            {"heart_rate": 27.5, "resp_rate": 9.35,
+             "systolic": 15.95, "diastolic": 8.25},
+        )
+        self.assertEqual(
+            snaps[79]["beds"][0][
+                "alcohol_withdrawal_drift"
+            ],
+            {"heart_rate": 18.7, "resp_rate": 0.55,
+             "systolic": 7.15},
+        )
+        self.assertEqual(
+            snaps[83]["beds"][0][
+                "alcohol_withdrawal_drift"
+            ],
+            {"heart_rate": 16.5, "systolic": 4.95},
+        )
+        self.assertEqual(
+            snaps[94]["beds"][0][
+                "alcohol_withdrawal_drift"
+            ],
+            {"heart_rate": 10.45},
+        )
+        self.assertEqual(
+            snaps[113]["beds"][0][
+                "alcohol_withdrawal_drift"
+            ],
+            {},
+        )
+        self.assertFalse(
+            snaps[113]["alcohol_withdrawal"][
+                "beds"
+            ][0]["drifting"]
+        )
+        self.assertEqual(
+            snaps[113]["alcohol_withdrawal"][
+                "beds_drifting"
+            ],
+            0,
+        )
+        self.assertEqual(
+            snaps[130]["alcohol_withdrawal"][
+                "max_drift"
+            ],
+            {},
+        )
+
+    def test_drift_clears_on_new_admission(self):
+        ward = Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "alcohol_withdrawal", at=5,
+                    duration=55, bed=0,
+                    alcohol_withdrawal=(
+                        self.ALCOHOL_WITHDRAWAL
+                    ),
+                )
+            ],
+            seed=42,
+            cleaning_s=1.0,
+        )
+        for _ in range(30):
+            ward.tick()
+        m = ward.monitors[0]
+        self.assertEqual(
+            m.alcohol_withdrawal_drift,
+            {"heart_rate": 14.3, "resp_rate": 5.72,
+             "spo2": -1.3, "systolic": 8.84,
+             "diastolic": 5.2, "temperature": 0.312},
+        )
+        ward.discharge(0)
+        ward.tick()
+        ward.admit(0, profile="stable")
+        self.assertEqual(
+            m.alcohol_withdrawal_drift, {}
+        )
+
+    def test_alcohol_withdrawal_summary_and_endpoint(self):
+        ward = self._alcohol_withdrawal_ward()
+        snaps = [ward.tick() for _ in range(40)]
+        summary = snaps[39]["alcohol_withdrawal"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"heart_rate": 19.8, "resp_rate": 7.92,
+             "spo2": -1.8, "systolic": 12.24,
+             "diastolic": 7.2, "temperature": 0.432},
+        )
+        server, port = serve_in_thread(ward)
+        try:
+            status, body = get(
+                port, "/alcohol-withdrawal"
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                json.loads(body)["beds"][0]["drift"],
+                summary["max_drift"],
+            )
+            self.assertEqual(
+                json.loads(body)["beds_affected"], 1
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        partitioned = Ward(
+            beds=2,
+            chaos=[ChaosEvent("partition", at=1, duration=5)],
+            seed=4,
+        )
+        partitioned.tick()
+        server, port = serve_in_thread(partitioned)
+        try:
+            status, body = get(
+                port, "/alcohol-withdrawal"
+            )
+            self.assertEqual(status, 503)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_websocket_carries_alcohol_withdrawal(self):
+        ward = self._alcohol_withdrawal_ward()
+        for _ in range(10):
+            ward.tick()  # t=10
+        server, port = serve_in_thread(ward)
+        try:
+            ws = WsClient(port)
+            try:
+                msg = json.loads(ws.read_until_opcode(1))
+                # Next tick t=11: one more drift step.
+                self.assertEqual(
+                    msg["alcohol_withdrawal"][
+                        "beds_affected"
+                    ],
+                    1,
+                )
+                expected = {"heart_rate": 3.85,
+                            "resp_rate": 1.54,
+                            "spo2": -0.35,
+                            "systolic": 2.38,
+                            "diastolic": 1.4,
+                            "temperature": 0.084}
+                self.assertEqual(
+                    msg["alcohol_withdrawal"][
+                        "beds"
+                    ][0]["drift"],
+                    expected,
+                )
+                self.assertEqual(
+                    msg["beds"][0][
+                        "alcohol_withdrawal_drift"
+                    ],
+                    expected,
+                )
+            finally:
+                ws.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_summary_reports_alcohol_withdrawal(self):
+        ward = self._alcohol_withdrawal_ward()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        with Recorder(path, ward.beds, ward.rate_hz,
+                      seed=42) as rec:
+            ward.recorder = rec
+            for _ in range(40):
+                ward.tick()
+        summary = summarize(path)
+        drift = {"heart_rate": 19.8, "resp_rate": 7.92,
+                 "spo2": -1.8, "systolic": 12.24,
+                 "diastolic": 7.2, "temperature": 0.432}
+        self.assertEqual(
+            summary["alcohol_withdrawal"],
+            {
+                "beds_affected": 1,
+                "beds_drifting": 1,
+                "max_drift": drift,
+                "beds": {"0": drift},
+            },
+        )
+
+    def test_scenario_file_loads_and_runs(self):
+        cfg = load_scenario(
+            "scenarios/alcohol-withdrawal.json"
+        )
+        self.assertEqual(len(cfg["chaos"]), 1)
+        self.assertEqual(
+            cfg["chaos"][0].type,
+            "alcohol_withdrawal",
+        )
+        self.assertEqual(
+            cfg["chaos"][0].alcohol_withdrawal,
+            self.ALCOHOL_WITHDRAWAL,
+        )
+        ward = build_ward(cfg, seed=42)
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertEqual(
+            snaps[58]["alcohol_withdrawal"][
+                "beds_affected"
+            ],
+            1,
+        )
+        self.assertEqual(
+            snaps[58]["alcohol_withdrawal"][
+                "beds_drifting"
+            ],
+            1,
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0][
+                "alcohol_withdrawal_drift"
+            ],
+            {"heart_rate": 30.25, "resp_rate": 12.1,
+             "spo2": -2.75, "systolic": 18.7,
+             "diastolic": 11.0, "temperature": 0.66},
+        )
+        self.assertEqual(
+            snaps[58]["beds"][1][
+                "alcohol_withdrawal_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            snaps[130]["beds"][0][
+                "alcohol_withdrawal_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            [a for a in ward.monitors[0].alarm_history
+             if a["alarm"] == "alcohol_withdrawal"],
+            [{"alarm": "alcohol_withdrawal",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )

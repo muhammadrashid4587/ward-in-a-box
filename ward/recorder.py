@@ -193,6 +193,7 @@ def summarize(path):
     last_acute_pneumonia = None
     last_copd_exacerbation = None
     last_acute_heart_failure = None
+    last_alcohol_withdrawal = None
     last_acute_cholecystitis = None
     last_serotonin_syndrome = None
     last_partition = None
@@ -433,6 +434,12 @@ def summarize(path):
             ):
                 last_acute_heart_failure = obj[
                     "acute_heart_failure"
+                ]
+            if isinstance(
+                obj.get("alcohol_withdrawal"), dict
+            ):
+                last_alcohol_withdrawal = obj[
+                    "alcohol_withdrawal"
                 ]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
@@ -3108,6 +3115,40 @@ def summarize(path):
                 ),
             }
             if last_acute_heart_failure is not None
+            else None
+        ),
+        # alcohol-withdrawal totals from the last
+        # tick: how many beds have a patient
+        # in alcohol withdrawal, how many
+        # are drifting, the largest drift per
+        # vital, and each drifting bed's drift — so a
+        # run's alcohol withdrawal and its clinical
+        # cost are
+        # visible without replaying every tick.
+        "alcohol_withdrawal": (
+            {
+                "beds_affected": (
+                    last_alcohol_withdrawal[
+                        "beds_affected"
+                    ]
+                ),
+                "beds_drifting": (
+                    last_alcohol_withdrawal[
+                        "beds_drifting"
+                    ]
+                ),
+                "max_drift": last_alcohol_withdrawal[
+                    "max_drift"
+                ],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_alcohol_withdrawal[
+                        "beds"
+                    ]
+                    if b["drifting"]
+                },
+            }
+            if last_alcohol_withdrawal is not None
             else None
         ),
     }

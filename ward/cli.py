@@ -285,6 +285,9 @@ def load_scenario(path):
                     acute_heart_failure=ev.get(
                         "acute_heart_failure"
                     ),
+                    alcohol_withdrawal=ev.get(
+                        "alcohol_withdrawal"
+                    ),
                 )
             )
         except KeyError as e:
