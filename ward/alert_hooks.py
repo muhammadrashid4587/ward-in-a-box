@@ -214,14 +214,20 @@ in rhabdomyolysis or aggressive IV fluids,
 correcting electrolytes, and treating the cause
 settling it again — rhabdomyolysis starting or
 ending — fires the ward's
-``rhabdomyolysis_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+``rhabdomyolysis_hooks``; the failing liver
+stops clearing toxins, ammonia, and lactate
+in acute liver failure or liver support,
+correcting electrolytes, and treating the cause
+settling it again — acute liver failure starting
+or ending — fires the ward's
+``acute_liver_failure_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All sixty-one share
+All sixty-two share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -1158,6 +1164,23 @@ def validate_rhabdomyolysis_hooks(value):
     return _validate_hooks(
         value, "rhabdomyolysis",
         "rhabdomyolysis_hooks",
+    )
+
+
+def validate_acute_liver_failure_hooks(value):
+    """Normalize an acute-liver-failure hook config (see
+    :func:`_validate_hooks`).
+
+    Fires when acute liver failure starts or ends —
+    when the failing liver stops clearing toxins,
+    ammonia, and lactate and when liver support,
+    correcting electrolytes, and treating the cause
+    settle the acute liver failure again — rather
+    than when a NEWS2 event fires.
+    """
+    return _validate_hooks(
+        value, "acute_liver_failure",
+        "acute_liver_failure_hooks",
     )
 
 

@@ -4060,6 +4060,15 @@ class ChaosEngine:
         # is a new event, so it fires again.
         self._rhabdomyolysis_started = set()
         self._rhabdomyolysis_ended = set()
+        # Acute-liver-failure events fire their
+        # start hook once, on the first tick
+        # inside the window, and their end hook
+        # once, on the first tick after it — a
+        # second acute liver failure window on
+        # the same beds is a new event, so it
+        # fires again.
+        self._acute_liver_failure_started = set()
+        self._acute_liver_failure_ended = set()
 
     def stockouts(self, ward, now):
         """Active pharmacy stockouts: ``{bed_id: {med, ...}}``.
@@ -5215,6 +5224,33 @@ class ChaosEngine:
                 ):
                     self._rhabdomyolysis_ended.add(id(ev))
                     ward._rhabdomyolysis_ended(ev, now)
+            # Acute liver failure: the start hook
+            # fires once, on the first tick inside
+            # the window, and the end hook once, on
+            # the first tick after it — so scenario
+            # code hears the acute liver failure
+            # start and liver support, correcting
+            # electrolytes, and treating the cause
+            # settling the acute liver failure
+            # exactly once per event, even across a
+            # run that ticks past the end. The check
+            # runs before the active gate below, so
+            # an end is caught on the tick the
+            # window closes. An acute-liver-failure
+            # window is per-bed, so the payload
+            # names the beds the event covers, not
+            # the whole ward.
+            if ev.type == "acute_liver_failure":
+                if ev.active(now):
+                    if id(ev) not in self._acute_liver_failure_started:
+                        self._acute_liver_failure_started.add(id(ev))
+                        ward._acute_liver_failure_started(ev, now)
+                elif (
+                    id(ev) in self._acute_liver_failure_started
+                    and id(ev) not in self._acute_liver_failure_ended
+                ):
+                    self._acute_liver_failure_ended.add(id(ev))
+                    ward._acute_liver_failure_ended(ev, now)
             # Staff shortage: the start hook fires once, on the
             # first tick inside the window, and the end hook
             # once, on the first tick after it — so scenario

@@ -1482,6 +1482,14 @@ python3 -m ward.cli scenarios/rhabdomyolysis.json --seed 42
 # endpoint; a dead endpoint is logged, never fatal)
 python3 -m ward.cli scenarios/rhabdomyolysis-hooks.json --seed 42
 
+# Acute-liver-failure hooks: the same ward, with the
+# acute liver failure starting at 5 s and liver
+# support, correcting electrolytes, and treating the
+# cause settling it at 60 s also POSTed to a webhook
+# (here a placeholder URL — point it at your own
+# endpoint; a dead endpoint is logged, never fatal)
+python3 -m ward.cli scenarios/acute-liver-failure-hooks.json --seed 42
+
 # Acute-kidney-injury hooks: the same ward, with the
 # acute kidney injury starting at 5 s and fluids,
 # stopping nephrotoxic drugs, and treating the cause
@@ -10009,6 +10017,76 @@ POSTed to the configured webhook, with 2 hook
 deliveries invoked
 and 0 failed against a stub server.
 
+## Acute-liver-failure hooks
+
+A patient with acute liver failure is the moment a
+ward most needs the outside world to hear about it —
+and the moment someone needs to start liver support,
+correct electrolytes, and treat the cause, because
+the patient is deteriorating now and will keep
+drifting until the acute liver failure settles, as
+the failing liver stops clearing toxins, ammonia,
+and lactate. A ward that wants the outside world to
+hear about that moment — a dashboard, a pager, the
+team treating the acute liver failure — configures
+acute-liver-failure hooks, the same channels as the
+NEWS2 hooks (webhook and/or in-process callback),
+on the same best-effort, never-fatal terms:
+
+```json
+{"acute_liver_failure_hooks": {"webhook_url": "http://127.0.0.1:18099/hooks"}}
+```
+
+Two events fire. `acute_liver_failure_started`
+fires once, in the tick a patient develops acute
+liver failure, with the acute-liver-failure window
+(`"at"`, `"ends"`, `"duration"`), the beds it
+covers — an acute-liver-failure window is per-bed,
+so only the beds the event targets — and the
+acute-liver-failure config, its drift rates and its
+recovery rate, so a hook knows how fast the patient
+will drift and recover. `acute_liver_failure_ended`
+fires once, in the tick liver support, correcting
+electrolytes, and treating the cause settle the
+acute liver failure, with the same window and
+config. A patient with acute liver failure for
+fifty-five ticks fires once, not fifty-five times,
+and a second acute-liver-failure window fires
+again — the start and end are per event, not per
+run. An in-process callback gets the same payloads
+in the tick the event fires (Python API only — a
+scenario file cannot hold a callable), so scenario
+code can page the team directly. Each event records
+whether the hook was invoked (`"hook_invoked"`,
+False with no hooks) and any synchronous error
+(`"hook_errors"`), and the acute-liver-failure
+summary carries the current state
+(`"beds_affected"`, `"beds_drifting"`, `"max_drift"`,
+per-bed `"acute_liver_failure_active"`,
+`"acute_liver_failure_until"`, and `"drift"`), the
+event totals (`"event_count"`, the full `"events"`
+history) and the ward acute-liver-failure hook
+totals (`"acute_liver_failure_hooks"`: whether any
+hook is configured, how many deliveries were
+invoked, how many failed, how many retries were
+spent, and how many deliveries eventually landed)
+— in `GET /acute-liver-failure`, every snapshot and
+WebSocket frame, and the run summary (`--summary`).
+The same retry rules as the NEWS2 hooks apply — a
+failed webhook POST is retried with backoff up to
+`"max_retries"` times, and the event records
+`"hook_retries"` and `"hook_final_status"` alongside
+`"hook_invoked"`. Hooks are off by default, so a
+ward with none configured behaves exactly as
+before. See `scenarios/acute-liver-failure-hooks.json`
+for a runnable example: over a seeded 65-tick run
+bed 0's patient has acute liver failure from 5 s
+and liver support, correcting electrolytes, and
+treating the cause settle the acute liver failure
+at 60 s — POSTed to the configured webhook, with 2
+hook deliveries invoked and 0 failed against a stub
+server.
+
 ## Acute-kidney-injury hooks
 
 A patient with acute kidney injury is the moment a
@@ -14886,3 +14964,18 @@ the hook totals.
   `GET /rhabdomyolysis`, every snapshot,
   WebSocket frame, and the run summary)
   — done in v0.171.0
+- Acute-liver-failure hooks (when a patient
+  develops acute liver failure or liver
+  support, correcting electrolytes, and treating
+  the cause settle the acute liver failure, the
+  ward POSTs a `acute_liver_failure_started` /
+  `acute_liver_failure_ended` event to a
+  configured webhook and/or in-process callback,
+  on the same best-effort, never-fatal terms as
+  the other chaos hooks — with the
+  acute-liver-failure window, the beds it covers,
+  and the acute-liver-failure drift and recovery
+  config; the event history and hook totals in
+  `GET /acute-liver-failure`, every snapshot,
+  WebSocket frame, and the run summary)
+  — done in v0.173.0

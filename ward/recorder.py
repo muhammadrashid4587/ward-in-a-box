@@ -3314,9 +3314,15 @@ def summarize(path):
         # tick: how many beds have a patient with
         # acute_liver_failure, how many are drifting,
         # the largest drift per vital, and each
-        # drifting bed's drift — so a run's
-        # acute_liver_failure and its clinical cost are
-        # visible without replaying every tick.
+        # drifting bed's drift — plus how many
+        # acute-liver-failure hook events fired
+        # this run, and whether the
+        # acute-liver-failure hooks are configured
+        # and how many hook deliveries were
+        # invoked, failed, retried, and delivered
+        # — so a run's acute_liver_failure and its
+        # clinical cost are visible without
+        # replaying every tick.
         "acute_liver_failure": (
             {
                 "beds_affected": (
@@ -3339,6 +3345,23 @@ def summarize(path):
                     ]
                     if b["drifting"]
                 },
+                "event_count": (
+                    last_acute_liver_failure.get(
+                        "event_count", 0
+                    )
+                ),
+                "acute_liver_failure_hooks": (
+                    last_acute_liver_failure.get(
+                        "acute_liver_failure_hooks",
+                        {
+                            "configured": False,
+                            "invoked": 0,
+                            "failed": 0,
+                            "retries": 0,
+                            "delivered": 0,
+                        },
+                    )
+                ),
             }
             if last_acute_liver_failure is not None
             else None
