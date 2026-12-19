@@ -187,14 +187,19 @@ patient's ventilation in a COPD exacerbation or
 bronchodilators, steroids, and controlled oxygen
 settling it again — a COPD exacerbation starting
 or ending — fires the ward's
-``copd_exacerbation_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+``copd_exacerbation_hooks``; a failing left ventricle
+flooding the lungs with pulmonary oedema in acute
+heart failure or diuretics, vasodilators, and
+oxygen settling it again — acute heart failure
+starting or ending — fires the ward's
+``acute_heart_failure_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All fifty-six share
+All fifty-seven share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -1048,6 +1053,23 @@ def validate_copd_exacerbation_hooks(value):
     return _validate_hooks(
         value, "copd_exacerbation",
         "copd_exacerbation_hooks",
+    )
+
+
+def validate_acute_heart_failure_hooks(value):
+    """Normalize an acute-heart-failure hook config (see
+    :func:`_validate_hooks`).
+
+    Fires when acute heart failure starts or ends —
+    when a failing left ventricle floods the lungs
+    with pulmonary oedema and when diuretics,
+    vasodilators, and oxygen settle the acute heart
+    failure again — rather than when a NEWS2 event
+    fires.
+    """
+    return _validate_hooks(
+        value, "acute_heart_failure",
+        "acute_heart_failure_hooks",
     )
 
 

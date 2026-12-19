@@ -3059,7 +3059,13 @@ def summarize(path):
         # tick: how many beds have a patient
         # in acute heart failure, how many
         # are drifting, the largest drift per
-        # vital, and each drifting bed's drift — so a run's acute heart failure and its clinical cost are
+        # vital, and each drifting bed's drift — plus how
+        # many acute-heart-failure hook events fired this
+        # run, and whether the acute-heart-failure
+        # hooks are configured and how many hook
+        # deliveries were invoked, failed,
+        # retried, and delivered — so a run's acute
+        # heart failure and its clinical cost are
         # visible without replaying every tick.
         "acute_heart_failure": (
             {
@@ -3083,6 +3089,23 @@ def summarize(path):
                     ]
                     if b["drifting"]
                 },
+                "event_count": (
+                    last_acute_heart_failure.get(
+                        "event_count", 0
+                    )
+                ),
+                "acute_heart_failure_hooks": (
+                    last_acute_heart_failure.get(
+                        "acute_heart_failure_hooks",
+                        {
+                            "configured": False,
+                            "invoked": 0,
+                            "failed": 0,
+                            "retries": 0,
+                            "delivered": 0,
+                        },
+                    )
+                ),
             }
             if last_acute_heart_failure is not None
             else None

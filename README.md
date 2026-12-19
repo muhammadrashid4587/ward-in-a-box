@@ -1341,6 +1341,14 @@ python3 -m ward.cli scenarios/copd-exacerbation.json --seed 42
 # 114 s, while bed 1, not targeted, is untouched
 python3 -m ward.cli scenarios/acute-heart-failure.json --seed 42
 
+# Acute-heart-failure hooks: the same ward, with the
+# acute heart failure starting at 5 s and diuretics,
+# vasodilators, and oxygen settling it at 60 s also
+# POSTed to a webhook (here a placeholder URL — point
+# it at your own endpoint; a dead endpoint is logged,
+# never fatal)
+python3 -m ward.cli scenarios/acute-heart-failure-hooks.json --seed 42
+
 # COPD-exacerbation hooks: the same ward, with the
 # COPD exacerbation starting at 5 s and
 # bronchodilators, steroids, and controlled oxygen
@@ -9097,6 +9105,81 @@ respiratory-rate drift at 99 s, and the heart
 rate back to zero at 114 s, while bed 1, not
 targeted, never drifts.
 
+## Acute-heart-failure hooks
+
+A patient in acute heart failure
+is the moment a ward most needs the outside world
+to hear about it — and the moment someone needs to
+start diuretics, vasodilators, and
+oxygen, because the patient is deteriorating now
+and will keep drifting until the acute heart failure
+settles, as a failing left ventricle floods the
+lungs with pulmonary oedema. A ward that wants the
+outside world to hear about that moment — a
+dashboard, a pager, the team treating the acute heart
+failure — configures acute-heart-failure hooks,
+the same channels as the NEWS2 hooks (webhook
+and/or in-process callback), on the same
+best-effort, never-fatal terms:
+
+```json
+{"acute_heart_failure_hooks": {"webhook_url": "http://127.0.0.1:18099/hooks"}}
+```
+
+Two events fire. `acute_heart_failure_started`
+fires once, in the tick a patient goes
+into acute heart failure, with the
+acute-heart-failure window (`"at"`, `"ends"`,
+`"duration"`), the beds it covers — an
+acute-heart-failure window is per-bed, so
+only the beds the event targets — and the
+acute-heart-failure config, its drift rates
+and its recovery rate, so a hook knows how fast
+the patient will drift and recover.
+`acute_heart_failure_ended` fires once, in
+the tick diuretics, vasodilators, and
+oxygen settle the acute heart failure, with the
+same window and config. A patient in acute heart
+failure for fifty-five ticks fires once, not
+fifty-five times, and a second acute-heart-failure
+window fires again — the start and end are per
+event, not per run. An in-process callback gets
+the same payloads in the tick the event fires
+(Python API only — a scenario file cannot hold a
+callable), so scenario code can page the team
+directly. Each event records whether the hook was
+invoked (`"hook_invoked"`, False with no hooks)
+and any synchronous error (`"hook_errors"`), and
+the acute-heart-failure summary carries the
+current state (`"beds_affected"`, `"beds_drifting"`,
+`"max_drift"`, per-bed
+`"acute_heart_failure_active"`,
+`"acute_heart_failure_until"`, and `"drift"`),
+the event totals (`"event_count"`, the full
+`"events"` history) and the ward
+acute-heart-failure-hook totals
+(`"acute_heart_failure_hooks"`: whether any
+hook is configured, how many deliveries were
+invoked, how many failed, how many retries were
+spent, and how many deliveries eventually landed)
+— in `GET /acute-heart-failure`, every
+snapshot and WebSocket frame, and the run summary
+(`--summary`). The same retry rules as the NEWS2
+hooks apply — a failed webhook POST is retried
+with backoff up to `"max_retries"` times, and the
+event records `"hook_retries"` and
+`"hook_final_status"` alongside `"hook_invoked"`.
+Hooks are off by default, so a ward with none
+configured behaves exactly as before. See
+`scenarios/acute-heart-failure-hooks.json`
+for a runnable example: over a seeded 65-tick run
+bed 0's patient is in acute heart failure from 5 s
+and diuretics, vasodilators, and
+oxygen settle the acute heart failure at 60 s —
+POSTed to the configured webhook, with 2 hook
+deliveries invoked and 0 failed against a stub
+server.
+
 ## COPD-exacerbation hooks
 
 A patient having a COPD exacerbation
@@ -13517,3 +13600,19 @@ the hook totals.
   frame, a `GET /acute-heart-failure` endpoint,
   and the run summary)
   — done in v0.162.0
+- Acute-heart-failure hooks (when a patient
+  goes into acute heart failure or diuretics,
+  vasodilators, and oxygen settle the acute
+  heart failure, the ward POSTs an
+  `acute_heart_failure_started` /
+  `acute_heart_failure_ended` event to a
+  configured webhook and/or in-process callback,
+  on the same best-effort, never-fatal terms as
+  the other chaos hooks — with the
+  acute-heart-failure window, the beds it
+  covers, and the acute-heart-failure drift
+  and recovery config; the event history and
+  hook totals in `GET /acute-heart-failure`,
+  every snapshot, WebSocket frame, and the run
+  summary)
+  — done in v0.163.0

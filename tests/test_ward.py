@@ -70,6 +70,7 @@ from ward.alert_hooks import (
     validate_pyelonephritis_hooks,
     validate_acute_pneumonia_hooks,
     validate_copd_exacerbation_hooks,
+    validate_acute_heart_failure_hooks,
     validate_staff_shortage_hooks,
     validate_stale_hooks,
     validate_trend_alert_hooks,
@@ -50923,6 +50924,12 @@ class TestAcuteHeartFailure(unittest.TestCase):
                 "beds_drifting": 1,
                 "max_drift": drift,
                 "beds": {"0": drift},
+                "event_count": 1,
+                "acute_heart_failure_hooks": {
+                    "configured": False, "invoked": 0,
+                    "failed": 0, "retries": 0,
+                    "delivered": 0,
+                },
             },
         )
 
@@ -50979,3 +50986,403 @@ class TestAcuteHeartFailure(unittest.TestCase):
             [{"alarm": "acute_heart_failure",
               "raised_t": 5.0, "cleared_t": 60.0}],
         )
+
+
+class TestAcuteHeartFailureHooks(unittest.TestCase):
+    # Acute-heart-failure hooks: a patient
+    # in acute heart failure or
+    # diuretics, vasodilators, and
+    # oxygen settling the acute heart
+    # failure fires the ward's
+    # acute_heart_failure_hooks, the same
+    # webhook/callback machinery as the NEWS2
+    # hooks, so something outside the ward hears
+    # a patient in acute heart failure and
+    # stabilise once it settles. A callback can
+    # use the start to page the team: the
+    # patient is in acute heart failure now, and
+    # they will keep drifting until it settles.
+    ACUTE_HEART_FAILURE = {
+        "drift": {"heart_rate": 0.5, "resp_rate": 0.36,
+                  "spo2": -0.13, "systolic": 0.24,
+                  "diastolic": 0.14,
+                  "temperature": 0.004},
+        "recovery_rate": 0.5,
+    }
+
+    def _acute_heart_failure_hook_ward(self, hooks=None):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "acute_heart_failure",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    acute_heart_failure=(
+                        self.ACUTE_HEART_FAILURE
+                    ),
+                )
+            ],
+            seed=42,
+            acute_heart_failure_hooks=hooks,
+        )
+
+    def test_validate_acute_heart_failure_hooks(self):
+        hooks = validate_acute_heart_failure_hooks(None)
+        self.assertIsInstance(hooks, TrendAlertHooks)
+        self.assertFalse(hooks.configured)
+        self.assertEqual(hooks.kind, "acute_heart_failure")
+        custom = validate_acute_heart_failure_hooks(
+            {"webhook_url": "https://example.invalid/hooks",
+             "timeout_s": 2}
+        )
+        self.assertTrue(custom.configured)
+        self.assertEqual(custom.kind, "acute_heart_failure")
+        self.assertEqual(custom.timeout_s, 2.0)
+        seen = []
+        append = seen.append
+        cb = validate_acute_heart_failure_hooks(
+            {"callback": append}
+        )
+        self.assertTrue(cb.configured)
+        self.assertIs(cb.callback, append)
+        with self.assertRaises(ValueError):
+            validate_acute_heart_failure_hooks(
+                {"webhook_url": "ftp://x/hooks"}
+            )
+        with self.assertRaises(ValueError):
+            validate_acute_heart_failure_hooks(
+                {"callback": "not callable"}
+            )
+        with self.assertRaises(ValueError):
+            validate_acute_heart_failure_hooks(
+                {"timeout_s": 0}
+            )
+        with self.assertRaises(ValueError):
+            validate_acute_heart_failure_hooks(
+                {"url": "http://x/hooks"}
+            )
+        with self.assertRaises(ValueError):
+            validate_acute_heart_failure_hooks(
+                "http://x/hooks"
+            )
+
+    def test_hooks_off_by_default(self):
+        # No hooks configured: the patient is still
+        # in acute heart failure and
+        # the acute heart failure still settles,
+        # and each event is recorded with no hook
+        # invoked.
+        ward = self._acute_heart_failure_hook_ward()
+        self.assertFalse(
+            ward.acute_heart_failure_hooks.configured
+        )
+        for _ in range(65):
+            ward.tick()
+        summary = ward.acute_heart_failure_summary()
+        self.assertEqual(summary["event_count"], 2)
+        self.assertEqual(
+            [(e["event"], e["t"]) for e in summary["events"]],
+            [
+                ("acute_heart_failure_started", 5.0),
+                ("acute_heart_failure_ended", 60.0),
+            ],
+        )
+        for event in summary["events"]:
+            self.assertFalse(event["hook_invoked"])
+            self.assertEqual(event["hook_errors"], [])
+            self.assertEqual(event["hook_retries"], 0)
+            self.assertEqual(
+                event["hook_final_status"], "not_invoked"
+            )
+        self.assertEqual(
+            summary["acute_heart_failure_hooks"],
+            {"configured": False, "invoked": 0, "failed": 0,
+             "retries": 0, "delivered": 0},
+        )
+        self.assertEqual(
+            ward.snapshot()["acute_heart_failure"][
+                "event_count"
+            ],
+            2,
+        )
+
+    def test_callback_hook_fires_for_start_and_end(self):
+        seen = []
+        ward = self._acute_heart_failure_hook_ward(
+            {"callback": seen.append}
+        )
+        self.assertTrue(
+            ward.acute_heart_failure_hooks.configured
+        )
+        snap = None
+        for _ in range(65):
+            snap = ward.tick()
+        # Two events over the run: the acute heart failure
+        # starts at 5 s and settles at 60 s. The vitals
+        # drift every tick in between, but the event
+        # fires once on start and once on end, not once
+        # a tick.
+        self.assertEqual(
+            [(p["event"], p["t"]) for p in seen],
+            [
+                ("acute_heart_failure_started", 5.0),
+                ("acute_heart_failure_ended", 60.0),
+            ],
+        )
+        start, end = seen
+        self.assertEqual(
+            {k: v for k, v in start.items()
+             if k not in ("hook_retries", "hook_final_status")},
+            {
+                "event": "acute_heart_failure_started",
+                "t": 5.0,
+                "at": 5.0,
+                "ends": 60.0,
+                "duration": 55,
+                "beds": [0],
+                "acute_heart_failure": (
+                    self.ACUTE_HEART_FAILURE
+                ),
+            },
+        )
+        self.assertEqual(
+            end["event"], "acute_heart_failure_ended"
+        )
+        self.assertEqual(end["t"], 60.0)
+        self.assertEqual(end["beds"], [0])
+        self.assertEqual(
+            end["acute_heart_failure"],
+            self.ACUTE_HEART_FAILURE,
+        )
+        summary = ward.acute_heart_failure_summary()
+        self.assertEqual(summary["event_count"], 2)
+        for event in summary["events"]:
+            self.assertTrue(event["hook_invoked"])
+            self.assertEqual(event["hook_errors"], [])
+            self.assertEqual(
+                event["hook_final_status"], "delivered"
+            )
+        self.assertEqual(
+            summary["acute_heart_failure_hooks"],
+            {"configured": True, "invoked": 2, "failed": 0,
+             "retries": 0, "delivered": 2},
+        )
+        # The acute heart failure really ran: at the end of
+        # the run the patient is stabilising and
+        # no bed still is in acute heart failure.
+        self.assertEqual(summary["beds_affected"], 0)
+        self.assertFalse(
+            snap["acute_heart_failure"]["beds"][0][
+                "acute_heart_failure_active"
+            ]
+        )
+
+    def test_start_and_end_fire_again_for_a_second_window(self):
+        seen = []
+        ward = Ward(
+            beds=1,
+            profiles=["stable"],
+            chaos=[
+                ChaosEvent(
+                    "acute_heart_failure", at=5,
+                    duration=10, bed=0,
+                    acute_heart_failure=(
+                        self.ACUTE_HEART_FAILURE
+                    ),
+                ),
+                ChaosEvent(
+                    "acute_heart_failure", at=30,
+                    duration=10, bed=0,
+                    acute_heart_failure=(
+                        self.ACUTE_HEART_FAILURE
+                    ),
+                ),
+            ],
+            seed=42,
+            acute_heart_failure_hooks={
+                "callback": seen.append
+            },
+        )
+        for _ in range(45):
+            ward.tick()
+        self.assertEqual(
+            [(p["event"], p["t"]) for p in seen],
+            [
+                ("acute_heart_failure_started", 5.0),
+                ("acute_heart_failure_ended", 15.0),
+                ("acute_heart_failure_started", 30.0),
+                ("acute_heart_failure_ended", 40.0),
+            ],
+        )
+        self.assertEqual(
+            ward.acute_heart_failure_summary()[
+                "acute_heart_failure_hooks"
+            ],
+            {"configured": True, "invoked": 4, "failed": 0,
+             "retries": 0, "delivered": 4},
+        )
+
+    def test_callback_failure_is_not_fatal(self):
+        def boom(payload):
+            raise ValueError("acute heart failure team is down")
+
+        ward = self._acute_heart_failure_hook_ward(
+            {"callback": boom}
+        )
+        for _ in range(5):
+            ward.tick()  # t=5: window opens, hook raises
+        snap = ward.tick()  # t=6: tick still completes
+        self.assertIn(
+            "acute_heart_failure", snap["beds"][0]["alarms"]
+        )
+        event = ward.acute_heart_failure_summary()[
+            "events"
+        ][0]
+        self.assertEqual(
+            event["event"], "acute_heart_failure_started"
+        )
+        self.assertTrue(event["hook_invoked"])
+        self.assertEqual(
+            event["hook_errors"], ["acute heart failure team is down"]
+        )
+        self.assertEqual(event["hook_final_status"], "failed")
+        summary = ward.acute_heart_failure_summary()[
+            "acute_heart_failure_hooks"
+        ]
+        self.assertEqual(summary["invoked"], 1)
+        self.assertEqual(summary["failed"], 1)
+
+    def test_webhook_posts_to_stub_server(self):
+        server, port, received = capture_server()
+        try:
+            ward = self._acute_heart_failure_hook_ward(
+                {"webhook_url":
+                 "http://127.0.0.1:%d/hooks" % port}
+            )
+            for _ in range(65):
+                ward.tick()
+            self.assertTrue(
+                ward.acute_heart_failure_hooks.wait(timeout=5)
+            )
+            self.assertEqual(len(received), 2)
+            payloads = sorted(
+                (json.loads(r[2]) for r in received),
+                key=lambda p: p["t"],
+            )
+            self.assertEqual(
+                [(p["event"], p["t"]) for p in payloads],
+                [
+                    ("acute_heart_failure_started", 5.0),
+                    ("acute_heart_failure_ended", 60.0),
+                ],
+            )
+            path, content_type, body = received[0]
+            self.assertEqual(path, "/hooks")
+            self.assertEqual(content_type, "application/json")
+            start = payloads[0]
+            self.assertEqual(start["beds"], [0])
+            self.assertEqual(
+                start["acute_heart_failure"],
+                self.ACUTE_HEART_FAILURE,
+            )
+            summary = ward.acute_heart_failure_summary()
+            self.assertEqual(
+                summary["acute_heart_failure_hooks"],
+                {"configured": True, "invoked": 2,
+                 "failed": 0, "retries": 0, "delivered": 2},
+            )
+            # GET endpoint carries the same totals.
+            http_server, http_port = serve_in_thread(ward)
+            try:
+                status, body = get(
+                    http_port,
+                    "/acute-heart-failure",
+                )
+                self.assertEqual(status, 200)
+                payload = json.loads(body)
+                self.assertEqual(payload["event_count"], 2)
+                self.assertEqual(
+                    payload["acute_heart_failure_hooks"],
+                    summary["acute_heart_failure_hooks"],
+                )
+            finally:
+                http_server.shutdown()
+                http_server.server_close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_scenario_acute_heart_failure_hooks(self):
+        cfg = load_scenario(
+            os.path.join(
+                HERE, "..", "scenarios",
+                "acute-heart-failure-hooks.json",
+            )
+        )
+        self.assertTrue(
+            cfg["acute_heart_failure_hooks"].configured
+        )
+        server, port, received = capture_server()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        try:
+            cfg["acute_heart_failure_hooks"] = (
+                validate_acute_heart_failure_hooks(
+                    {"webhook_url":
+                     "http://127.0.0.1:%d/hooks" % port}
+                )
+            )
+            ward = build_ward(cfg, seed=42)
+            with Recorder(
+                path, ward.beds, ward.rate_hz, seed=42
+            ) as rec:
+                ward.recorder = rec
+                for _ in range(65):
+                    snap = ward.tick()
+            self.assertTrue(
+                ward.acute_heart_failure_hooks.wait(timeout=5)
+            )
+            self.assertEqual(len(received), 2)
+            payloads = sorted(
+                (json.loads(r[2]) for r in received),
+                key=lambda p: p["t"],
+            )
+            self.assertEqual(
+                [(p["event"], p["t"], p.get("bed"))
+                 for p in payloads],
+                [
+                    ("acute_heart_failure_started", 5.0, None),
+                    ("acute_heart_failure_ended", 60.0, None),
+                ],
+            )
+            for event in snap["acute_heart_failure"][
+                "events"
+            ]:
+                self.assertTrue(event["hook_invoked"])
+            summary = ward.acute_heart_failure_summary()
+            self.assertEqual(summary["event_count"], 2)
+            self.assertEqual(
+                summary["acute_heart_failure_hooks"],
+                {"configured": True, "invoked": 2,
+                 "failed": 0, "retries": 0, "delivered": 2},
+            )
+            run = summarize(path)
+            self.assertEqual(
+                run["acute_heart_failure"]["event_count"], 2
+            )
+            self.assertTrue(
+                run["acute_heart_failure"][
+                    "acute_heart_failure_hooks"
+                ]["configured"]
+            )
+            self.assertEqual(
+                run["acute_heart_failure"][
+                    "acute_heart_failure_hooks"
+                ]["invoked"],
+                2,
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
