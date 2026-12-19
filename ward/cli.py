@@ -318,6 +318,9 @@ def load_scenario(path):
                     acute_respiratory_distress_syndrome=ev.get(
                         "acute_respiratory_distress_syndrome"
                     ),
+                    hypertensive_emergency=ev.get(
+                        "hypertensive_emergency"
+                    ),
                     rhabdomyolysis=ev.get(
                         "rhabdomyolysis"
                     ),

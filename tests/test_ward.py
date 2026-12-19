@@ -121,6 +121,7 @@ from ward.chaos import (
     validate_toxic_shock_syndrome,
     validate_myxedema_coma,
     validate_acute_respiratory_distress_syndrome,
+    validate_hypertensive_emergency,
     validate_rhabdomyolysis,
     validate_acute_pancreatitis,
     validate_acute_cholecystitis,
@@ -56658,6 +56659,461 @@ class TestAcuteRespiratoryDistressSyndrome(unittest.TestCase):
             [a for a in ward.monitors[0].alarm_history
              if a["alarm"] == "acute_respiratory_distress_syndrome"],
             [{"alarm": "acute_respiratory_distress_syndrome",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
+
+
+class TestHypertensiveEmergency(unittest.TestCase):
+    # Hypertensive emergency:
+    # bed 0's patient has hypertensive_emergency
+    # from t=5 for 55 s — blood pressure
+    # surges past autoregulation, so their
+    # systolic climbs 1.8 a tick, their
+    # diastolic climbs 1.0 a tick, their heart
+    # rate climbs 0.55 bpm a tick, their
+    # respiratory rate climbs 0.22 a tick,
+    # their temperature climbs 0.01 a tick,
+    # and their saturation falls 0.08 a tick.
+    # Then all six recover 0.9 a tick once a
+    # controlled IV antihypertensive infusion,
+    # arterial-line monitoring, and treating
+    # the underlying
+    # cause settle it — and a hypertensive_emergency
+    # alarm raises until they do. Bed 1, not
+    # targeted, is untouched.
+    HYPERTENSIVE_EMERGENCY = {
+        "drift": {"heart_rate": 0.55, "resp_rate": 0.22,
+                  "spo2": -0.08, "systolic": 1.8,
+                  "diastolic": 1.0,
+                  "temperature": 0.01},
+        "recovery_rate": 0.9,
+    }
+
+    def _hypertensive_emergency_ward(self):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "hypertensive_emergency",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    hypertensive_emergency=(
+                        self.HYPERTENSIVE_EMERGENCY
+                    ),
+                )
+            ],
+            seed=42,
+        )
+
+    def test_hypertensive_emergency_config_validation(self):
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "hypertensive_emergency", at=0,
+                duration=10, bed=0,
+            )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "hypertensive_emergency", at=0,
+                duration=10, bed=0,
+                hypertensive_emergency="hypertensive_emergency",
+            )
+        with self.assertRaises(ValueError):
+            validate_hypertensive_emergency(None)
+        for bad_drift in (None, {}, {"spo2": 0},
+                          {"mean_arterial_pressure": 1.0}):
+            with self.assertRaises(ValueError):
+                ChaosEvent(
+                    "hypertensive_emergency", at=0,
+                    duration=10, bed=0,
+                    hypertensive_emergency={
+                        "drift": bad_drift
+                    },
+                )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "hypertensive_emergency", at=0,
+                duration=10, bed=0,
+                hypertensive_emergency={
+                    "drift": {"spo2": -0.08},
+                    "recovery_rate": 0,
+                },
+            )
+        ev = ChaosEvent(
+            "hypertensive_emergency", at=0,
+            duration=10, bed=0,
+            hypertensive_emergency={
+                "drift": {"heart_rate": 0.55,
+                          "spo2": -0.08}
+            },
+        )
+        self.assertEqual(
+            ev.hypertensive_emergency,
+            {
+                "drift": {"heart_rate": 0.55,
+                          "spo2": -0.08},
+                "recovery_rate": 0.55,
+            },
+        )
+        ev = ChaosEvent(
+            "hypertensive_emergency", at=0,
+            duration=10, bed=0,
+            hypertensive_emergency=(
+                self.HYPERTENSIVE_EMERGENCY
+            ),
+        )
+        self.assertEqual(
+            ev.hypertensive_emergency,
+            self.HYPERTENSIVE_EMERGENCY,
+        )
+
+    def test_vitals_drift_while_hypertensive_emergency(self):
+        ward = self._hypertensive_emergency_ward()
+        snaps = [ward.tick() for _ in range(60)]
+        self.assertEqual(
+            snaps[3]["beds"][0]["hypertensive_emergency_drift"],
+            {},
+        )
+        self.assertEqual(
+            snaps[4]["beds"][0]["hypertensive_emergency_drift"],
+            {"heart_rate": 0.55, "resp_rate": 0.22,
+             "spo2": -0.08, "systolic": 1.8,
+             "diastolic": 1.0, "temperature": 0.01},
+        )
+        # 55 ticks of drift by t=59.
+        self.assertEqual(
+            snaps[58]["beds"][0]["hypertensive_emergency_drift"],
+            {"heart_rate": 30.25, "resp_rate": 12.1,
+             "spo2": -4.4, "systolic": 99.0,
+             "diastolic": 55.0, "temperature": 0.55},
+        )
+        self.assertEqual(snaps[58]["beds"][0]["heart_rate"],
+                         105.61)
+        self.assertEqual(snaps[58]["beds"][0]["resp_rate"],
+                         25.44)
+        self.assertEqual(snaps[58]["beds"][0]["spo2"], 91.77)
+        self.assertEqual(snaps[58]["beds"][0]["systolic"],
+                         209.3)
+        self.assertEqual(snaps[58]["beds"][0]["diastolic"],
+                         129.52)
+        self.assertEqual(
+            snaps[58]["beds"][0]["temperature"], 37.42
+        )
+        self.assertTrue(
+            all(
+                s["beds"][1]["hypertensive_emergency_drift"] == {}
+                for s in snaps
+            )
+        )
+        # NEWS2 at t=59: resp 3, spo2 2, systolic 0
+        # (NEWS2 only scores systolic at 220 or
+        # above, so even 209.3 scores nothing),
+        # heart rate 1, temperature 0 — score 6,
+        # medium, red on the respiratory rate.
+        news2 = snaps[58]["beds"][0]["news2"]
+        self.assertEqual(news2["components"]["resp_rate"], 3)
+        self.assertEqual(news2["components"]["spo2"], 2)
+        self.assertEqual(news2["components"]["systolic"], 0)
+        self.assertEqual(news2["components"]["heart_rate"], 1)
+        self.assertEqual(
+            news2["components"]["temperature"], 0
+        )
+        self.assertEqual(news2["score"], 6)
+        self.assertEqual(news2["risk"], "medium")
+        self.assertTrue(news2["red_score"])
+        detail = snaps[29]["hypertensive_emergency"]["beds"][0]
+        self.assertTrue(detail["hypertensive_emergency_active"])
+        self.assertEqual(detail["hypertensive_emergency_until"], 60.0)
+        self.assertEqual(
+            detail["drift"],
+            {"heart_rate": 14.3, "resp_rate": 5.72,
+             "spo2": -2.08, "systolic": 46.8,
+             "diastolic": 26.0, "temperature": 0.26},
+        )
+        self.assertTrue(detail["drifting"])
+        summary = snaps[29]["hypertensive_emergency"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(summary["max_drift"], detail["drift"])
+
+    def test_hypertensive_emergency_alarm(self):
+        ward = self._hypertensive_emergency_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertNotIn(
+            "hypertensive_emergency",
+            snaps[3]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "hypertensive_emergency",
+            snaps[4]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "hypertensive_emergency",
+            snaps[58]["beds"][0]["alarms"],
+        )
+        self.assertNotIn(
+            "hypertensive_emergency",
+            snaps[59]["beds"][0]["alarms"],
+        )
+        self.assertTrue(
+            all(
+                "hypertensive_emergency" not in s["beds"][1]["alarms"]
+                for s in snaps
+            )
+        )
+        history = list(ward.monitors[0].alarm_history)
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "hypertensive_emergency"],
+            [{"alarm": "hypertensive_emergency",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
+        # The climbing systolic pressure trips
+        # hypertension — briefly at 26 s, then
+        # 29-121 s, long outlasting the window
+        # while the pressure drift recovers —
+        # and the climbing respiratory rate
+        # trips tachypnea 45-60 s. The falling
+        # saturation never reaches low_spo2.
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "hypertension"],
+            [{"alarm": "hypertension", "raised_t": 26.0,
+              "cleared_t": 27.0},
+             {"alarm": "hypertension", "raised_t": 29.0,
+              "cleared_t": 121.0}],
+        )
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "tachypnea"],
+            [{"alarm": "tachypnea", "raised_t": 45.0,
+              "cleared_t": 60.0}],
+        )
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "low_spo2"],
+            [],
+        )
+
+    def test_drift_recovers_after_hypertensive_emergency_settles(self):
+        ward = self._hypertensive_emergency_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        # The hypertensive_emergency settles at
+        # t=60: all six shrink 0.9 a tick;
+        # temperature gone at t=60, spo2 at
+        # t=64, resp_rate at t=73, heart_rate at
+        # t=93, diastolic at t=121, and systolic
+        # — the largest — at t=169.
+        self.assertEqual(
+            snaps[59]["beds"][0]["hypertensive_emergency_drift"],
+            {"heart_rate": 29.35, "resp_rate": 11.2,
+             "spo2": -3.5, "systolic": 98.1,
+             "diastolic": 54.1},
+        )
+        self.assertEqual(
+            snaps[60]["beds"][0]["hypertensive_emergency_drift"],
+            {"heart_rate": 28.45, "resp_rate": 10.3,
+             "spo2": -2.6, "systolic": 97.2,
+             "diastolic": 53.2},
+        )
+        self.assertEqual(
+            snaps[63]["beds"][0]["hypertensive_emergency_drift"],
+            {"heart_rate": 25.75, "resp_rate": 7.6,
+             "systolic": 94.5, "diastolic": 50.5},
+        )
+        self.assertEqual(
+            snaps[72]["beds"][0]["hypertensive_emergency_drift"],
+            {"heart_rate": 17.65, "systolic": 86.4,
+             "diastolic": 42.4},
+        )
+        self.assertEqual(
+            snaps[92]["beds"][0]["hypertensive_emergency_drift"],
+            {"systolic": 68.4, "diastolic": 24.4},
+        )
+        self.assertEqual(
+            snaps[120]["beds"][0]["hypertensive_emergency_drift"],
+            {"systolic": 43.2},
+        )
+        self.assertEqual(
+            snaps[168]["beds"][0]["hypertensive_emergency_drift"],
+            {},
+        )
+        self.assertFalse(
+            snaps[168]["hypertensive_emergency"]["beds"][0]["drifting"]
+        )
+        self.assertEqual(
+            snaps[168]["hypertensive_emergency"]["beds_drifting"],
+            0,
+        )
+        self.assertEqual(
+            snaps[180]["hypertensive_emergency"]["max_drift"],
+            {},
+        )
+
+    def test_drift_clears_on_new_admission(self):
+        ward = Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "hypertensive_emergency", at=5,
+                    duration=55, bed=0,
+                    hypertensive_emergency=(
+                        self.HYPERTENSIVE_EMERGENCY
+                    ),
+                )
+            ],
+            seed=42,
+            cleaning_s=1.0,
+        )
+        for _ in range(30):
+            ward.tick()
+        m = ward.monitors[0]
+        self.assertEqual(
+            m.hypertensive_emergency_drift,
+            {"heart_rate": 14.3, "resp_rate": 5.72,
+             "spo2": -2.08, "systolic": 46.8,
+             "diastolic": 26.0, "temperature": 0.26},
+        )
+        ward.discharge(0)
+        ward.tick()
+        ward.admit(0, profile="stable")
+        self.assertEqual(m.hypertensive_emergency_drift, {})
+
+    def test_hypertensive_emergency_summary_and_endpoint(self):
+        ward = self._hypertensive_emergency_ward()
+        snaps = [ward.tick() for _ in range(40)]
+        summary = snaps[39]["hypertensive_emergency"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"heart_rate": 19.8, "resp_rate": 7.92,
+             "spo2": -2.88, "systolic": 64.8,
+             "diastolic": 36.0, "temperature": 0.36},
+        )
+        server, port = serve_in_thread(ward)
+        try:
+            status, body = get(
+                port, "/hypertensive-emergency"
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                json.loads(body)["beds"][0]["drift"],
+                summary["max_drift"],
+            )
+            self.assertEqual(
+                json.loads(body)["beds_affected"], 1
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        partitioned = Ward(
+            beds=2,
+            chaos=[ChaosEvent("partition", at=1, duration=5)],
+            seed=4,
+        )
+        partitioned.tick()
+        server, port = serve_in_thread(partitioned)
+        try:
+            status, body = get(
+                port, "/hypertensive-emergency"
+            )
+            self.assertEqual(status, 503)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_websocket_carries_hypertensive_emergency(self):
+        ward = self._hypertensive_emergency_ward()
+        for _ in range(10):
+            ward.tick()  # t=10
+        server, port = serve_in_thread(ward)
+        try:
+            ws = WsClient(port)
+            try:
+                msg = json.loads(ws.read_until_opcode(1))
+                # Next tick t=11: one more drift step.
+                self.assertEqual(
+                    msg["hypertensive_emergency"]["beds_affected"],
+                    1,
+                )
+                expected = {"heart_rate": 3.85,
+                            "resp_rate": 1.54,
+                            "spo2": -0.56,
+                            "systolic": 12.6,
+                            "diastolic": 7.0,
+                            "temperature": 0.07}
+                self.assertEqual(
+                    msg["hypertensive_emergency"]["beds"][0]["drift"],
+                    expected,
+                )
+                self.assertEqual(
+                    msg["beds"][0]["hypertensive_emergency_drift"],
+                    expected,
+                )
+            finally:
+                ws.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_summary_reports_hypertensive_emergency(self):
+        ward = self._hypertensive_emergency_ward()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        with Recorder(path, ward.beds, ward.rate_hz,
+                      seed=42) as rec:
+            ward.recorder = rec
+            for _ in range(40):
+                ward.tick()
+        summary = summarize(path)
+        drift = {"heart_rate": 19.8, "resp_rate": 7.92,
+                 "spo2": -2.88, "systolic": 64.8,
+                 "diastolic": 36.0, "temperature": 0.36}
+        self.assertEqual(
+            summary["hypertensive_emergency"],
+            {
+                "beds_affected": 1,
+                "beds_drifting": 1,
+                "max_drift": drift,
+                "beds": {"0": drift},
+            },
+        )
+
+    def test_scenario_file_loads_and_runs(self):
+        cfg = load_scenario(
+            "scenarios/hypertensive-emergency.json"
+        )
+        self.assertEqual(len(cfg["chaos"]), 1)
+        self.assertEqual(cfg["chaos"][0].type, "hypertensive_emergency")
+        self.assertEqual(
+            cfg["chaos"][0].hypertensive_emergency,
+            self.HYPERTENSIVE_EMERGENCY,
+        )
+        ward = build_ward(cfg, seed=42)
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertEqual(
+            snaps[58]["hypertensive_emergency"]["beds_affected"], 1
+        )
+        self.assertEqual(
+            snaps[58]["hypertensive_emergency"]["beds_drifting"], 1
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0]["hypertensive_emergency_drift"],
+            {"heart_rate": 30.25, "resp_rate": 12.1,
+             "spo2": -4.4, "systolic": 99.0,
+             "diastolic": 55.0, "temperature": 0.55},
+        )
+        self.assertEqual(
+            snaps[58]["beds"][1]["hypertensive_emergency_drift"],
+            {},
+        )
+        self.assertEqual(
+            snaps[168]["beds"][0]["hypertensive_emergency_drift"],
+            {},
+        )
+        self.assertEqual(
+            [a for a in ward.monitors[0].alarm_history
+             if a["alarm"] == "hypertensive_emergency"],
+            [{"alarm": "hypertensive_emergency",
               "raised_t": 5.0, "cleared_t": 60.0}],
         )
 

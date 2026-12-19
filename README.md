@@ -157,6 +157,11 @@ syndrome that floods a patient's alveoli
 until their breathing, heart rate, and
 temperature climb and their saturation and
 blood pressure fall,
+hypertensive emergency that surges a
+patient's blood pressure until their
+systolic and diastolic pressures, heart
+rate, breathing, and temperature climb
+and their saturation falls,
 rhabdomyolysis that breaks down muscle until
 a patient's heart rate, breathing, and
 temperature climb and their blood pressure
@@ -1567,6 +1572,36 @@ python3 -m ward.cli scenarios/myxedema-coma.json --seed 42
 # bed 1, not targeted, is untouched
 python3 -m ward.cli scenarios/acute-respiratory-distress-syndrome.json --seed 42
 
+# Hypertensive emergency: bed
+# 0's patient has
+# hypertensive_emergency from
+# 5 s to 60 s — an
+# hypertensive_emergency alarm
+# raises at 5 s and clears at 60 s, the
+# heart rate climbs 0.55 bpm a tick to 30.25
+# by 59 s — reading 105.61 — the respiratory
+# the `hypertensive_emergency` alarm raises
+# 25.44, tachypnea from 45 s — the systolic
+# climbs 1.8 a tick to 99.0 — reading
+# 209.3, hypertension from 29 s — the
+# diastolic climbs 1.0 a tick to 55.0 —
+# reading 129.52 — the temperature climbs
+# 0.01 a tick to 0.55 — reading 37.42 —
+# and the saturation falls 0.08 a tick to
+# -4.4 — reading 91.77, score 6 (medium) —
+# then all six recover 0.9 a tick once a
+# controlled IV antihypertensive infusion,
+# arterial-line monitoring, and treating
+# the underlying cause settle it, the
+# temperature drift gone at 60 s, the
+# saturation drift at 64 s, the
+# respiratory-rate drift at 73 s, the
+# heart rate at 93 s, the diastolic at
+# 121 s, and the systolic back to zero at
+# 169 s, while bed 1, not targeted, is
+# untouched
+python3 -m ward.cli scenarios/hypertensive-emergency.json --seed 42
+
 # Myxedema-coma hooks: the same ward, with the
 # myxedema coma starting at 5 s and
 # levothyroxine, hydrocortisone, passive
@@ -2309,6 +2344,19 @@ python3 -m ward.cli scenarios/example.json --seed 42
   many beds are drifting, and the largest
   drift per vital — as JSON (503 while
   partitioned)
+- `GET /hypertensive-emergency` — per-bed
+  hypertensive_emergency state: whether the
+  patient has hypertensive_emergency,
+  when a controlled IV antihypertensive
+  infusion, arterial-line monitoring, and
+  treating the underlying cause end the
+  window, and how far each vital has
+  drifted from the hypertensive_emergency,
+  plus ward totals — how many beds have a
+  patient with hypertensive_emergency, how
+  many beds are drifting, and the largest
+  drift per vital — as JSON (503 while
+  partitioned)
 - `GET /rhabdomyolysis` — per-bed
   rhabdomyolysis state: whether the patient
   has rhabdomyolysis, when aggressive IV fluids,
@@ -2578,6 +2626,9 @@ myxedema-coma summary from
 the acute-respiratory-distress-syndrome
 summary from
 `/acute-respiratory-distress-syndrome`,
+the hypertensive-emergency
+summary from
+`/hypertensive-emergency`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -3758,6 +3809,38 @@ Chaos types:
   second, the patient stabilising on
   treatment. See Acute respiratory distress
   syndrome below.
+
+- `hypertensive_emergency` — a patient has
+  hypertensive_emergency for `duration`
+  seconds; needs `"hypertensive_emergency"`,
+  a map with `"drift"` (a map of vital to
+  drift rate per second, required — for
+  example `{"heart_rate": 0.55,
+  "resp_rate": 0.22, "spo2": -0.08,
+  "systolic": 1.8, "diastolic": 1.0,
+  "temperature": 0.01}`), and
+  `"recovery_rate"` (how fast each vital's
+  drift shrinks back per second once
+  a controlled IV antihypertensive
+  infusion, arterial-line monitoring, and
+  treating the underlying cause settle it,
+  default the largest absolute drift rate).
+  While the hypertensive_emergency lasts
+  the patient drifts: their true vitals
+  move by the configured rates per second,
+  the alarms, the NEWS2 score, trend
+  alerts, and escalations all respond, and
+  a `hypertensive_emergency` alarm raises
+  until the hypertensive_emergency
+  settles. Any patient can develop it —
+  there is no device to be on, so no bed is
+  exempt — and which patient is affected is
+  the event's target beds. Once the
+  hypertensive_emergency settles the
+  drift recovers at `recovery_rate` per
+  second, the patient stabilising on
+  treatment. See Hypertensive emergency
+  below.
 
 - `rhabdomyolysis` — a patient has rhabdomyolysis for `duration` seconds; needs
   `"rhabdomyolysis"`, a map with `"drift"`
@@ -10590,6 +10673,132 @@ systolic at 94 s, and the heart rate back
 to zero at 114 s, while bed 1, not
 targeted, never drifts.
 
+## Hypertensive emergency
+
+A `hypertensive_emergency` chaos event puts a
+patient with hypertensive_emergency
+for a window, so the patient deteriorates
+off a stable baseline:
+
+```json
+{"type": "hypertensive_emergency", "at": 5,
+ "duration": 55,
+ "hypertensive_emergency":
+   {"drift": {"heart_rate": 0.55,
+              "resp_rate": 0.22,
+              "spo2": -0.08,
+              "systolic": 1.8,
+              "diastolic": 1.0,
+              "temperature": 0.01},
+    "recovery_rate": 0.9}}
+```
+
+Any patient can develop it: there is no
+device to be on, so no patient flag gates
+the event — which patient is affected is
+the event's target beds, and a bed the
+event does not target is untouched. While
+the hypertensive_emergency lasts, the
+patient's true vitals move by the
+configured `drift` rates per second —
+blood pressure surges past the limits of
+autoregulation, so the systolic and
+diastolic pressures climb sharply, the
+heart and respiratory rates and
+temperature climb with the strain, and
+the saturation falls as pulmonary edema
+threatens — so the hypertension and
+tachypnea alarms, the NEWS2 score, trend
+alerts, and escalations all respond
+exactly as they would to a patient
+genuinely with hypertensive_emergency,
+and a `hypertensive_emergency` alarm
+raises the tick it starts and clears the
+tick a controlled IV antihypertensive
+infusion, arterial-line monitoring, and
+treating the underlying cause settle the
+hypertensive_emergency.
+It is a real change, not a sensor error:
+the drift is added to the patient's
+walked vitals, like the
+acute-respiratory-distress drift, and the
+reported reading is still clamped inside
+the plausible envelope. Once the
+hypertensive_emergency settles the drift
+shrinks back toward zero at
+`recovery_rate` per second, the patient
+stabilising on treatment. The drift is
+cleared on a new admission, like the
+oxygen deficit — and a
+hypertensive_emergency window still
+running starts drifting the new patient
+again from zero. Every reading carries
+its drift (`"hypertensive_emergency_drift"`),
+every snapshot carries an
+`"hypertensive_emergency"` object with the
+per-bed state — whether the patient has
+hypertensive_emergency, when a controlled
+IV antihypertensive infusion,
+arterial-line monitoring, and treating
+the underlying cause end the window,
+and how far each vital has drifted —
+and ward totals (how many beds have a
+patient with hypertensive_emergency, how
+many beds are drifting, and the largest
+drift per vital), served on its own by
+`GET /hypertensive-emergency` and carried
+in every WebSocket frame, and the run
+summary (`--summary`) reports the same
+totals from the last tick. Two honest
+limitations, shared with acute
+respiratory distress syndrome: the drift
+has no cap of its own — a very long
+hypertensive_emergency window keeps
+deteriorating the patient until it ends,
+and only the plausible-envelope clamp on
+the reported reading bounds it, so a
+scenario with a long window should use
+a modest rate — and there is no
+end-organ measure of its own — no
+troponin, creatinine, fundoscopy, or
+neuro imaging — so the
+hypertensive_emergency is visible only
+through the drift and the
+`hypertensive_emergency` alarm. See
+`scenarios/hypertensive-emergency.json`
+for a runnable example: over a seeded
+220-tick run bed 0's patient has
+hypertensive_emergency from 5 s to 60 s,
+the `hypertensive_emergency` alarm raises
+at 5 s and clears at 60 s, the heart
+rate climbs 0.55 bpm a tick to 30.25 at
+59 s — reading 105.61, NEWS2 heart-rate
+component 1 — the respiratory rate
+climbs 0.22 a tick to 12.1 — reading
+25.44, tachypnea from 45 s, NEWS2
+respiratory component 3 — the systolic
+climbs 1.8 a tick to 99.0 — reading
+209.3, hypertension from 29 s, NEWS2
+systolic component 0 (NEWS2 only scores
+systolic at 220 or above) — the
+diastolic climbs 1.0 a tick to 55.0 —
+reading 129.52 — the temperature climbs
+0.01 a tick to 0.55 — reading 37.42 —
+and the saturation falls 0.08 a tick to
+-4.4 — reading 91.77, NEWS2 saturation
+component 2, score 6 (medium) — then
+all six recover 0.9 a tick once a
+controlled IV antihypertensive infusion,
+arterial-line monitoring, and treating
+the underlying cause settle it, the
+temperature drift gone at 60 s, the
+saturation drift at 64 s, the
+respiratory-rate drift at 73 s, the
+heart rate at 93 s, the diastolic at
+121 s, and the systolic back to zero at
+169 s, while bed 1, not targeted, never
+drifts.
+
 ## Rhabdomyolysis
 
 A `rhabdomyolysis` chaos event puts a
@@ -16187,3 +16396,27 @@ the hook totals.
   every snapshot, WebSocket frame, and the
   run summary)
   — done in v0.181.0
+- Hypertensive emergency (a
+  chaos event that puts a patient with
+  hypertensive_emergency for a
+  window — the systolic and diastolic
+  pressures, heart rate, respiratory rate,
+  and temperature climb and the saturation
+  falls, by configured rates per second,
+  as blood pressure surges past
+  autoregulation, so the hypertension and
+  tachypnea alarms, the NEWS2 score, trend
+  alerts, and escalations all respond,
+  and a `hypertensive_emergency` alarm
+  raises until a controlled IV
+  antihypertensive infusion, arterial-line
+  monitoring, and treating the underlying
+  cause settle it, with the drift
+  recovering at a configured rate once it
+  is over; any patient can develop it, so
+  the event targets beds directly with no
+  device flag to gate on; in every
+  snapshot, WebSocket frame, a
+  `GET /hypertensive-emergency` endpoint,
+  and the run summary)
+  — done in v0.182.0

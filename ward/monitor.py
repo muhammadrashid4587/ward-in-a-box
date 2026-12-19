@@ -1273,6 +1273,34 @@ class Monitor:
         self.acute_respiratory_distress_syndrome_until = None
         self.acute_respiratory_distress_syndrome_cfg = None
         self.acute_respiratory_distress_syndrome_drift = {}
+        # hypertensive_emergency:
+        # blood pressure surges past the limits
+        # of autoregulation until
+        # ``hypertensive_emergency_until``
+        # (elapsed seconds), with
+        # ``hypertensive_emergency_cfg``
+        # carrying the drift rates and the
+        # recovery rate. While it lasts the
+        # patient's true vitals drift by the
+        # configured rates — systolic and
+        # diastolic pressures, heart and
+        # respiratory rates, and temperature
+        # climbing, saturation falling — a real
+        # decompensation, not a sensor error.
+        # Held in ``hypertensive_emergency_drift``
+        # per vital. Once a controlled IV
+        # antihypertensive infusion, arterial-line
+        # monitoring, and treating the cause
+        # settle it the drift shrinks back toward
+        # zero at the recovery rate. Only vitals
+        # with a non-zero drift are listed. The
+        # drift feeds the alarms and the NEWS2
+        # score like the acute-respiratory-distress drift,
+        # and it is cleared on a new admission.
+        # No device gates it.
+        self.hypertensive_emergency_until = None
+        self.hypertensive_emergency_cfg = None
+        self.hypertensive_emergency_drift = {}
         # rhabdomyolysis: broken-down muscle releases
         # myoglobin, potassium, and acid until
         # ``rhabdomyolysis_until`` (elapsed
@@ -3131,6 +3159,43 @@ class Monitor:
             ),
         }
 
+    def hypertensive_emergency_detail(self, now):
+        """Per-bed hypertensive_emergency state as plain JSON data.
+
+        ``hypertensive_emergency_active`` is True
+        while a patient has
+        hypertensive_emergency, with when
+        controlled IV antihypertensive infusion,
+        arterial-line monitoring, and treating the underlying
+        cause end the window; ``drift`` is how
+        far each vital has moved from the
+        patient's walked vitals from the
+        hypertensive_emergency, and
+        ``drifting`` is True while any vital is
+        off — including after the
+        hypertensive_emergency settles,
+        while the patient is still stabilising.
+        """
+        active = (
+            self.hypertensive_emergency_until is not None
+            and now < self.hypertensive_emergency_until
+        )
+        return {
+            "bed": self.bed_id,
+            "admitted": self.admitted,
+            "hypertensive_emergency_active": active,
+            "hypertensive_emergency_until": (
+                self.hypertensive_emergency_until
+                if active else None
+            ),
+            "drift": dict(
+                self.hypertensive_emergency_drift
+            ),
+            "drifting": bool(
+                self.hypertensive_emergency_drift
+            ),
+        }
+
     def rhabdomyolysis_detail(self, now):
         """Per-bed rhabdomyolysis state as plain JSON data.
 
@@ -3495,6 +3560,7 @@ class Monitor:
         self.toxic_shock_syndrome_drift = {}
         self.myxedema_coma_drift = {}
         self.acute_respiratory_distress_syndrome_drift = {}
+        self.hypertensive_emergency_drift = {}
         self.rhabdomyolysis_drift = {}
         self.acute_cholecystitis_drift = {}
         self.power_went_dark = False
@@ -6028,6 +6094,67 @@ class Monitor:
                         vital
                     ] = round(drift + step, 3)
 
+    def _step_hypertensive_emergency(self, now, dt=1.0):
+        """Grow or recover the hypertensive_emergency drift.
+
+        Any patient can develop
+        hypertensive_emergency when
+        blood pressure surges past the limits of
+        autoregulation, so no device gates on:
+        while it lasts, each configured vital
+        drifts by its rate per second — a real
+        decompensation, not a sensor error, so
+        the alarms and the NEWS2 score see it
+        exactly like a patient genuinely with
+        hypertensive_emergency. Once
+        controlled IV antihypertensive infusion,
+        arterial-line monitoring, and treating the underlying
+        cause settle it the drift shrinks by the
+        event's ``recovery_rate`` per second
+        until the patient is back to their
+        walked vitals. The drift is pure
+        arithmetic on dt — no RNG — so a seeded
+        run reproduces it exactly.
+        """
+        if self.hypertensive_emergency_cfg is None:
+            return
+        cfg = self.hypertensive_emergency_cfg
+        active = (
+            self.hypertensive_emergency_until is not None
+            and now < self.hypertensive_emergency_until
+        )
+        if active:
+            for vital, rate in cfg["drift"].items():
+                self.hypertensive_emergency_drift[vital] = (
+                    round(
+                        self.hypertensive_emergency_drift.get(
+                            vital, 0.0
+                        )
+                        + rate * dt,
+                        3,
+                    )
+                )
+        elif self.hypertensive_emergency_drift:
+            step = cfg["recovery_rate"] * dt
+            for vital in list(
+                self.hypertensive_emergency_drift
+            ):
+                drift = self.hypertensive_emergency_drift[
+                    vital
+                ]
+                if abs(drift) <= step:
+                    self.hypertensive_emergency_drift.pop(
+                        vital, None
+                    )
+                elif drift > 0:
+                    self.hypertensive_emergency_drift[
+                        vital
+                    ] = round(drift - step, 3)
+                else:
+                    self.hypertensive_emergency_drift[
+                        vital
+                    ] = round(drift + step, 3)
+
     def _step_rhabdomyolysis(self, now, dt=1.0):
         """Grow or recover the rhabdomyolysis drift.
 
@@ -6272,6 +6399,9 @@ class Monitor:
                 key, 0.0
             )
             v += self.acute_respiratory_distress_syndrome_drift.get(
+                key, 0.0
+            )
+            v += self.hypertensive_emergency_drift.get(
                 key, 0.0
             )
             v += self.rhabdomyolysis_drift.get(
@@ -6810,6 +6940,18 @@ class Monitor:
         # fast. Any patient can develop it.
         self._step_acute_respiratory_distress_syndrome(now, dt)
 
+        # Hypertensive emergency
+        # takes hold before the reading is
+        # built, so this tick's reading, alarms,
+        # and NEWS2 score already carry the
+        # drift — and a patient whose
+        # hypertensive emergency settles on a
+        # controlled IV antihypertensive infusion,
+        # arterial-line monitoring, and treating
+        # the underlying cause climbs back just as
+        # fast. Any patient can develop it.
+        self._step_hypertensive_emergency(now, dt)
+
         # Rhabdomyolysis takes hold before the
         # reading is built, so this tick's reading,
         # alarms, and NEWS2 score already carry the
@@ -6976,6 +7118,9 @@ class Monitor:
             ),
             "acute_respiratory_distress_syndrome_drift": dict(
                 self.acute_respiratory_distress_syndrome_drift
+            ),
+            "hypertensive_emergency_drift": dict(
+                self.hypertensive_emergency_drift
             ),
             "rhabdomyolysis_drift": dict(
                 self.rhabdomyolysis_drift
@@ -7613,6 +7758,23 @@ class Monitor:
             # own).
             reading["alarms"] = reading["alarms"] + [
                 "acute_respiratory_distress_syndrome"
+            ]
+        if (
+            self.hypertensive_emergency_until is not None
+            and now < self.hypertensive_emergency_until
+        ):
+            # Hypertensive emergency
+            # raises an alarm until
+            # a controlled IV antihypertensive
+            # infusion, arterial-line monitoring, and treating the
+            # underlying cause settle it — the
+            # hypertensive_emergency itself,
+            # not the drift it causes (the
+            # climbing systolic pressure trips the
+            # separate hypertension alarm on its
+            # own).
+            reading["alarms"] = reading["alarms"] + [
+                "hypertensive_emergency"
             ]
         if (
             self.rhabdomyolysis_until is not None
