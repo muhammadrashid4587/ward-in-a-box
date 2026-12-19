@@ -4331,6 +4331,14 @@ class ChaosEngine:
         # beds is a new event, so it fires again.
         self._toxic_shock_syndrome_started = set()
         self._toxic_shock_syndrome_ended = set()
+        # Myxedema-coma events fire their start
+        # hook once, on the first tick inside the
+        # window, and their end hook once, on the
+        # first tick after it — a second
+        # myxedema coma window on the same beds
+        # is a new event, so it fires again.
+        self._myxedema_coma_started = set()
+        self._myxedema_coma_ended = set()
 
     def stockouts(self, ward, now):
         """Active pharmacy stockouts: ``{bed_id: {med, ...}}``.
@@ -5567,6 +5575,33 @@ class ChaosEngine:
                 ):
                     self._toxic_shock_syndrome_ended.add(id(ev))
                     ward._toxic_shock_syndrome_ended(ev, now)
+            # Myxedema coma: the start hook fires
+            # once, on the first tick inside the
+            # window, and the end hook once, on
+            # the first tick after it — so scenario
+            # code hears the myxedema coma start
+            # and levothyroxine, hydrocortisone,
+            # passive rewarming, and ventilatory
+            # support settling the myxedema coma
+            # exactly once per event, even across a
+            # run that ticks past the end. The check
+            # runs before the active gate below, so
+            # an end is caught on the tick the
+            # window closes. A myxedema-coma window
+            # is per-bed, so the payload names the
+            # beds the event covers, not the whole
+            # ward.
+            if ev.type == "myxedema_coma":
+                if ev.active(now):
+                    if id(ev) not in self._myxedema_coma_started:
+                        self._myxedema_coma_started.add(id(ev))
+                        ward._myxedema_coma_started(ev, now)
+                elif (
+                    id(ev) in self._myxedema_coma_started
+                    and id(ev) not in self._myxedema_coma_ended
+                ):
+                    self._myxedema_coma_ended.add(id(ev))
+                    ward._myxedema_coma_ended(ev, now)
             # Staff shortage: the start hook fires once, on the
             # first tick inside the window, and the end hook
             # once, on the first tick after it — so scenario

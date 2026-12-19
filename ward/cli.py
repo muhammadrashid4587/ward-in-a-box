@@ -62,6 +62,7 @@ from .alert_hooks import (
     validate_acute_liver_failure_hooks,
     validate_necrotizing_fasciitis_hooks,
     validate_toxic_shock_syndrome_hooks,
+    validate_myxedema_coma_hooks,
     validate_staff_shortage_hooks,
     validate_stale_hooks,
     validate_trend_alert_hooks,
@@ -1324,6 +1325,24 @@ def load_scenario(path):
             raise ValueError(
                 "toxic_shock_syndrome_hooks: %s" % e
             )
+    myxedema_coma_hooks = None
+    if "myxedema_coma_hooks" in data:
+        if not isinstance(
+            data["myxedema_coma_hooks"], dict
+        ):
+            raise ValueError(
+                "myxedema_coma_hooks must be an object"
+            )
+        try:
+            myxedema_coma_hooks = (
+                validate_myxedema_coma_hooks(
+                    data["myxedema_coma_hooks"]
+                )
+            )
+        except ValueError as e:
+            raise ValueError(
+                "myxedema_coma_hooks: %s" % e
+            )
     staff_shortage_hooks = None
     if "staff_shortage_hooks" in data:
         if not isinstance(data["staff_shortage_hooks"], dict):
@@ -1460,6 +1479,7 @@ def load_scenario(path):
         "acute_liver_failure_hooks": acute_liver_failure_hooks,
         "necrotizing_fasciitis_hooks": necrotizing_fasciitis_hooks,
         "toxic_shock_syndrome_hooks": toxic_shock_syndrome_hooks,
+        "myxedema_coma_hooks": myxedema_coma_hooks,
         "staff_shortage_hooks": staff_shortage_hooks,
         "partition_hooks": partition_hooks,
         "dropout_hooks": dropout_hooks,
@@ -1628,6 +1648,9 @@ def build_ward(cfg, seed=None, recorder=None):
         ),
         toxic_shock_syndrome_hooks=cfg.get(
             "toxic_shock_syndrome_hooks"
+        ),
+        myxedema_coma_hooks=cfg.get(
+            "myxedema_coma_hooks"
         ),
         staff_shortage_hooks=cfg.get(
             "staff_shortage_hooks"

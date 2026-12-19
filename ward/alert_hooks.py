@@ -232,14 +232,21 @@ syndrome or source control and clindamycin,
 antibiotics, fluids, and vasopressors settling
 it again — toxic shock syndrome starting or
 ending — fires the ward's
-``toxic_shock_syndrome_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+``toxic_shock_syndrome_hooks``; severe
+hypothyroidism slows metabolism and blunts
+ventilatory drive in myxedema coma or
+levothyroxine, hydrocortisone, passive
+rewarming, and ventilatory support settling
+it again — myxedema coma starting or ending
+— fires the ward's
+``myxedema_coma_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All sixty-four share
+All sixty-five share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -1229,6 +1236,24 @@ def validate_toxic_shock_syndrome_hooks(value):
     return _validate_hooks(
         value, "toxic_shock_syndrome",
         "toxic_shock_syndrome_hooks",
+    )
+
+
+def validate_myxedema_coma_hooks(value):
+    """Normalize a myxedema-coma hook config (see
+    :func:`_validate_hooks`).
+
+    Fires when myxedema coma starts or ends —
+    when severe hypothyroidism slows
+    metabolism and blunts ventilatory drive
+    and when levothyroxine, hydrocortisone,
+    passive rewarming, and ventilatory
+    support settle the myxedema coma again —
+    rather than when a NEWS2 event fires.
+    """
+    return _validate_hooks(
+        value, "myxedema_coma",
+        "myxedema_coma_hooks",
     )
 
 

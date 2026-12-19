@@ -1535,6 +1535,16 @@ python3 -m ward.cli scenarios/toxic-shock-syndrome.json --seed 42
 # untouched
 python3 -m ward.cli scenarios/myxedema-coma.json --seed 42
 
+# Myxedema-coma hooks: the same ward, with the
+# myxedema coma starting at 5 s and
+# levothyroxine, hydrocortisone, passive
+# rewarming, and ventilatory support settling
+# it at 60 s also POSTed to a webhook (here a
+# placeholder URL — point it at your own
+# endpoint; a dead endpoint is logged, never
+# fatal)
+python3 -m ward.cli scenarios/myxedema-coma-hooks.json --seed 42
+
 # Toxic-shock-syndrome hooks: the same ward, with
 # the toxic shock syndrome starting at 5 s and
 # source control and clindamycin, antibiotics,
@@ -10753,6 +10763,80 @@ syndrome at 60 s — POSTed to the configured webhook, with 2
 hook deliveries invoked and 0 failed against a stub
 server.
 
+## Myxedema-coma hooks
+
+A patient with myxedema coma is the moment a
+ward most needs the outside world to hear about it —
+and the moment someone needs to start
+levothyroxine, hydrocortisone, passive
+rewarming, and ventilatory support, because
+the patient is deteriorating now and will
+keep drifting until the myxedema coma
+settles, as severe hypothyroidism slows
+metabolism and blunts ventilatory drive. A
+ward that wants the outside world to
+hear about that moment — a dashboard, a pager, the
+team treating the myxedema coma — configures
+myxedema-coma hooks, the same channels as the
+NEWS2 hooks (webhook and/or in-process callback),
+on the same best-effort, never-fatal terms:
+
+```json
+{"myxedema_coma_hooks": {"webhook_url": "http://127.0.0.1:18099/hooks"}}
+```
+
+Two events fire. `myxedema_coma_started`
+fires once, in the tick a patient develops
+myxedema coma, with the
+myxedema-coma window
+(`"at"`, `"ends"`, `"duration"`), the beds it
+covers — a myxedema-coma window is per-bed,
+so only the beds the event targets — and the
+myxedema-coma config, its drift rates and its
+recovery rate, so a hook knows how fast the patient
+will drift and recover. `myxedema_coma_ended`
+fires once, in the tick levothyroxine,
+hydrocortisone, passive rewarming, and
+ventilatory support settle the myxedema coma,
+with the same window and
+config. A patient with myxedema coma for
+fifty-five ticks fires once, not fifty-five times,
+and a second myxedema-coma window fires
+again — the start and end are per event, not per
+run. An in-process callback gets the same payloads
+in the tick the event fires (Python API only — a
+scenario file cannot hold a callable), so scenario
+code can page the team directly. Each event records
+whether the hook was invoked (`"hook_invoked"`,
+False with no hooks) and any synchronous error
+(`"hook_errors"`), and the myxedema-coma
+summary carries the current state
+(`"beds_affected"`, `"beds_drifting"`, `"max_drift"`,
+per-bed `"myxedema_coma_active"`,
+`"myxedema_coma_until"`, and `"drift"`), the
+event totals (`"event_count"`, the full `"events"`
+history) and the ward myxedema-coma hook
+totals (`"myxedema_coma_hooks"`: whether any
+hook is configured, how many deliveries were
+invoked, how many failed, how many retries were
+spent, and how many deliveries eventually landed)
+— in `GET /myxedema-coma`, every snapshot and
+WebSocket frame, and the run summary (`--summary`).
+The same retry rules as the NEWS2 hooks apply — a
+failed webhook POST is retried with backoff up to
+`"max_retries"` times, and the event records
+`"hook_retries"` and `"hook_final_status"` alongside
+`"hook_invoked"`. Hooks are off by default, so a
+ward with none configured behaves exactly as
+before. See `scenarios/myxedema-coma-hooks.json`
+for a runnable example: over a seeded 65-tick run
+bed 0's patient has myxedema coma from 5 s
+and levothyroxine, hydrocortisone, passive
+rewarming, and ventilatory support settle the
+myxedema coma at 60 s — POSTed to the configured webhook, with 2
+hook deliveries invoked and 0 failed against a stub
+server.
+
 ## Acute-kidney-injury hooks
 
 A patient with acute kidney injury is the moment a
@@ -15736,3 +15820,20 @@ the hook totals.
   every snapshot, WebSocket frame, and the run
   summary)
   — done in v0.177.0
+- Myxedema-coma hooks (when a patient
+  develops myxedema coma or
+  levothyroxine, hydrocortisone, passive
+  rewarming, and ventilatory support settle
+  the myxedema coma, the ward POSTs a
+  `myxedema_coma_started` /
+  `myxedema_coma_ended` event to a
+  configured webhook and/or in-process callback,
+  on the same best-effort, never-fatal terms as
+  the other chaos hooks — with the
+  myxedema-coma window, the beds it
+  covers, and the myxedema-coma drift
+  and recovery config; the event history and
+  hook totals in `GET /myxedema-coma`,
+  every snapshot, WebSocket frame, and the run
+  summary)
+  — done in v0.179.0
