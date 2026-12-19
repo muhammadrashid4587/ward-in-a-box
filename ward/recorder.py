@@ -196,6 +196,7 @@ def summarize(path):
     last_alcohol_withdrawal = None
     last_bowel_obstruction = None
     last_acute_kidney_injury = None
+    last_rhabdomyolysis = None
     last_acute_cholecystitis = None
     last_serotonin_syndrome = None
     last_partition = None
@@ -454,6 +455,12 @@ def summarize(path):
             ):
                 last_acute_kidney_injury = obj[
                     "acute_kidney_injury"
+                ]
+            if isinstance(
+                obj.get("rhabdomyolysis"), dict
+            ):
+                last_rhabdomyolysis = obj[
+                    "rhabdomyolysis"
                 ]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
@@ -3294,6 +3301,39 @@ def summarize(path):
                 ),
             }
             if last_acute_kidney_injury is not None
+            else None
+        ),
+        # rhabdomyolysis totals from the last
+        # tick: how many beds have a patient with
+        # rhabdomyolysis, how many are drifting,
+        # the largest drift per vital, and each
+        # drifting bed's drift — so a run's
+        # rhabdomyolysis and its clinical cost are
+        # visible without replaying every tick.
+        "rhabdomyolysis": (
+            {
+                "beds_affected": (
+                    last_rhabdomyolysis[
+                        "beds_affected"
+                    ]
+                ),
+                "beds_drifting": (
+                    last_rhabdomyolysis[
+                        "beds_drifting"
+                    ]
+                ),
+                "max_drift": last_rhabdomyolysis[
+                    "max_drift"
+                ],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_rhabdomyolysis[
+                        "beds"
+                    ]
+                    if b["drifting"]
+                },
+            }
+            if last_rhabdomyolysis is not None
             else None
         ),
     }

@@ -137,6 +137,10 @@ clearing fluid, acid, and potassium until a
 patient's heart rate, breathing, blood
 pressure, and temperature climb and their
 saturation falls,
+rhabdomyolysis that breaks down muscle until
+a patient's heart rate, breathing, and
+temperature climb and their blood pressure
+and saturation fall,
 and lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
 CLI runs a scenario file.
@@ -1422,6 +1426,28 @@ python3 -m ward.cli scenarios/bowel-obstruction.json --seed 42
 # 114 s, while bed 1, not targeted, is untouched
 python3 -m ward.cli scenarios/acute-kidney-injury.json --seed 42
 
+# Rhabdomyolysis: bed 0's patient has
+# rhabdomyolysis from 5 s to 60 s — a
+# rhabdomyolysis alarm raises at 5 s and
+# clears at 60 s, the heart rate climbs 0.48 bpm
+# a tick to 26.4 by 59 s — reading 101.76 — the
+# respiratory rate climbs 0.28 a tick to 15.4 —
+# reading 28.74, tachypnea from 36 s — the
+# systolic falls 0.40 a tick to -22.0 — reading
+# 88.3 — the diastolic falls 0.22 a tick to
+# -12.1 — reading 62.42 — the temperature climbs
+# 0.014 a tick to 0.77 — reading 37.64 — and the
+# saturation slips 0.06 a tick to -3.3 — reading
+# 92.87, score 9 (high) — then all six recover
+# 0.48 a tick once aggressive IV fluids, correcting
+# electrolytes, and treating the cause settle it, the
+# temperature drift gone at 61 s, the saturation
+# drift at 66 s, the diastolic drift at 85 s, the
+# respiratory-rate drift at 92 s, the systolic at
+# 105 s, and the heart rate back to zero at
+# 114 s, while bed 1, not targeted, is untouched
+python3 -m ward.cli scenarios/rhabdomyolysis.json --seed 42
+
 # Acute-kidney-injury hooks: the same ward, with the
 # acute kidney injury starting at 5 s and fluids,
 # stopping nephrotoxic drugs, and treating the cause
@@ -2033,6 +2059,16 @@ python3 -m ward.cli scenarios/example.json --seed 42
   kidney injury, how many beds are drifting, and
   the largest drift per vital — as JSON (503
   while partitioned)
+- `GET /rhabdomyolysis` — per-bed
+  rhabdomyolysis state: whether the patient
+  has rhabdomyolysis, when aggressive IV fluids,
+  correcting electrolytes, and treating the cause end
+  the window, and how far each vital has drifted
+  from the rhabdomyolysis, plus ward totals
+  — how many beds have a patient with
+  rhabdomyolysis, how many beds are drifting, and
+  the largest drift per vital — as JSON (503
+  while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -2277,7 +2313,9 @@ alcohol-withdrawal summary from
 bowel-obstruction summary from
 `/bowel-obstruction`, the
 acute-kidney-injury summary from
-`/acute-kidney-injury`,
+`/acute-kidney-injury`, the
+rhabdomyolysis summary from
+`/rhabdomyolysis`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -3327,6 +3365,30 @@ Chaos types:
   the drift recovers at `recovery_rate` per
   second, the patient stabilising on treatment.
   See Acute kidney injury below.
+
+- `rhabdomyolysis` — a patient has rhabdomyolysis for `duration` seconds; needs
+  `"rhabdomyolysis"`, a map with `"drift"`
+  (a map of vital to drift rate per second,
+  required — for example `{"heart_rate": 0.48,
+  "resp_rate": 0.28, "spo2": -0.06, "systolic":
+  -0.40, "diastolic": -0.22, "temperature":
+  0.014}`), and `"recovery_rate"` (how fast each
+  vital's drift shrinks back per second once
+  aggressive IV fluids, correcting
+  electrolytes, and treating the cause settle it, default the
+  largest absolute drift rate). While the
+  rhabdomyolysis lasts the patient drifts: their
+  true vitals move by the configured rates per
+  second, the alarms, the NEWS2 score, trend
+  alerts, and escalations all respond, and a
+  `rhabdomyolysis` alarm raises until the
+  rhabdomyolysis settles. Any patient can develop it —
+  there is no device to be on, so no bed is
+  exempt — and which patient is affected is the
+  event's target beds. Once the rhabdomyolysis settles
+  the drift recovers at `recovery_rate` per
+  second, the patient stabilising on treatment.
+  See Rhabdomyolysis below.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -9609,6 +9671,105 @@ drift at 92 s, the systolic at 105 s, and the
 heart rate back to zero at 114 s, while bed 1,
 not targeted, never drifts.
 
+## Rhabdomyolysis
+
+A `rhabdomyolysis` chaos event puts a
+patient with rhabdomyolysis for a window,
+so the patient deteriorates off a stable
+baseline:
+
+```json
+{"type": "rhabdomyolysis", "at": 5,
+ "duration": 55,
+ "rhabdomyolysis":
+   {"drift": {"heart_rate": 0.48,
+              "resp_rate": 0.28,
+              "spo2": -0.06,
+              "systolic": -0.40,
+              "diastolic": -0.22,
+              "temperature": 0.014},
+    "recovery_rate": 0.48}}
+```
+
+Any patient can develop it: there is no device
+to be on, so no patient flag gates the event —
+which patient is affected is the event's target
+beds, and a bed the event does not target is
+untouched. While the rhabdomyolysis lasts,
+the patient's true vitals move by the configured
+`drift` rates per second — broken-down muscle releases
+myoglobin, potassium, and acid, so the
+respiratory rate climbs as acidosis drives
+breathing, the systolic and diastolic
+pressures fall as fluid third-spaces into
+injured muscle, the heart rate climbs, the
+temperature climbs, and the saturation slips — so the tachypnea
+alarm, the NEWS2 score, trend alerts, and
+escalations all respond exactly as they would to
+a patient genuinely with rhabdomyolysis,
+and a `rhabdomyolysis` alarm raises the
+tick it starts and clears the tick aggressive IV fluids,
+correcting electrolytes, and treating the
+cause settle the rhabdomyolysis. It is a real change,
+not a sensor error: the drift is added to the
+patient's walked vitals, like the
+acute-kidney-injury drift, and the reported
+reading is still clamped inside the plausible
+envelope. Once the rhabdomyolysis settles the drift
+shrinks back toward zero at `recovery_rate` per
+second, the patient stabilising on treatment.
+The drift is cleared on a new admission, like
+the oxygen deficit — and a rhabdomyolysis
+window still running starts drifting the new patient
+again from zero. Every reading carries its drift
+(`"rhabdomyolysis_drift"`), every snapshot
+carries an `"rhabdomyolysis"` object with
+the per-bed state — whether the patient has
+rhabdomyolysis, when aggressive IV fluids,
+correcting electrolytes, and treating the cause end
+the window, and how far each vital has drifted —
+and ward totals (how many beds have a patient
+with rhabdomyolysis, how many beds are
+drifting, and the largest drift per vital),
+served on its own by `GET /rhabdomyolysis`
+and carried in every WebSocket frame, and the
+run summary (`--summary`) reports the same
+totals from the last tick. Two honest
+limitations, shared with acute kidney injury:
+the drift has no cap of its own — a very long
+rhabdomyolysis window keeps deteriorating the patient
+until it ends, and only the plausible-envelope
+clamp on the reported reading bounds it, so a
+scenario with a long window should use a modest
+rate — and there is no creatine-kinase, myoglobin,
+potassium, or urine-output measure of its own, so
+the rhabdomyolysis is visible only through the drift and
+the `rhabdomyolysis` alarm. See
+`scenarios/rhabdomyolysis.json` for a
+runnable example: over a seeded 220-tick run bed
+0's patient has rhabdomyolysis from 5 s to
+60 s, the `rhabdomyolysis` alarm raises at
+5 s and clears at 60 s, the heart rate climbs
+0.48 bpm a tick to 26.4 at 59 s — reading
+101.76 — the respiratory rate climbs 0.28 a tick
+to 15.4 — reading 28.74, with tachypnea raised
+at 36 s and the NEWS2 respiratory component at
+3 — the systolic falls 0.40 a tick to -22.0 —
+reading 88.3, NEWS2 systolic component 3 — the
+diastolic falls 0.22 a tick to -12.1 — reading
+62.42 — the temperature climbs 0.014 a tick to
+0.77 — reading 37.64 — and the saturation slips
+0.06 a tick to -3.3 — reading 92.87, NEWS2
+saturation component 2, score 9 (high) — then
+all six recover 0.48 a tick once aggressive IV fluids,
+correcting electrolytes, and treating the
+cause settle it, the temperature drift gone at
+61 s, the saturation drift at 66 s, the
+diastolic drift at 85 s, the respiratory-rate
+drift at 92 s, the systolic at 105 s, and the
+heart rate back to zero at 114 s, while bed 1,
+not targeted, never drifts.
+
 ## Acute-kidney-injury hooks
 
 A patient with acute kidney injury is the moment a
@@ -14435,3 +14596,21 @@ the hook totals.
   every snapshot, WebSocket frame, and the run
   summary)
   — done in v0.169.0
+- Rhabdomyolysis (a chaos event that puts a
+  patient with rhabdomyolysis for a window —
+  the heart rate, respiratory rate, and temperature
+  climb and the systolic and diastolic pressures
+  and saturation fall, by configured rates per
+  second, as broken-down muscle releases myoglobin,
+  potassium, and acid, so the tachypnea alarm,
+  the NEWS2 score, trend alerts, and escalations
+  all respond, and a `rhabdomyolysis` alarm
+  raises until aggressive IV fluids, correcting
+  electrolytes, and treating the cause settle it, with
+  the drift recovering at a configured rate once
+  it is over; any patient can develop it, so the
+  event targets beds directly with no device flag
+  to gate on; in every snapshot, WebSocket frame,
+  a `GET /rhabdomyolysis` endpoint, and the
+  run summary)
+  — done in v0.170.0

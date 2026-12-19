@@ -447,6 +447,14 @@ def make_handler(ward):
                     200,
                     ward.acute_kidney_injury_summary(),
                 )
+            elif path == "/rhabdomyolysis":
+                if ward.partitioned:
+                    self._send_json(503, {"error": "partitioned"})
+                    return
+                self._send_json(
+                    200,
+                    ward.rhabdomyolysis_summary(),
+                )
             elif path == "/partition":
                 if ward.partitioned:
                     self._send_json(503, {"error": "partitioned"})
@@ -723,6 +731,9 @@ def make_handler(ward):
                         ),
                         "acute_kidney_injury": (
                             ward.acute_kidney_injury_summary()
+                        ),
+                        "rhabdomyolysis": (
+                            ward.rhabdomyolysis_summary()
                         ),
                         "partition": ward.partition_summary(),
                         "dropout": ward.dropout_summary(),

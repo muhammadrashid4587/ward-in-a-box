@@ -297,6 +297,9 @@ def load_scenario(path):
                     acute_kidney_injury=ev.get(
                         "acute_kidney_injury"
                     ),
+                    rhabdomyolysis=ev.get(
+                        "rhabdomyolysis"
+                    ),
                 )
             )
         except KeyError as e:
