@@ -1196,6 +1196,30 @@ class Monitor:
         self.necrotizing_fasciitis_until = None
         self.necrotizing_fasciitis_cfg = None
         self.necrotizing_fasciitis_drift = {}
+        # toxic_shock_syndrome: toxins flood the circulation
+        # and dilate vessels until
+        # ``toxic_shock_syndrome_until`` (elapsed
+        # seconds), with ``toxic_shock_syndrome_cfg``
+        # carrying the drift rates and the recovery
+        # rate. While it lasts the patient's true
+        # vitals drift by the configured rates —
+        # heart rate, respiratory rate, and temperature
+        # climbing, systolic and diastolic pressures
+        # and saturation falling — a real
+        # decompensation, not a sensor error. Held in
+        # ``toxic_shock_syndrome_drift`` per vital.
+        # Once source control and clindamycin,
+        # antibiotics, fluids, and vasopressors settle
+        # it the drift shrinks back toward zero at
+        # the recovery rate. Only vitals with a
+        # non-zero drift are listed. The drift feeds
+        # the alarms and the NEWS2 score like the
+        # acute-kidney-injury drift, and it is
+        # cleared on a new admission. No device
+        # gates it.
+        self.toxic_shock_syndrome_until = None
+        self.toxic_shock_syndrome_cfg = None
+        self.toxic_shock_syndrome_drift = {}
         # rhabdomyolysis: broken-down muscle releases
         # myoglobin, potassium, and acid until
         # ``rhabdomyolysis_until`` (elapsed
@@ -2947,6 +2971,41 @@ class Monitor:
             ),
         }
 
+    def toxic_shock_syndrome_detail(self, now):
+        """Per-bed toxic_shock_syndrome state as plain JSON data.
+
+        ``toxic_shock_syndrome_active`` is True while a
+        patient has toxic_shock_syndrome, with when
+        source control and clindamycin,
+        antibiotics, fluids, and vasopressors end
+        the window; ``drift`` is how far each
+        vital has moved from the patient's walked
+        vitals from the toxic_shock_syndrome, and
+        ``drifting`` is True while any vital is
+        off — including after the toxic_shock_syndrome
+        settles, while the patient is still
+        stabilising.
+        """
+        active = (
+            self.toxic_shock_syndrome_until is not None
+            and now < self.toxic_shock_syndrome_until
+        )
+        return {
+            "bed": self.bed_id,
+            "admitted": self.admitted,
+            "toxic_shock_syndrome_active": active,
+            "toxic_shock_syndrome_until": (
+                self.toxic_shock_syndrome_until
+                if active else None
+            ),
+            "drift": dict(
+                self.toxic_shock_syndrome_drift
+            ),
+            "drifting": bool(
+                self.toxic_shock_syndrome_drift
+            ),
+        }
+
     def rhabdomyolysis_detail(self, now):
         """Per-bed rhabdomyolysis state as plain JSON data.
 
@@ -3308,6 +3367,7 @@ class Monitor:
         self.acute_kidney_injury_drift = {}
         self.acute_liver_failure_drift = {}
         self.necrotizing_fasciitis_drift = {}
+        self.toxic_shock_syndrome_drift = {}
         self.rhabdomyolysis_drift = {}
         self.acute_cholecystitis_drift = {}
         self.power_went_dark = False
@@ -5661,6 +5721,65 @@ class Monitor:
                         vital
                     ] = round(drift + step, 3)
 
+    def _step_toxic_shock_syndrome(self, now, dt=1.0):
+        """Grow or recover the toxic_shock_syndrome drift.
+
+        Any patient can develop toxic_shock_syndrome
+        when the toxins flood the patient's whole
+        circulation and dilate vessels, so no device gates on:
+        while it lasts, each configured vital drifts
+        by its rate per second — a real
+        decompensation, not a sensor error, so the
+        alarms and the NEWS2 score see it exactly
+        like a patient genuinely with
+        toxic_shock_syndrome. Once source control and clindamycin,
+        antibiotics, fluids, and vasopressors
+        settle it the drift shrinks by the
+        event's
+        ``recovery_rate`` per second until the
+        patient is back to their walked vitals. The
+        drift is pure arithmetic on dt — no RNG — so
+        a seeded run reproduces it exactly.
+        """
+        if self.toxic_shock_syndrome_cfg is None:
+            return
+        cfg = self.toxic_shock_syndrome_cfg
+        active = (
+            self.toxic_shock_syndrome_until is not None
+            and now < self.toxic_shock_syndrome_until
+        )
+        if active:
+            for vital, rate in cfg["drift"].items():
+                self.toxic_shock_syndrome_drift[vital] = (
+                    round(
+                        self.toxic_shock_syndrome_drift.get(
+                            vital, 0.0
+                        )
+                        + rate * dt,
+                        3,
+                    )
+                )
+        elif self.toxic_shock_syndrome_drift:
+            step = cfg["recovery_rate"] * dt
+            for vital in list(
+                self.toxic_shock_syndrome_drift
+            ):
+                drift = self.toxic_shock_syndrome_drift[
+                    vital
+                ]
+                if abs(drift) <= step:
+                    self.toxic_shock_syndrome_drift.pop(
+                        vital, None
+                    )
+                elif drift > 0:
+                    self.toxic_shock_syndrome_drift[
+                        vital
+                    ] = round(drift - step, 3)
+                else:
+                    self.toxic_shock_syndrome_drift[
+                        vital
+                    ] = round(drift + step, 3)
+
     def _step_rhabdomyolysis(self, now, dt=1.0):
         """Grow or recover the rhabdomyolysis drift.
 
@@ -5896,6 +6015,9 @@ class Monitor:
                 key, 0.0
             )
             v += self.necrotizing_fasciitis_drift.get(
+                key, 0.0
+            )
+            v += self.toxic_shock_syndrome_drift.get(
                 key, 0.0
             )
             v += self.rhabdomyolysis_drift.get(
@@ -6402,6 +6524,15 @@ class Monitor:
         # fast. Any patient can develop it.
         self._step_necrotizing_fasciitis(now, dt)
 
+        # Toxic shock syndrome takes hold before the
+        # reading is built, so this tick's reading,
+        # alarms, and NEWS2 score already carry the
+        # drift — and a patient whose toxic shock syndrome settles
+        # on source control and clindamycin,
+        # antibiotics, fluids, and vasopressors climbs back just as
+        # fast. Any patient can develop it.
+        self._step_toxic_shock_syndrome(now, dt)
+
         # Rhabdomyolysis takes hold before the
         # reading is built, so this tick's reading,
         # alarms, and NEWS2 score already carry the
@@ -6559,6 +6690,9 @@ class Monitor:
             ),
             "necrotizing_fasciitis_drift": dict(
                 self.necrotizing_fasciitis_drift
+            ),
+            "toxic_shock_syndrome_drift": dict(
+                self.toxic_shock_syndrome_drift
             ),
             "rhabdomyolysis_drift": dict(
                 self.rhabdomyolysis_drift
@@ -7150,6 +7284,20 @@ class Monitor:
             # alarm on its own).
             reading["alarms"] = reading["alarms"] + [
                 "necrotizing_fasciitis"
+            ]
+        if (
+            self.toxic_shock_syndrome_until is not None
+            and now < self.toxic_shock_syndrome_until
+        ):
+            # Toxic shock syndrome raises an alarm
+            # until source control and clindamycin,
+            # antibiotics, fluids, and vasopressors settle
+            # it — the toxic_shock_syndrome itself, not the drift
+            # it causes (the climbing respiratory
+            # rate trips the separate tachypnea
+            # alarm on its own).
+            reading["alarms"] = reading["alarms"] + [
+                "toxic_shock_syndrome"
             ]
         if (
             self.rhabdomyolysis_until is not None

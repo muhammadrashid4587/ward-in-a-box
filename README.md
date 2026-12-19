@@ -145,6 +145,10 @@ necrotizing fasciitis that destroys fascia and soft tissue until
 a patient's heart rate, breathing, and
 temperature climb and their blood pressure
 and saturation fall,
+toxic shock syndrome that floods the circulation with toxins until
+a patient's heart rate, breathing, and
+temperature climb and their blood pressure
+and saturation fall,
 rhabdomyolysis that breaks down muscle until
 a patient's heart rate, breathing, and
 temperature climb and their blood pressure
@@ -1478,6 +1482,28 @@ python3 -m ward.cli scenarios/acute-liver-failure.json --seed 42
 # 114 s, while bed 1, not targeted, is untouched
 python3 -m ward.cli scenarios/necrotizing-fasciitis.json --seed 42
 
+# Toxic shock syndrome: bed 0's patient has
+# toxic_shock_syndrome from 5 s to 60 s — a
+# toxic_shock_syndrome alarm raises at 5 s and
+# clears at 60 s, the heart rate climbs 0.62 bpm
+# a tick to 34.1 by 59 s — reading 109.46 — the
+# respiratory rate climbs 0.31 a tick to 17.05 —
+# reading 30.39, tachypnea from 33 s — the
+# systolic falls 0.47 a tick to -25.85 — reading
+# 84.45 — the diastolic falls 0.27 a tick to
+# -14.85 — reading 59.67 — the temperature climbs
+# 0.021 a tick to 1.155 — reading 38.02 — and the
+# saturation slips 0.07 a tick to -3.85 — reading
+# 92.32, score 10 (high) — then all six recover
+# 0.62 a tick once source control and clindamycin,
+# antibiotics, fluids, and vasopressors settle it, the
+# temperature drift gone at 61 s, the saturation
+# drift at 66 s, the diastolic drift at 83 s, the
+# respiratory-rate drift at 87 s, the systolic at
+# 101 s, and the heart rate back to zero at
+# 114 s, while bed 1, not targeted, is untouched
+python3 -m ward.cli scenarios/toxic-shock-syndrome.json --seed 42
+
 # Rhabdomyolysis: bed 0's patient has
 # rhabdomyolysis from 5 s to 60 s — a
 # rhabdomyolysis alarm raises at 5 s and
@@ -2156,6 +2182,16 @@ python3 -m ward.cli scenarios/example.json --seed 42
   necrotizing_fasciitis, how many beds are drifting, and
   the largest drift per vital — as JSON (503
   while partitioned)
+- `GET /toxic-shock-syndrome` — per-bed
+  toxic_shock_syndrome state: whether the patient
+  has toxic_shock_syndrome, when source control and clindamycin,
+  antibiotics, fluids, and vasopressors end
+  the window, and how far each vital has drifted
+  from the toxic_shock_syndrome, plus ward totals
+  — how many beds have a patient with
+  toxic_shock_syndrome, how many beds are drifting, and
+  the largest drift per vital — as JSON (503
+  while partitioned)
 - `GET /rhabdomyolysis` — per-bed
   rhabdomyolysis state: whether the patient
   has rhabdomyolysis, when aggressive IV fluids,
@@ -2416,7 +2452,9 @@ rhabdomyolysis summary from
 acute-liver-failure summary from
 `/acute-liver-failure`, the
 necrotizing-fasciitis summary from
-`/necrotizing-fasciitis`,
+`/necrotizing-fasciitis`, the
+toxic-shock-syndrome summary from
+`/toxic-shock-syndrome`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -3514,6 +3552,30 @@ Chaos types:
   the drift recovers at `recovery_rate` per
   second, the patient stabilising on treatment.
   See Necrotizing fasciitis below.
+
+- `toxic_shock_syndrome` — a patient has toxic_shock_syndrome for `duration` seconds; needs
+  `"toxic_shock_syndrome"`, a map with `"drift"`
+  (a map of vital to drift rate per second,
+  required — for example `{"heart_rate": 0.62,
+  "resp_rate": 0.31, "spo2": -0.07, "systolic":
+  -0.47, "diastolic": -0.27, "temperature":
+  0.021}`), and `"recovery_rate"` (how fast each
+  vital's drift shrinks back per second once
+  source control and clindamycin,
+  antibiotics, fluids, and vasopressors settle it, default the
+  largest absolute drift rate). While the
+  toxic_shock_syndrome lasts the patient drifts: their
+  true vitals move by the configured rates per
+  second, the alarms, the NEWS2 score, trend
+  alerts, and escalations all respond, and a
+  `toxic_shock_syndrome` alarm raises until the
+  toxic_shock_syndrome settles. Any patient can develop it —
+  there is no device to be on, so no bed is
+  exempt — and which patient is affected is the
+  event's target beds. Once the toxic_shock_syndrome settles
+  the drift recovers at `recovery_rate` per
+  second, the patient stabilising on treatment.
+  See Toxic shock syndrome below.
 
 - `rhabdomyolysis` — a patient has rhabdomyolysis for `duration` seconds; needs
   `"rhabdomyolysis"`, a map with `"drift"`
@@ -10017,6 +10079,104 @@ drift at 87 s, the systolic at 101 s, and the
 heart rate back to zero at 114 s, while bed 1,
 not targeted, never drifts.
 
+## Toxic shock syndrome
+
+A `toxic_shock_syndrome` chaos event puts a
+patient with toxic_shock_syndrome for a window,
+so the patient deteriorates off a stable
+baseline:
+
+```json
+{"type": "toxic_shock_syndrome", "at": 5,
+ "duration": 55,
+ "toxic_shock_syndrome":
+   {"drift": {"heart_rate": 0.62,
+              "resp_rate": 0.31,
+              "spo2": -0.07,
+              "systolic": -0.47,
+              "diastolic": -0.27,
+              "temperature": 0.021},
+    "recovery_rate": 0.62}}
+```
+
+Any patient can develop it: there is no device
+to be on, so no patient flag gates the event —
+which patient is affected is the event's target
+beds, and a bed the event does not target is
+untouched. While the toxic_shock_syndrome lasts,
+the patient's true vitals move by the configured
+`drift` rates per second — the toxins flood the patient's whole
+circulation and dilate vessels, so the
+respiratory rate climbs as acidosis drives
+breathing, the systolic and diastolic
+pressures fall as vasodilation from sepsis
+drops vascular tone, the heart rate climbs, the
+temperature climbs, and the saturation slips — so the tachypnea
+alarm, the NEWS2 score, trend alerts, and
+escalations all respond exactly as they would to
+a patient genuinely with toxic_shock_syndrome,
+and a `toxic_shock_syndrome` alarm raises the
+tick it starts and clears the tick source control and clindamycin,
+antibiotics, fluids, and vasopressors settle the toxic_shock_syndrome. It is a real change,
+not a sensor error: the drift is added to the
+patient's walked vitals, like the
+acute-liver-failure drift, and the reported
+reading is still clamped inside the plausible
+envelope. Once the toxic_shock_syndrome settles the drift
+shrinks back toward zero at `recovery_rate` per
+second, the patient stabilising on treatment.
+The drift is cleared on a new admission, like
+the oxygen deficit — and a toxic_shock_syndrome
+window still running starts drifting the new patient
+again from zero. Every reading carries its drift
+(`"toxic_shock_syndrome_drift"`), every snapshot
+carries an `"toxic_shock_syndrome"` object with
+the per-bed state — whether the patient has
+toxic_shock_syndrome, when source control and clindamycin,
+antibiotics, fluids, and vasopressors end
+the window, and how far each vital has drifted —
+and ward totals (how many beds have a patient
+with toxic_shock_syndrome, how many beds are
+drifting, and the largest drift per vital),
+served on its own by `GET /toxic-shock-syndrome`
+and carried in every WebSocket frame, and the
+run summary (`--summary`) reports the same
+totals from the last tick. Two honest
+limitations, shared with necrotizing fasciitis:
+the drift has no cap of its own — a very long
+toxic_shock_syndrome window keeps deteriorating the patient
+until it ends, and only the plausible-envelope
+clamp on the reported reading bounds it, so a
+scenario with a long window should use a modest
+rate — and there is no creatine kinase, lactate, LRINEC
+score, or rash measure of its own, so
+the toxic_shock_syndrome is visible only through the drift and
+the `toxic_shock_syndrome` alarm. See
+`scenarios/toxic-shock-syndrome.json` for a
+runnable example: over a seeded 220-tick run bed
+0's patient has toxic_shock_syndrome from 5 s to
+60 s, the `toxic_shock_syndrome` alarm raises at
+5 s and clears at 60 s, the heart rate climbs
+0.62 bpm a tick to 34.1 at 59 s — reading
+109.46 — the respiratory rate climbs 0.31 a tick
+to 17.05 — reading 30.39, with tachypnea raised
+at 33 s and the NEWS2 respiratory component at
+3 — the systolic falls 0.47 a tick to -25.85 —
+reading 84.45, NEWS2 systolic component 3 — the
+diastolic falls 0.27 a tick to -14.85 — reading
+59.67 — the temperature climbs 0.021 a tick to
+1.155 — reading 38.02 — and the saturation slips
+0.07 a tick to -3.85 — reading 92.32, NEWS2
+saturation component 2, temperature
+component 1, score 10 (high) — then
+all six recover 0.62 a tick once source control and clindamycin,
+antibiotics, fluids, and vasopressors settle it, the temperature drift gone at
+61 s, the saturation drift at 66 s, the
+diastolic drift at 83 s, the respiratory-rate
+drift at 87 s, the systolic at 101 s, and the
+heart rate back to zero at 114 s, while bed 1,
+not targeted, never drifts.
+
 ## Rhabdomyolysis
 
 A `rhabdomyolysis` chaos event puts a
@@ -15190,6 +15350,24 @@ the hook totals.
   a `GET /necrotizing-fasciitis` endpoint, and the
   run summary)
   — done in v0.174.0
+- Toxic shock syndrome (a chaos event that puts a
+  patient with toxic_shock_syndrome for a window —
+  the heart rate, respiratory rate, and temperature
+  climb and the systolic and diastolic pressures
+  and saturation fall, by configured rates per
+  second, as toxins flood the patient's whole
+  circulation and dilate vessels, so the tachypnea alarm,
+  the NEWS2 score, trend alerts, and escalations
+  all respond, and a `toxic_shock_syndrome` alarm
+  raises until source control and clindamycin,
+  antibiotics, fluids, and vasopressors settle it, with
+  the drift recovering at a configured rate once
+  it is over; any patient can develop it, so the
+  event targets beds directly with no device flag
+  to gate on; in every snapshot, WebSocket frame,
+  a `GET /toxic-shock-syndrome` endpoint, and the
+  run summary)
+  — done in v0.176.0
 - Rhabdomyolysis (a chaos event that puts a
   patient with rhabdomyolysis for a window —
   the heart rate, respiratory rate, and temperature

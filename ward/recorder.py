@@ -198,6 +198,7 @@ def summarize(path):
     last_acute_kidney_injury = None
     last_acute_liver_failure = None
     last_necrotizing_fasciitis = None
+    last_toxic_shock_syndrome = None
     last_rhabdomyolysis = None
     last_acute_cholecystitis = None
     last_serotonin_syndrome = None
@@ -469,6 +470,12 @@ def summarize(path):
             ):
                 last_necrotizing_fasciitis = obj[
                     "necrotizing_fasciitis"
+                ]
+            if isinstance(
+                obj.get("toxic_shock_syndrome"), dict
+            ):
+                last_toxic_shock_syndrome = obj[
+                    "toxic_shock_syndrome"
                 ]
             if isinstance(
                 obj.get("rhabdomyolysis"), dict
@@ -3427,6 +3434,39 @@ def summarize(path):
                 ),
             }
             if last_necrotizing_fasciitis is not None
+            else None
+        ),
+        # toxic_shock_syndrome totals from the last
+        # tick: how many beds have a patient with
+        # toxic_shock_syndrome, how many are drifting,
+        # the largest drift per vital, and each
+        # drifting bed's drift — so a run's
+        # toxic_shock_syndrome and its clinical cost are
+        # visible without replaying every tick.
+        "toxic_shock_syndrome": (
+            {
+                "beds_affected": (
+                    last_toxic_shock_syndrome[
+                        "beds_affected"
+                    ]
+                ),
+                "beds_drifting": (
+                    last_toxic_shock_syndrome[
+                        "beds_drifting"
+                    ]
+                ),
+                "max_drift": last_toxic_shock_syndrome[
+                    "max_drift"
+                ],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_toxic_shock_syndrome[
+                        "beds"
+                    ]
+                    if b["drifting"]
+                },
+            }
+            if last_toxic_shock_syndrome is not None
             else None
         ),
         # rhabdomyolysis totals from the last

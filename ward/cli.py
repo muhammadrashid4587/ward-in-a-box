@@ -306,6 +306,9 @@ def load_scenario(path):
                     necrotizing_fasciitis=ev.get(
                         "necrotizing_fasciitis"
                     ),
+                    toxic_shock_syndrome=ev.get(
+                        "toxic_shock_syndrome"
+                    ),
                     rhabdomyolysis=ev.get(
                         "rhabdomyolysis"
                     ),

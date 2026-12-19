@@ -463,6 +463,14 @@ def make_handler(ward):
                     200,
                     ward.necrotizing_fasciitis_summary(),
                 )
+            elif path == "/toxic-shock-syndrome":
+                if ward.partitioned:
+                    self._send_json(503, {"error": "partitioned"})
+                    return
+                self._send_json(
+                    200,
+                    ward.toxic_shock_syndrome_summary(),
+                )
             elif path == "/rhabdomyolysis":
                 if ward.partitioned:
                     self._send_json(503, {"error": "partitioned"})
@@ -753,6 +761,9 @@ def make_handler(ward):
                         ),
                         "necrotizing_fasciitis": (
                             ward.necrotizing_fasciitis_summary()
+                        ),
+                        "toxic_shock_syndrome": (
+                            ward.toxic_shock_syndrome_summary()
                         ),
                         "rhabdomyolysis": (
                             ward.rhabdomyolysis_summary()
