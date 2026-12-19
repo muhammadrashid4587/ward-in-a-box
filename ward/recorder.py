@@ -3440,9 +3440,15 @@ def summarize(path):
         # tick: how many beds have a patient with
         # toxic_shock_syndrome, how many are drifting,
         # the largest drift per vital, and each
-        # drifting bed's drift — so a run's
-        # toxic_shock_syndrome and its clinical cost are
-        # visible without replaying every tick.
+        # drifting bed's drift — plus how many
+        # toxic-shock-syndrome hook events fired
+        # this run, and whether the
+        # toxic-shock-syndrome hooks are configured
+        # and how many hook deliveries were
+        # invoked, failed, retried, and delivered
+        # — so a run's toxic_shock_syndrome and its
+        # clinical cost are visible without
+        # replaying every tick.
         "toxic_shock_syndrome": (
             {
                 "beds_affected": (
@@ -3465,6 +3471,23 @@ def summarize(path):
                     ]
                     if b["drifting"]
                 },
+                "event_count": (
+                    last_toxic_shock_syndrome.get(
+                        "event_count", 0
+                    )
+                ),
+                "toxic_shock_syndrome_hooks": (
+                    last_toxic_shock_syndrome.get(
+                        "toxic_shock_syndrome_hooks",
+                        {
+                            "configured": False,
+                            "invoked": 0,
+                            "failed": 0,
+                            "retries": 0,
+                            "delivered": 0,
+                        },
+                    )
+                ),
             }
             if last_toxic_shock_syndrome is not None
             else None

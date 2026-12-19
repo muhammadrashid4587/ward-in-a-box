@@ -226,14 +226,20 @@ necrotizing fasciitis or urgent surgical
 debridement, broad-spectrum antibiotics, and
 fluids settling it again — necrotizing fasciitis
 starting or ending — fires the ward's
-``necrotizing_fasciitis_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+``necrotizing_fasciitis_hooks``; toxins flood the
+circulation and dilate vessels in toxic shock
+syndrome or source control and clindamycin,
+antibiotics, fluids, and vasopressors settling
+it again — toxic shock syndrome starting or
+ending — fires the ward's
+``toxic_shock_syndrome_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All sixty-three share
+All sixty-four share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -1205,6 +1211,24 @@ def validate_necrotizing_fasciitis_hooks(value):
     return _validate_hooks(
         value, "necrotizing_fasciitis",
         "necrotizing_fasciitis_hooks",
+    )
+
+
+def validate_toxic_shock_syndrome_hooks(value):
+    """Normalize a toxic-shock-syndrome hook config (see
+    :func:`_validate_hooks`).
+
+    Fires when toxic shock syndrome starts or ends —
+    when toxins flood the circulation and
+    dilate vessels and when source
+    control and clindamycin, antibiotics,
+    fluids, and vasopressors settle the
+    toxic shock syndrome again — rather
+    than when a NEWS2 event fires.
+    """
+    return _validate_hooks(
+        value, "toxic_shock_syndrome",
+        "toxic_shock_syndrome_hooks",
     )
 
 

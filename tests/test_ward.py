@@ -77,6 +77,7 @@ from ward.alert_hooks import (
     validate_rhabdomyolysis_hooks,
     validate_acute_liver_failure_hooks,
     validate_necrotizing_fasciitis_hooks,
+    validate_toxic_shock_syndrome_hooks,
     validate_staff_shortage_hooks,
     validate_stale_hooks,
     validate_trend_alert_hooks,
@@ -55606,6 +55607,14 @@ class TestToxicShockSyndrome(unittest.TestCase):
                 "beds_drifting": 1,
                 "max_drift": drift,
                 "beds": {"0": drift},
+                "event_count": 1,
+                "toxic_shock_syndrome_hooks": {
+                    "configured": False,
+                    "invoked": 0,
+                    "failed": 0,
+                    "retries": 0,
+                    "delivered": 0,
+                },
             },
         )
 
@@ -57370,6 +57379,403 @@ class TestNecrotizingFasciitisHooks(unittest.TestCase):
             self.assertEqual(
                 run["necrotizing_fasciitis"][
                     "necrotizing_fasciitis_hooks"
+                ]["invoked"],
+                2,
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+
+class TestToxicShockSyndromeHooks(unittest.TestCase):
+    # Toxic shock syndrome hooks: a patient with
+    # toxic_shock_syndrome or source control and
+    # clindamycin, antibiotics, fluids, and
+    # fluids settling the toxic_shock_syndrome fires
+    # the ward's toxic_shock_syndrome_hooks, the same
+    # webhook/callback machinery as the NEWS2 hooks, so
+    # something outside the ward hears a patient
+    # with toxic_shock_syndrome and stabilise once it
+    # settles. A callback can use the start to page
+    # the team: the patient has toxic_shock_syndrome now,
+    # and they will
+    # keep drifting until it settles.
+    TOXIC_SHOCK_SYNDROME = {
+        "drift": {"heart_rate": 0.62, "resp_rate": 0.31,
+                  "spo2": -0.07, "systolic": -0.47,
+                  "diastolic": -0.27,
+                  "temperature": 0.021},
+        "recovery_rate": 0.62,
+    }
+
+    def _toxic_shock_syndrome_hook_ward(self, hooks=None):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "toxic_shock_syndrome",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    toxic_shock_syndrome=(
+                        self.TOXIC_SHOCK_SYNDROME
+                    ),
+                )
+            ],
+            seed=42,
+            toxic_shock_syndrome_hooks=hooks,
+        )
+
+    def test_validate_toxic_shock_syndrome_hooks(self):
+        hooks = validate_toxic_shock_syndrome_hooks(None)
+        self.assertIsInstance(hooks, TrendAlertHooks)
+        self.assertFalse(hooks.configured)
+        self.assertEqual(hooks.kind, "toxic_shock_syndrome")
+        custom = validate_toxic_shock_syndrome_hooks(
+            {"webhook_url": "https://example.invalid/hooks",
+             "timeout_s": 2}
+        )
+        self.assertTrue(custom.configured)
+        self.assertEqual(custom.kind, "toxic_shock_syndrome")
+        self.assertEqual(custom.timeout_s, 2.0)
+        seen = []
+        append = seen.append
+        cb = validate_toxic_shock_syndrome_hooks(
+            {"callback": append}
+        )
+        self.assertTrue(cb.configured)
+        self.assertIs(cb.callback, append)
+        with self.assertRaises(ValueError):
+            validate_toxic_shock_syndrome_hooks(
+                {"webhook_url": "ftp://x/hooks"}
+            )
+        with self.assertRaises(ValueError):
+            validate_toxic_shock_syndrome_hooks(
+                {"callback": "not callable"}
+            )
+        with self.assertRaises(ValueError):
+            validate_toxic_shock_syndrome_hooks(
+                {"timeout_s": 0}
+            )
+        with self.assertRaises(ValueError):
+            validate_toxic_shock_syndrome_hooks(
+                {"url": "http://x/hooks"}
+            )
+        with self.assertRaises(ValueError):
+            validate_toxic_shock_syndrome_hooks(
+                "http://x/hooks"
+            )
+
+    def test_hooks_off_by_default(self):
+        # No hooks configured: the patient still has
+        # toxic_shock_syndrome and the toxic_shock_syndrome still
+        # settles, and each event is recorded with no hook
+        # invoked.
+        ward = self._toxic_shock_syndrome_hook_ward()
+        self.assertFalse(
+            ward.toxic_shock_syndrome_hooks.configured
+        )
+        for _ in range(65):
+            ward.tick()
+        summary = ward.toxic_shock_syndrome_summary()
+        self.assertEqual(summary["event_count"], 2)
+        self.assertEqual(
+            [(e["event"], e["t"]) for e in summary["events"]],
+            [
+                ("toxic_shock_syndrome_started", 5.0),
+                ("toxic_shock_syndrome_ended", 60.0),
+            ],
+        )
+        for event in summary["events"]:
+            self.assertFalse(event["hook_invoked"])
+            self.assertEqual(event["hook_errors"], [])
+            self.assertEqual(event["hook_retries"], 0)
+            self.assertEqual(
+                event["hook_final_status"], "not_invoked"
+            )
+        self.assertEqual(
+            summary["toxic_shock_syndrome_hooks"],
+            {"configured": False, "invoked": 0, "failed": 0,
+             "retries": 0, "delivered": 0},
+        )
+        self.assertEqual(
+            ward.snapshot()["toxic_shock_syndrome"][
+                "event_count"
+            ],
+            2,
+        )
+
+    def test_callback_hook_fires_for_start_and_end(self):
+        seen = []
+        ward = self._toxic_shock_syndrome_hook_ward(
+            {"callback": seen.append}
+        )
+        self.assertTrue(
+            ward.toxic_shock_syndrome_hooks.configured
+        )
+        snap = None
+        for _ in range(65):
+            snap = ward.tick()
+        # Two events over the run: the
+        # toxic_shock_syndrome starts at 5 s and settles
+        # at 60 s. The vitals
+        # drift every tick in between, but the event fires
+        # once on start and once on end, not once a tick.
+        self.assertEqual(
+            [(p["event"], p["t"]) for p in seen],
+            [
+                ("toxic_shock_syndrome_started", 5.0),
+                ("toxic_shock_syndrome_ended", 60.0),
+            ],
+        )
+        start, end = seen
+        self.assertEqual(
+            {k: v for k, v in start.items()
+             if k not in ("hook_retries", "hook_final_status")},
+            {
+                "event": "toxic_shock_syndrome_started",
+                "t": 5.0,
+                "at": 5.0,
+                "ends": 60.0,
+                "duration": 55,
+                "beds": [0],
+                "toxic_shock_syndrome": (
+                    self.TOXIC_SHOCK_SYNDROME
+                ),
+            },
+        )
+        self.assertEqual(
+            end["event"], "toxic_shock_syndrome_ended"
+        )
+        self.assertEqual(end["t"], 60.0)
+        self.assertEqual(end["beds"], [0])
+        self.assertEqual(
+            end["toxic_shock_syndrome"],
+            self.TOXIC_SHOCK_SYNDROME,
+        )
+        summary = ward.toxic_shock_syndrome_summary()
+        self.assertEqual(summary["event_count"], 2)
+        for event in summary["events"]:
+            self.assertTrue(event["hook_invoked"])
+            self.assertEqual(event["hook_errors"], [])
+            self.assertEqual(
+                event["hook_final_status"], "delivered"
+            )
+        self.assertEqual(
+            summary["toxic_shock_syndrome_hooks"],
+            {"configured": True, "invoked": 2, "failed": 0,
+             "retries": 0, "delivered": 2},
+        )
+        # The toxic_shock_syndrome really ran: at the end
+        # of the run the patient is stabilising and
+        # no bed still has toxic_shock_syndrome.
+        self.assertEqual(summary["beds_affected"], 0)
+        self.assertFalse(
+            snap["toxic_shock_syndrome"]["beds"][0][
+                "toxic_shock_syndrome_active"
+            ]
+        )
+
+    def test_start_and_end_fire_again_for_a_second_window(self):
+        seen = []
+        ward = Ward(
+            beds=1,
+            profiles=["stable"],
+            chaos=[
+                ChaosEvent(
+                    "toxic_shock_syndrome", at=5,
+                    duration=10, bed=0,
+                    toxic_shock_syndrome=(
+                        self.TOXIC_SHOCK_SYNDROME
+                    ),
+                ),
+                ChaosEvent(
+                    "toxic_shock_syndrome", at=30,
+                    duration=10, bed=0,
+                    toxic_shock_syndrome=(
+                        self.TOXIC_SHOCK_SYNDROME
+                    ),
+                ),
+            ],
+            seed=42,
+            toxic_shock_syndrome_hooks={
+                "callback": seen.append
+            },
+        )
+        for _ in range(45):
+            ward.tick()
+        self.assertEqual(
+            [(p["event"], p["t"]) for p in seen],
+            [
+                ("toxic_shock_syndrome_started", 5.0),
+                ("toxic_shock_syndrome_ended", 15.0),
+                ("toxic_shock_syndrome_started", 30.0),
+                ("toxic_shock_syndrome_ended", 40.0),
+            ],
+        )
+        self.assertEqual(
+            ward.toxic_shock_syndrome_summary()[
+                "toxic_shock_syndrome_hooks"
+            ],
+            {"configured": True, "invoked": 4, "failed": 0,
+             "retries": 0, "delivered": 4},
+        )
+
+    def test_callback_failure_is_not_fatal(self):
+        def boom(payload):
+            raise ValueError("toxic_shock_syndrome team is down")
+
+        ward = self._toxic_shock_syndrome_hook_ward(
+            {"callback": boom}
+        )
+        for _ in range(5):
+            ward.tick()  # t=5: window opens, hook raises
+        snap = ward.tick()  # t=6: tick still completes
+        self.assertIn(
+            "toxic_shock_syndrome", snap["beds"][0]["alarms"]
+        )
+        event = ward.toxic_shock_syndrome_summary()[
+            "events"
+        ][0]
+        self.assertEqual(
+            event["event"], "toxic_shock_syndrome_started"
+        )
+        self.assertTrue(event["hook_invoked"])
+        self.assertEqual(
+            event["hook_errors"], ["toxic_shock_syndrome team is down"]
+        )
+        self.assertEqual(event["hook_final_status"], "failed")
+        summary = ward.toxic_shock_syndrome_summary()[
+            "toxic_shock_syndrome_hooks"
+        ]
+        self.assertEqual(summary["invoked"], 1)
+        self.assertEqual(summary["failed"], 1)
+
+    def test_webhook_posts_to_stub_server(self):
+        server, port, received = capture_server()
+        try:
+            ward = self._toxic_shock_syndrome_hook_ward(
+                {"webhook_url":
+                 "http://127.0.0.1:%d/hooks" % port}
+            )
+            for _ in range(65):
+                ward.tick()
+            self.assertTrue(
+                ward.toxic_shock_syndrome_hooks.wait(timeout=5)
+            )
+            self.assertEqual(len(received), 2)
+            payloads = sorted(
+                (json.loads(r[2]) for r in received),
+                key=lambda p: p["t"],
+            )
+            self.assertEqual(
+                [(p["event"], p["t"]) for p in payloads],
+                [
+                    ("toxic_shock_syndrome_started", 5.0),
+                    ("toxic_shock_syndrome_ended", 60.0),
+                ],
+            )
+            path, content_type, body = received[0]
+            self.assertEqual(path, "/hooks")
+            self.assertEqual(content_type, "application/json")
+            start = payloads[0]
+            self.assertEqual(start["beds"], [0])
+            self.assertEqual(
+                start["toxic_shock_syndrome"],
+                self.TOXIC_SHOCK_SYNDROME,
+            )
+            summary = ward.toxic_shock_syndrome_summary()
+            self.assertEqual(
+                summary["toxic_shock_syndrome_hooks"],
+                {"configured": True, "invoked": 2,
+                 "failed": 0, "retries": 0, "delivered": 2},
+            )
+            # GET endpoint carries the same totals.
+            http_server, http_port = serve_in_thread(ward)
+            try:
+                status, body = get(
+                    http_port,
+                    "/toxic-shock-syndrome",
+                )
+                self.assertEqual(status, 200)
+                payload = json.loads(body)
+                self.assertEqual(payload["event_count"], 2)
+                self.assertEqual(
+                    payload["toxic_shock_syndrome_hooks"],
+                    summary["toxic_shock_syndrome_hooks"],
+                )
+            finally:
+                http_server.shutdown()
+                http_server.server_close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_scenario_toxic_shock_syndrome_hooks(self):
+        cfg = load_scenario(
+            os.path.join(
+                HERE, "..", "scenarios",
+                "toxic-shock-syndrome-hooks.json",
+            )
+        )
+        self.assertTrue(
+            cfg["toxic_shock_syndrome_hooks"].configured
+        )
+        server, port, received = capture_server()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        try:
+            cfg["toxic_shock_syndrome_hooks"] = (
+                validate_toxic_shock_syndrome_hooks(
+                    {"webhook_url":
+                     "http://127.0.0.1:%d/hooks" % port}
+                )
+            )
+            ward = build_ward(cfg, seed=42)
+            with Recorder(
+                path, ward.beds, ward.rate_hz, seed=42
+            ) as rec:
+                ward.recorder = rec
+                for _ in range(65):
+                    snap = ward.tick()
+            self.assertTrue(
+                ward.toxic_shock_syndrome_hooks.wait(timeout=5)
+            )
+            self.assertEqual(len(received), 2)
+            payloads = sorted(
+                (json.loads(r[2]) for r in received),
+                key=lambda p: p["t"],
+            )
+            self.assertEqual(
+                [(p["event"], p["t"], p.get("bed"))
+                 for p in payloads],
+                [
+                    ("toxic_shock_syndrome_started", 5.0, None),
+                    ("toxic_shock_syndrome_ended", 60.0, None),
+                ],
+            )
+            for event in snap["toxic_shock_syndrome"][
+                "events"
+            ]:
+                self.assertTrue(event["hook_invoked"])
+            summary = ward.toxic_shock_syndrome_summary()
+            self.assertEqual(summary["event_count"], 2)
+            self.assertEqual(
+                summary["toxic_shock_syndrome_hooks"],
+                {"configured": True, "invoked": 2,
+                 "failed": 0, "retries": 0, "delivered": 2},
+            )
+            run = summarize(path)
+            self.assertEqual(
+                run["toxic_shock_syndrome"]["event_count"], 2
+            )
+            self.assertTrue(
+                run["toxic_shock_syndrome"][
+                    "toxic_shock_syndrome_hooks"
+                ]["configured"]
+            )
+            self.assertEqual(
+                run["toxic_shock_syndrome"][
+                    "toxic_shock_syndrome_hooks"
                 ]["invoked"],
                 2,
             )
