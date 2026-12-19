@@ -455,6 +455,14 @@ def make_handler(ward):
                     200,
                     ward.acute_liver_failure_summary(),
                 )
+            elif path == "/necrotizing-fasciitis":
+                if ward.partitioned:
+                    self._send_json(503, {"error": "partitioned"})
+                    return
+                self._send_json(
+                    200,
+                    ward.necrotizing_fasciitis_summary(),
+                )
             elif path == "/rhabdomyolysis":
                 if ward.partitioned:
                     self._send_json(503, {"error": "partitioned"})
@@ -742,6 +750,9 @@ def make_handler(ward):
                         ),
                         "acute_liver_failure": (
                             ward.acute_liver_failure_summary()
+                        ),
+                        "necrotizing_fasciitis": (
+                            ward.necrotizing_fasciitis_summary()
                         ),
                         "rhabdomyolysis": (
                             ward.rhabdomyolysis_summary()

@@ -302,6 +302,9 @@ def load_scenario(path):
                     acute_liver_failure=ev.get(
                         "acute_liver_failure"
                     ),
+                    necrotizing_fasciitis=ev.get(
+                        "necrotizing_fasciitis"
+                    ),
                     rhabdomyolysis=ev.get(
                         "rhabdomyolysis"
                     ),

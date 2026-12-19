@@ -113,6 +113,7 @@ from ward.chaos import (
     validate_bowel_obstruction,
     validate_acute_kidney_injury,
     validate_acute_liver_failure,
+    validate_necrotizing_fasciitis,
     validate_rhabdomyolysis,
     validate_acute_pancreatitis,
     validate_acute_cholecystitis,
@@ -54627,6 +54628,518 @@ class TestAcuteLiverFailure(unittest.TestCase):
               "raised_t": 5.0, "cleared_t": 60.0}],
         )
 
+
+
+
+
+class TestNecrotizingFasciitis(unittest.TestCase):
+    # Necrotizing fasciitis: bed 0's patient has
+    # necrotizing_fasciitis from t=5 for 55 s —
+    # infection destroys fascia and soft
+    # tissue and releases toxins, so their heart rate climbs
+    # 0.62 bpm a tick, their respiratory rate
+    # climbs 0.31 a tick, their systolic falls
+    # 0.47 a tick, their diastolic falls 0.27 a
+    # tick, their temperature climbs 0.021 a
+    # tick, and their saturation slips 0.07 a
+    # tick. Then all six recover 0.62 a tick once
+    # urgent surgical debridement,
+    # broad-spectrum antibiotics, and fluids settle it — and a
+    # necrotizing_fasciitis alarm raises until they
+    # do. Bed 1, not targeted, is untouched.
+    NECROTIZING_FASCIITIS = {
+        "drift": {"heart_rate": 0.62, "resp_rate": 0.31,
+                  "spo2": -0.07, "systolic": -0.47,
+                  "diastolic": -0.27,
+                  "temperature": 0.021},
+        "recovery_rate": 0.62,
+    }
+
+    def _necrotizing_fasciitis_ward(self):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "necrotizing_fasciitis",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    necrotizing_fasciitis=(
+                        self.NECROTIZING_FASCIITIS
+                    ),
+                )
+            ],
+            seed=42,
+        )
+
+    def test_necrotizing_fasciitis_config_validation(self):
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "necrotizing_fasciitis", at=0,
+                duration=10, bed=0,
+            )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "necrotizing_fasciitis", at=0,
+                duration=10, bed=0,
+                necrotizing_fasciitis="necrotizing_fasciitis",
+            )
+        with self.assertRaises(ValueError):
+            validate_necrotizing_fasciitis(None)
+        for bad_drift in (None, {}, {"spo2": 0},
+                          {"creatine kinase": 1.0}):
+            with self.assertRaises(ValueError):
+                ChaosEvent(
+                    "necrotizing_fasciitis", at=0,
+                    duration=10, bed=0,
+                    necrotizing_fasciitis={
+                        "drift": bad_drift
+                    },
+                )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "necrotizing_fasciitis", at=0,
+                duration=10, bed=0,
+                necrotizing_fasciitis={
+                    "drift": {"temperature": 0.03},
+                    "recovery_rate": 0,
+                },
+            )
+        ev = ChaosEvent(
+            "necrotizing_fasciitis", at=0,
+            duration=10, bed=0,
+            necrotizing_fasciitis={
+                "drift": {"heart_rate": 0.5,
+                          "temperature": 0.03}
+            },
+        )
+        self.assertEqual(
+            ev.necrotizing_fasciitis,
+            {
+                "drift": {"heart_rate": 0.5,
+                          "temperature": 0.03},
+                "recovery_rate": 0.5,
+            },
+        )
+        ev = ChaosEvent(
+            "necrotizing_fasciitis", at=0,
+            duration=10, bed=0,
+            necrotizing_fasciitis=(
+                self.NECROTIZING_FASCIITIS
+            ),
+        )
+        self.assertEqual(
+            ev.necrotizing_fasciitis,
+            self.NECROTIZING_FASCIITIS,
+        )
+
+    def test_vitals_drift_while_necrotizing_fasciitis(self):
+        ward = self._necrotizing_fasciitis_ward()
+        snaps = [ward.tick() for _ in range(60)]
+        self.assertEqual(
+            snaps[3]["beds"][0][
+                "necrotizing_fasciitis_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            snaps[4]["beds"][0][
+                "necrotizing_fasciitis_drift"
+            ],
+            {"heart_rate": 0.62, "resp_rate": 0.31,
+             "spo2": -0.07, "systolic": -0.47,
+             "diastolic": -0.27, "temperature": 0.021},
+        )
+        # 55 ticks of drift by t=59.
+        self.assertEqual(
+            snaps[58]["beds"][0][
+                "necrotizing_fasciitis_drift"
+            ],
+            {"heart_rate": 34.1, "resp_rate": 17.05,
+             "spo2": -3.85, "systolic": -25.85,
+             "diastolic": -14.85, "temperature": 1.155},
+        )
+        self.assertEqual(snaps[58]["beds"][0]["heart_rate"],
+                         109.46)
+        self.assertEqual(snaps[58]["beds"][0]["resp_rate"],
+                         30.39)
+        self.assertEqual(snaps[58]["beds"][0]["spo2"], 92.32)
+        self.assertEqual(snaps[58]["beds"][0]["systolic"],
+                         84.45)
+        self.assertEqual(snaps[58]["beds"][0]["diastolic"],
+                         59.67)
+        self.assertEqual(
+            snaps[58]["beds"][0]["temperature"], 38.02
+        )
+        self.assertTrue(
+            all(
+                s["beds"][1][
+                    "necrotizing_fasciitis_drift"
+                ] == {}
+                for s in snaps
+            )
+        )
+        # NEWS2 at t=59: resp 3, spo2 2, systolic 3,
+        # heart rate 1, temperature 1 — score 10,
+        # high, red.
+        news2 = snaps[58]["beds"][0]["news2"]
+        self.assertEqual(news2["components"]["resp_rate"], 3)
+        self.assertEqual(news2["components"]["spo2"], 2)
+        self.assertEqual(news2["components"]["systolic"], 3)
+        self.assertEqual(news2["components"]["heart_rate"], 1)
+        self.assertEqual(
+            news2["components"]["temperature"], 1
+        )
+        self.assertEqual(news2["score"], 10)
+        self.assertEqual(news2["risk"], "high")
+        self.assertTrue(news2["red_score"])
+        detail = snaps[29][
+            "necrotizing_fasciitis"
+        ]["beds"][0]
+        self.assertTrue(
+            detail["necrotizing_fasciitis_active"]
+        )
+        self.assertEqual(
+            detail["necrotizing_fasciitis_until"], 60.0
+        )
+        self.assertEqual(
+            detail["drift"],
+            {"heart_rate": 16.12, "resp_rate": 8.06,
+             "spo2": -1.82, "systolic": -12.22,
+             "diastolic": -7.02, "temperature": 0.546},
+        )
+        self.assertTrue(detail["drifting"])
+        summary = snaps[29]["necrotizing_fasciitis"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(summary["max_drift"], detail["drift"])
+
+    def test_necrotizing_fasciitis_alarm(self):
+        ward = self._necrotizing_fasciitis_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertNotIn(
+            "necrotizing_fasciitis",
+            snaps[3]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "necrotizing_fasciitis",
+            snaps[4]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "necrotizing_fasciitis",
+            snaps[58]["beds"][0]["alarms"],
+        )
+        self.assertNotIn(
+            "necrotizing_fasciitis",
+            snaps[59]["beds"][0]["alarms"],
+        )
+        self.assertTrue(
+            all(
+                "necrotizing_fasciitis"
+                not in s["beds"][1]["alarms"]
+                for s in snaps
+            )
+        )
+        history = list(ward.monitors[0].alarm_history)
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "necrotizing_fasciitis"],
+            [{"alarm": "necrotizing_fasciitis",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
+        # The climbing respiratory rate trips the
+        # tachypnea alarm briefly at 26 s, then
+        # from 33 s to 70 s while the drift
+        # recovers; the falling systolic (84.45
+        # at its lowest) crosses the hypotension
+        # band at 56 s, clearing at 69 s as the
+        # drift recovers. No hypertension trips.
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "tachypnea"],
+            [{"alarm": "tachypnea", "raised_t": 26.0,
+              "cleared_t": 27.0},
+             {"alarm": "tachypnea", "raised_t": 33.0,
+              "cleared_t": 70.0}],
+        )
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "hypotension"],
+            [{"alarm": "hypotension", "raised_t": 56.0,
+              "cleared_t": 69.0}],
+        )
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "hypertension"],
+            [],
+        )
+
+    def test_drift_recovers_after_necrotizing_fasciitis_settles(self):
+        ward = self._necrotizing_fasciitis_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        # The necrotizing_fasciitis settles at t=60:
+        # all six shrink 0.62 a tick; temperature
+        # gone at t=61, spo2 at t=66, diastolic at
+        # t=83, resp_rate at t=87, systolic at
+        # t=101, and heart_rate — the largest — at
+        # t=114.
+        self.assertEqual(
+            snaps[59]["beds"][0][
+                "necrotizing_fasciitis_drift"
+            ],
+            {"heart_rate": 33.48, "resp_rate": 16.43,
+             "spo2": -3.23, "systolic": -25.23,
+             "diastolic": -14.23, "temperature": 0.535},
+        )
+        self.assertEqual(
+            snaps[61]["beds"][0][
+                "necrotizing_fasciitis_drift"
+            ],
+            {"heart_rate": 32.24, "resp_rate": 15.19,
+             "spo2": -1.99, "systolic": -23.99,
+             "diastolic": -12.99},
+        )
+        self.assertEqual(
+            snaps[65]["beds"][0][
+                "necrotizing_fasciitis_drift"
+            ],
+            {"heart_rate": 29.76, "resp_rate": 12.71,
+             "systolic": -21.51, "diastolic": -10.51},
+        )
+        self.assertEqual(
+            snaps[83]["beds"][0][
+                "necrotizing_fasciitis_drift"
+            ],
+            {"heart_rate": 18.6, "resp_rate": 1.55,
+             "systolic": -10.35},
+        )
+        self.assertEqual(
+            snaps[91]["beds"][0][
+                "necrotizing_fasciitis_drift"
+            ],
+            {"heart_rate": 13.64, "systolic": -5.39},
+        )
+        self.assertEqual(
+            snaps[104]["beds"][0][
+                "necrotizing_fasciitis_drift"
+            ],
+            {"heart_rate": 5.58},
+        )
+        self.assertEqual(
+            snaps[113]["beds"][0][
+                "necrotizing_fasciitis_drift"
+            ],
+            {},
+        )
+        self.assertFalse(
+            snaps[113]["necrotizing_fasciitis"][
+                "beds"
+            ][0]["drifting"]
+        )
+        self.assertEqual(
+            snaps[113]["necrotizing_fasciitis"][
+                "beds_drifting"
+            ],
+            0,
+        )
+        self.assertEqual(
+            snaps[130]["necrotizing_fasciitis"][
+                "max_drift"
+            ],
+            {},
+        )
+
+    def test_drift_clears_on_new_admission(self):
+        ward = Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "necrotizing_fasciitis", at=5,
+                    duration=55, bed=0,
+                    necrotizing_fasciitis=(
+                        self.NECROTIZING_FASCIITIS
+                    ),
+                )
+            ],
+            seed=42,
+            cleaning_s=1.0,
+        )
+        for _ in range(30):
+            ward.tick()
+        m = ward.monitors[0]
+        self.assertEqual(
+            m.necrotizing_fasciitis_drift,
+            {"heart_rate": 16.12, "resp_rate": 8.06,
+             "spo2": -1.82, "systolic": -12.22,
+             "diastolic": -7.02, "temperature": 0.546},
+        )
+        ward.discharge(0)
+        ward.tick()
+        ward.admit(0, profile="stable")
+        self.assertEqual(
+            m.necrotizing_fasciitis_drift, {}
+        )
+
+    def test_necrotizing_fasciitis_summary_and_endpoint(self):
+        ward = self._necrotizing_fasciitis_ward()
+        snaps = [ward.tick() for _ in range(40)]
+        summary = snaps[39]["necrotizing_fasciitis"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"heart_rate": 22.32, "resp_rate": 11.16,
+             "spo2": -2.52, "systolic": -16.92,
+             "diastolic": -9.72, "temperature": 0.756},
+        )
+        server, port = serve_in_thread(ward)
+        try:
+            status, body = get(
+                port, "/necrotizing-fasciitis"
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                json.loads(body)["beds"][0]["drift"],
+                summary["max_drift"],
+            )
+            self.assertEqual(
+                json.loads(body)["beds_affected"], 1
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        partitioned = Ward(
+            beds=2,
+            chaos=[ChaosEvent("partition", at=1, duration=5)],
+            seed=4,
+        )
+        partitioned.tick()
+        server, port = serve_in_thread(partitioned)
+        try:
+            status, body = get(
+                port, "/necrotizing-fasciitis"
+            )
+            self.assertEqual(status, 503)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_websocket_carries_necrotizing_fasciitis(self):
+        ward = self._necrotizing_fasciitis_ward()
+        for _ in range(10):
+            ward.tick()  # t=10
+        server, port = serve_in_thread(ward)
+        try:
+            ws = WsClient(port)
+            try:
+                msg = json.loads(ws.read_until_opcode(1))
+                # Next tick t=11: one more drift step.
+                self.assertEqual(
+                    msg["necrotizing_fasciitis"][
+                        "beds_affected"
+                    ],
+                    1,
+                )
+                expected = {"heart_rate": 4.34,
+                            "resp_rate": 2.17,
+                            "spo2": -0.49,
+                            "systolic": -3.29,
+                            "diastolic": -1.89,
+                            "temperature": 0.147}
+                self.assertEqual(
+                    msg["necrotizing_fasciitis"][
+                        "beds"
+                    ][0]["drift"],
+                    expected,
+                )
+                self.assertEqual(
+                    msg["beds"][0][
+                        "necrotizing_fasciitis_drift"
+                    ],
+                    expected,
+                )
+            finally:
+                ws.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_summary_reports_necrotizing_fasciitis(self):
+        ward = self._necrotizing_fasciitis_ward()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        with Recorder(path, ward.beds, ward.rate_hz,
+                      seed=42) as rec:
+            ward.recorder = rec
+            for _ in range(40):
+                ward.tick()
+        summary = summarize(path)
+        drift = {"heart_rate": 22.32, "resp_rate": 11.16,
+                 "spo2": -2.52, "systolic": -16.92,
+                 "diastolic": -9.72, "temperature": 0.756}
+        self.assertEqual(
+            summary["necrotizing_fasciitis"],
+            {
+                "beds_affected": 1,
+                "beds_drifting": 1,
+                "max_drift": drift,
+                "beds": {"0": drift},
+            },
+        )
+
+    def test_scenario_file_loads_and_runs(self):
+        cfg = load_scenario(
+            "scenarios/necrotizing-fasciitis.json"
+        )
+        self.assertEqual(len(cfg["chaos"]), 1)
+        self.assertEqual(
+            cfg["chaos"][0].type,
+            "necrotizing_fasciitis",
+        )
+        self.assertEqual(
+            cfg["chaos"][0].necrotizing_fasciitis,
+            self.NECROTIZING_FASCIITIS,
+        )
+        ward = build_ward(cfg, seed=42)
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertEqual(
+            snaps[58]["necrotizing_fasciitis"][
+                "beds_affected"
+            ],
+            1,
+        )
+        self.assertEqual(
+            snaps[58]["necrotizing_fasciitis"][
+                "beds_drifting"
+            ],
+            1,
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0][
+                "necrotizing_fasciitis_drift"
+            ],
+            {"heart_rate": 34.1, "resp_rate": 17.05,
+             "spo2": -3.85, "systolic": -25.85,
+             "diastolic": -14.85, "temperature": 1.155},
+        )
+        self.assertEqual(
+            snaps[58]["beds"][1][
+                "necrotizing_fasciitis_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            snaps[130]["beds"][0][
+                "necrotizing_fasciitis_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            [a for a in ward.monitors[0].alarm_history
+             if a["alarm"] == "necrotizing_fasciitis"],
+            [{"alarm": "necrotizing_fasciitis",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
 
 
 

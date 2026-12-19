@@ -141,6 +141,10 @@ acute liver failure that overwhelms the liver until
 a patient's heart rate, breathing, and
 temperature climb and their blood pressure
 and saturation fall,
+necrotizing fasciitis that destroys fascia and soft tissue until
+a patient's heart rate, breathing, and
+temperature climb and their blood pressure
+and saturation fall,
 rhabdomyolysis that breaks down muscle until
 a patient's heart rate, breathing, and
 temperature climb and their blood pressure
@@ -1452,6 +1456,28 @@ python3 -m ward.cli scenarios/acute-kidney-injury.json --seed 42
 # 114 s, while bed 1, not targeted, is untouched
 python3 -m ward.cli scenarios/acute-liver-failure.json --seed 42
 
+# Necrotizing fasciitis: bed 0's patient has
+# necrotizing_fasciitis from 5 s to 60 s — a
+# necrotizing_fasciitis alarm raises at 5 s and
+# clears at 60 s, the heart rate climbs 0.62 bpm
+# a tick to 34.1 by 59 s — reading 109.46 — the
+# respiratory rate climbs 0.31 a tick to 17.05 —
+# reading 30.39, tachypnea from 33 s — the
+# systolic falls 0.47 a tick to -25.85 — reading
+# 84.45 — the diastolic falls 0.27 a tick to
+# -14.85 — reading 59.67 — the temperature climbs
+# 0.021 a tick to 1.155 — reading 38.02 — and the
+# saturation slips 0.07 a tick to -3.85 — reading
+# 92.32, score 10 (high) — then all six recover
+# 0.62 a tick once urgent surgical debridement,
+# broad-spectrum antibiotics, and fluids settle it, the
+# temperature drift gone at 61 s, the saturation
+# drift at 66 s, the diastolic drift at 83 s, the
+# respiratory-rate drift at 87 s, the systolic at
+# 101 s, and the heart rate back to zero at
+# 114 s, while bed 1, not targeted, is untouched
+python3 -m ward.cli scenarios/necrotizing-fasciitis.json --seed 42
+
 # Rhabdomyolysis: bed 0's patient has
 # rhabdomyolysis from 5 s to 60 s — a
 # rhabdomyolysis alarm raises at 5 s and
@@ -2111,6 +2137,16 @@ python3 -m ward.cli scenarios/example.json --seed 42
   acute_liver_failure, how many beds are drifting, and
   the largest drift per vital — as JSON (503
   while partitioned)
+- `GET /necrotizing-fasciitis` — per-bed
+  necrotizing_fasciitis state: whether the patient
+  has necrotizing_fasciitis, when urgent surgical debridement,
+  broad-spectrum antibiotics, and fluids end
+  the window, and how far each vital has drifted
+  from the necrotizing_fasciitis, plus ward totals
+  — how many beds have a patient with
+  necrotizing_fasciitis, how many beds are drifting, and
+  the largest drift per vital — as JSON (503
+  while partitioned)
 - `GET /rhabdomyolysis` — per-bed
   rhabdomyolysis state: whether the patient
   has rhabdomyolysis, when aggressive IV fluids,
@@ -2369,7 +2405,9 @@ acute-kidney-injury summary from
 rhabdomyolysis summary from
 `/rhabdomyolysis`, the
 acute-liver-failure summary from
-`/acute-liver-failure`,
+`/acute-liver-failure`, the
+necrotizing-fasciitis summary from
+`/necrotizing-fasciitis`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -3443,6 +3481,30 @@ Chaos types:
   the drift recovers at `recovery_rate` per
   second, the patient stabilising on treatment.
   See Acute liver failure below.
+
+- `necrotizing_fasciitis` — a patient has necrotizing_fasciitis for `duration` seconds; needs
+  `"necrotizing_fasciitis"`, a map with `"drift"`
+  (a map of vital to drift rate per second,
+  required — for example `{"heart_rate": 0.62,
+  "resp_rate": 0.31, "spo2": -0.07, "systolic":
+  -0.47, "diastolic": -0.27, "temperature":
+  0.021}`), and `"recovery_rate"` (how fast each
+  vital's drift shrinks back per second once
+  urgent surgical debridement,
+  broad-spectrum antibiotics, and fluids settle it, default the
+  largest absolute drift rate). While the
+  necrotizing_fasciitis lasts the patient drifts: their
+  true vitals move by the configured rates per
+  second, the alarms, the NEWS2 score, trend
+  alerts, and escalations all respond, and a
+  `necrotizing_fasciitis` alarm raises until the
+  necrotizing_fasciitis settles. Any patient can develop it —
+  there is no device to be on, so no bed is
+  exempt — and which patient is affected is the
+  event's target beds. Once the necrotizing_fasciitis settles
+  the drift recovers at `recovery_rate` per
+  second, the patient stabilising on treatment.
+  See Necrotizing fasciitis below.
 
 - `rhabdomyolysis` — a patient has rhabdomyolysis for `duration` seconds; needs
   `"rhabdomyolysis"`, a map with `"drift"`
@@ -9848,6 +9910,104 @@ drift at 92 s, the systolic at 105 s, and the
 heart rate back to zero at 114 s, while bed 1,
 not targeted, never drifts.
 
+## Necrotizing fasciitis
+
+A `necrotizing_fasciitis` chaos event puts a
+patient with necrotizing_fasciitis for a window,
+so the patient deteriorates off a stable
+baseline:
+
+```json
+{"type": "necrotizing_fasciitis", "at": 5,
+ "duration": 55,
+ "necrotizing_fasciitis":
+   {"drift": {"heart_rate": 0.62,
+              "resp_rate": 0.31,
+              "spo2": -0.07,
+              "systolic": -0.47,
+              "diastolic": -0.27,
+              "temperature": 0.021},
+    "recovery_rate": 0.62}}
+```
+
+Any patient can develop it: there is no device
+to be on, so no patient flag gates the event —
+which patient is affected is the event's target
+beds, and a bed the event does not target is
+untouched. While the necrotizing_fasciitis lasts,
+the patient's true vitals move by the configured
+`drift` rates per second — the infection destroys fascia and soft
+tissue and releases toxins, so the
+respiratory rate climbs as acidosis drives
+breathing, the systolic and diastolic
+pressures fall as vasodilation from sepsis
+drops vascular tone, the heart rate climbs, the
+temperature climbs, and the saturation slips — so the tachypnea
+alarm, the NEWS2 score, trend alerts, and
+escalations all respond exactly as they would to
+a patient genuinely with necrotizing_fasciitis,
+and a `necrotizing_fasciitis` alarm raises the
+tick it starts and clears the tick urgent surgical debridement,
+broad-spectrum antibiotics, and fluids settle the necrotizing_fasciitis. It is a real change,
+not a sensor error: the drift is added to the
+patient's walked vitals, like the
+acute-liver-failure drift, and the reported
+reading is still clamped inside the plausible
+envelope. Once the necrotizing_fasciitis settles the drift
+shrinks back toward zero at `recovery_rate` per
+second, the patient stabilising on treatment.
+The drift is cleared on a new admission, like
+the oxygen deficit — and a necrotizing_fasciitis
+window still running starts drifting the new patient
+again from zero. Every reading carries its drift
+(`"necrotizing_fasciitis_drift"`), every snapshot
+carries an `"necrotizing_fasciitis"` object with
+the per-bed state — whether the patient has
+necrotizing_fasciitis, when urgent surgical debridement,
+broad-spectrum antibiotics, and fluids end
+the window, and how far each vital has drifted —
+and ward totals (how many beds have a patient
+with necrotizing_fasciitis, how many beds are
+drifting, and the largest drift per vital),
+served on its own by `GET /necrotizing-fasciitis`
+and carried in every WebSocket frame, and the
+run summary (`--summary`) reports the same
+totals from the last tick. Two honest
+limitations, shared with acute liver failure:
+the drift has no cap of its own — a very long
+necrotizing_fasciitis window keeps deteriorating the patient
+until it ends, and only the plausible-envelope
+clamp on the reported reading bounds it, so a
+scenario with a long window should use a modest
+rate — and there is no creatine kinase, lactate, LRINEC
+score, or wound measure of its own, so
+the necrotizing_fasciitis is visible only through the drift and
+the `necrotizing_fasciitis` alarm. See
+`scenarios/necrotizing-fasciitis.json` for a
+runnable example: over a seeded 220-tick run bed
+0's patient has necrotizing_fasciitis from 5 s to
+60 s, the `necrotizing_fasciitis` alarm raises at
+5 s and clears at 60 s, the heart rate climbs
+0.62 bpm a tick to 34.1 at 59 s — reading
+109.46 — the respiratory rate climbs 0.31 a tick
+to 17.05 — reading 30.39, with tachypnea raised
+at 33 s and the NEWS2 respiratory component at
+3 — the systolic falls 0.47 a tick to -25.85 —
+reading 84.45, NEWS2 systolic component 3 — the
+diastolic falls 0.27 a tick to -14.85 — reading
+59.67 — the temperature climbs 0.021 a tick to
+1.155 — reading 38.02 — and the saturation slips
+0.07 a tick to -3.85 — reading 92.32, NEWS2
+saturation component 2, temperature
+component 1, score 10 (high) — then
+all six recover 0.62 a tick once urgent surgical debridement,
+broad-spectrum antibiotics, and fluids settle it, the temperature drift gone at
+61 s, the saturation drift at 66 s, the
+diastolic drift at 83 s, the respiratory-rate
+drift at 87 s, the systolic at 101 s, and the
+heart rate back to zero at 114 s, while bed 1,
+not targeted, never drifts.
+
 ## Rhabdomyolysis
 
 A `rhabdomyolysis` chaos event puts a
@@ -14931,6 +15091,24 @@ the hook totals.
   a `GET /acute-liver-failure` endpoint, and the
   run summary)
   — done in v0.172.0
+- Necrotizing fasciitis (a chaos event that puts a
+  patient with necrotizing_fasciitis for a window —
+  the heart rate, respiratory rate, and temperature
+  climb and the systolic and diastolic pressures
+  and saturation fall, by configured rates per
+  second, as infection destroys fascia and soft
+  tissue and releases toxins, so the tachypnea alarm,
+  the NEWS2 score, trend alerts, and escalations
+  all respond, and a `necrotizing_fasciitis` alarm
+  raises until urgent surgical debridement,
+  broad-spectrum antibiotics, and fluids settle it, with
+  the drift recovering at a configured rate once
+  it is over; any patient can develop it, so the
+  event targets beds directly with no device flag
+  to gate on; in every snapshot, WebSocket frame,
+  a `GET /necrotizing-fasciitis` endpoint, and the
+  run summary)
+  — done in v0.174.0
 - Rhabdomyolysis (a chaos event that puts a
   patient with rhabdomyolysis for a window —
   the heart rate, respiratory rate, and temperature

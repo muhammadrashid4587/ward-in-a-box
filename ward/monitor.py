@@ -1172,6 +1172,30 @@ class Monitor:
         self.acute_liver_failure_until = None
         self.acute_liver_failure_cfg = None
         self.acute_liver_failure_drift = {}
+        # necrotizing_fasciitis: infection destroys fascia
+        # and soft tissue and releases toxins until
+        # ``necrotizing_fasciitis_until`` (elapsed
+        # seconds), with ``necrotizing_fasciitis_cfg``
+        # carrying the drift rates and the recovery
+        # rate. While it lasts the patient's true
+        # vitals drift by the configured rates —
+        # heart rate, respiratory rate, and temperature
+        # climbing, systolic and diastolic pressures
+        # and saturation falling — a real
+        # decompensation, not a sensor error. Held in
+        # ``necrotizing_fasciitis_drift`` per vital.
+        # Once urgent surgical debridement,
+        # broad-spectrum antibiotics, and fluids settle
+        # it the drift shrinks back toward zero at
+        # the recovery rate. Only vitals with a
+        # non-zero drift are listed. The drift feeds
+        # the alarms and the NEWS2 score like the
+        # acute-kidney-injury drift, and it is
+        # cleared on a new admission. No device
+        # gates it.
+        self.necrotizing_fasciitis_until = None
+        self.necrotizing_fasciitis_cfg = None
+        self.necrotizing_fasciitis_drift = {}
         # rhabdomyolysis: broken-down muscle releases
         # myoglobin, potassium, and acid until
         # ``rhabdomyolysis_until`` (elapsed
@@ -2888,6 +2912,41 @@ class Monitor:
             ),
         }
 
+    def necrotizing_fasciitis_detail(self, now):
+        """Per-bed necrotizing_fasciitis state as plain JSON data.
+
+        ``necrotizing_fasciitis_active`` is True while a
+        patient has necrotizing_fasciitis, with when
+        urgent surgical debridement,
+        broad-spectrum antibiotics, and fluids end
+        the window; ``drift`` is how far each
+        vital has moved from the patient's walked
+        vitals from the necrotizing_fasciitis, and
+        ``drifting`` is True while any vital is
+        off — including after the necrotizing_fasciitis
+        settles, while the patient is still
+        stabilising.
+        """
+        active = (
+            self.necrotizing_fasciitis_until is not None
+            and now < self.necrotizing_fasciitis_until
+        )
+        return {
+            "bed": self.bed_id,
+            "admitted": self.admitted,
+            "necrotizing_fasciitis_active": active,
+            "necrotizing_fasciitis_until": (
+                self.necrotizing_fasciitis_until
+                if active else None
+            ),
+            "drift": dict(
+                self.necrotizing_fasciitis_drift
+            ),
+            "drifting": bool(
+                self.necrotizing_fasciitis_drift
+            ),
+        }
+
     def rhabdomyolysis_detail(self, now):
         """Per-bed rhabdomyolysis state as plain JSON data.
 
@@ -3248,6 +3307,7 @@ class Monitor:
         self.bowel_obstruction_drift = {}
         self.acute_kidney_injury_drift = {}
         self.acute_liver_failure_drift = {}
+        self.necrotizing_fasciitis_drift = {}
         self.rhabdomyolysis_drift = {}
         self.acute_cholecystitis_drift = {}
         self.power_went_dark = False
@@ -5542,6 +5602,65 @@ class Monitor:
                         vital
                     ] = round(drift + step, 3)
 
+    def _step_necrotizing_fasciitis(self, now, dt=1.0):
+        """Grow or recover the necrotizing_fasciitis drift.
+
+        Any patient can develop necrotizing_fasciitis
+        when the infection destroys fascia and soft
+        tissue and releases toxins, so no device gates on:
+        while it lasts, each configured vital drifts
+        by its rate per second — a real
+        decompensation, not a sensor error, so the
+        alarms and the NEWS2 score see it exactly
+        like a patient genuinely with
+        necrotizing_fasciitis. Once urgent surgical debridement,
+        broad-spectrum antibiotics, and fluids
+        settle it the drift shrinks by the
+        event's
+        ``recovery_rate`` per second until the
+        patient is back to their walked vitals. The
+        drift is pure arithmetic on dt — no RNG — so
+        a seeded run reproduces it exactly.
+        """
+        if self.necrotizing_fasciitis_cfg is None:
+            return
+        cfg = self.necrotizing_fasciitis_cfg
+        active = (
+            self.necrotizing_fasciitis_until is not None
+            and now < self.necrotizing_fasciitis_until
+        )
+        if active:
+            for vital, rate in cfg["drift"].items():
+                self.necrotizing_fasciitis_drift[vital] = (
+                    round(
+                        self.necrotizing_fasciitis_drift.get(
+                            vital, 0.0
+                        )
+                        + rate * dt,
+                        3,
+                    )
+                )
+        elif self.necrotizing_fasciitis_drift:
+            step = cfg["recovery_rate"] * dt
+            for vital in list(
+                self.necrotizing_fasciitis_drift
+            ):
+                drift = self.necrotizing_fasciitis_drift[
+                    vital
+                ]
+                if abs(drift) <= step:
+                    self.necrotizing_fasciitis_drift.pop(
+                        vital, None
+                    )
+                elif drift > 0:
+                    self.necrotizing_fasciitis_drift[
+                        vital
+                    ] = round(drift - step, 3)
+                else:
+                    self.necrotizing_fasciitis_drift[
+                        vital
+                    ] = round(drift + step, 3)
+
     def _step_rhabdomyolysis(self, now, dt=1.0):
         """Grow or recover the rhabdomyolysis drift.
 
@@ -5774,6 +5893,9 @@ class Monitor:
                 key, 0.0
             )
             v += self.acute_liver_failure_drift.get(
+                key, 0.0
+            )
+            v += self.necrotizing_fasciitis_drift.get(
                 key, 0.0
             )
             v += self.rhabdomyolysis_drift.get(
@@ -6271,6 +6393,15 @@ class Monitor:
         # fast. Any patient can develop it.
         self._step_acute_liver_failure(now, dt)
 
+        # Necrotizing fasciitis takes hold before the
+        # reading is built, so this tick's reading,
+        # alarms, and NEWS2 score already carry the
+        # drift — and a patient whose necrotizing fasciitis settles
+        # on urgent surgical debridement,
+        # broad-spectrum antibiotics, and fluids climbs back just as
+        # fast. Any patient can develop it.
+        self._step_necrotizing_fasciitis(now, dt)
+
         # Rhabdomyolysis takes hold before the
         # reading is built, so this tick's reading,
         # alarms, and NEWS2 score already carry the
@@ -6425,6 +6556,9 @@ class Monitor:
             ),
             "acute_liver_failure_drift": dict(
                 self.acute_liver_failure_drift
+            ),
+            "necrotizing_fasciitis_drift": dict(
+                self.necrotizing_fasciitis_drift
             ),
             "rhabdomyolysis_drift": dict(
                 self.rhabdomyolysis_drift
@@ -7002,6 +7136,20 @@ class Monitor:
             # alarm on its own).
             reading["alarms"] = reading["alarms"] + [
                 "acute_liver_failure"
+            ]
+        if (
+            self.necrotizing_fasciitis_until is not None
+            and now < self.necrotizing_fasciitis_until
+        ):
+            # Necrotizing fasciitis raises an alarm
+            # until urgent surgical debridement,
+            # broad-spectrum antibiotics, and fluids settle
+            # it — the necrotizing_fasciitis itself, not the drift
+            # it causes (the climbing respiratory
+            # rate trips the separate tachypnea
+            # alarm on its own).
+            reading["alarms"] = reading["alarms"] + [
+                "necrotizing_fasciitis"
             ]
         if (
             self.rhabdomyolysis_until is not None
