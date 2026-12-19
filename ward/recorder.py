@@ -3183,9 +3183,13 @@ def summarize(path):
         # tick: how many beds have a patient
         # with a bowel obstruction, how many
         # are drifting, the largest drift per
-        # vital, and each drifting bed's drift — so a
-        # run's bowel obstruction and its clinical
-        # cost are
+        # vital, and each drifting bed's drift — plus how
+        # many bowel-obstruction hook events fired this
+        # run, and whether the bowel-obstruction
+        # hooks are configured and how many hook
+        # deliveries were invoked, failed,
+        # retried, and delivered — so a run's bowel
+        # obstruction and its clinical cost are
         # visible without replaying every tick.
         "bowel_obstruction": (
             {
@@ -3209,6 +3213,23 @@ def summarize(path):
                     ]
                     if b["drifting"]
                 },
+                "event_count": (
+                    last_bowel_obstruction.get(
+                        "event_count", 0
+                    )
+                ),
+                "bowel_obstruction_hooks": (
+                    last_bowel_obstruction.get(
+                        "bowel_obstruction_hooks",
+                        {
+                            "configured": False,
+                            "invoked": 0,
+                            "failed": 0,
+                            "retries": 0,
+                            "delivered": 0,
+                        },
+                    )
+                ),
             }
             if last_bowel_obstruction is not None
             else None

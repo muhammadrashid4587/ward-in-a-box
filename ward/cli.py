@@ -56,6 +56,7 @@ from .alert_hooks import (
     validate_copd_exacerbation_hooks,
     validate_acute_heart_failure_hooks,
     validate_alcohol_withdrawal_hooks,
+    validate_bowel_obstruction_hooks,
     validate_staff_shortage_hooks,
     validate_stale_hooks,
     validate_trend_alert_hooks,
@@ -1192,6 +1193,24 @@ def load_scenario(path):
             raise ValueError(
                 "alcohol_withdrawal_hooks: %s" % e
             )
+    bowel_obstruction_hooks = None
+    if "bowel_obstruction_hooks" in data:
+        if not isinstance(
+            data["bowel_obstruction_hooks"], dict
+        ):
+            raise ValueError(
+                "bowel_obstruction_hooks must be an object"
+            )
+        try:
+            bowel_obstruction_hooks = (
+                validate_bowel_obstruction_hooks(
+                    data["bowel_obstruction_hooks"]
+                )
+            )
+        except ValueError as e:
+            raise ValueError(
+                "bowel_obstruction_hooks: %s" % e
+            )
     staff_shortage_hooks = None
     if "staff_shortage_hooks" in data:
         if not isinstance(data["staff_shortage_hooks"], dict):
@@ -1322,6 +1341,7 @@ def load_scenario(path):
         "copd_exacerbation_hooks": copd_exacerbation_hooks,
         "acute_heart_failure_hooks": acute_heart_failure_hooks,
         "alcohol_withdrawal_hooks": alcohol_withdrawal_hooks,
+        "bowel_obstruction_hooks": bowel_obstruction_hooks,
         "staff_shortage_hooks": staff_shortage_hooks,
         "partition_hooks": partition_hooks,
         "dropout_hooks": dropout_hooks,
@@ -1472,6 +1492,9 @@ def build_ward(cfg, seed=None, recorder=None):
         ),
         alcohol_withdrawal_hooks=cfg.get(
             "alcohol_withdrawal_hooks"
+        ),
+        bowel_obstruction_hooks=cfg.get(
+            "bowel_obstruction_hooks"
         ),
         staff_shortage_hooks=cfg.get(
             "staff_shortage_hooks"

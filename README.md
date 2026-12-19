@@ -1395,6 +1395,14 @@ python3 -m ward.cli scenarios/alcohol-withdrawal.json --seed 42
 # not targeted, is untouched
 python3 -m ward.cli scenarios/bowel-obstruction.json --seed 42
 
+# Bowel-obstruction hooks: the same ward, with the
+# bowel obstruction starting at 5 s and nasogastric
+# decompression, IV fluids, and surgery settling
+# it at 60 s also POSTed to a webhook (here a
+# placeholder URL — point it at your own endpoint;
+# a dead endpoint is logged, never fatal)
+python3 -m ward.cli scenarios/bowel-obstruction-hooks.json --seed 42
+
 # Alcohol-withdrawal hooks: the same ward, with the
 # alcohol withdrawal starting at 5 s and
 # benzodiazepines and supportive care settling
@@ -9430,6 +9438,74 @@ drift at 92 s, the systolic at 105 s, and the
 heart rate back to zero at 114 s, while bed 1,
 not targeted, never drifts.
 
+## Bowel-obstruction hooks
+
+A patient with a bowel obstruction is the moment a
+ward most needs the outside world to hear about it —
+and the moment someone needs to start nasogastric
+decompression and IV fluids and call surgery,
+because the patient is deteriorating now and will
+keep drifting until the bowel obstruction settles,
+as a blocked bowel traps fluid and gas and vomiting
+and third-space losses drain the circulation. A ward
+that wants the outside world to hear about that
+moment — a dashboard, a pager, the team treating the
+bowel obstruction — configures bowel- obstruction
+hooks, the same channels as the NEWS2 hooks (webhook
+and/or in-process callback), on the same best-
+effort, never-fatal terms:
+
+```json
+{"bowel_obstruction_hooks": {"webhook_url": "http://127.0.0.1:18099/hooks"}}
+```
+
+Two events fire. `bowel_obstruction_started` fires
+once, in the tick a patient develops a bowel
+obstruction, with the bowel-obstruction window
+(`"at"`, `"ends"`, `"duration"`), the beds it covers
+— a bowel-obstruction window is per-bed, so only the
+beds the event targets — and the bowel-obstruction
+config, its drift rates and its recovery rate, so a
+hook knows how fast the patient will drift and
+recover. `bowel_obstruction_ended` fires once, in
+the tick nasogastric decompression, IV fluids, and
+surgery settle the bowel obstruction, with the same
+window and config. A patient with a bowel
+obstruction for fifty- five ticks fires once, not
+fifty-five times, and a second bowel-obstruction
+window fires again — the start and end are per
+event, not per run. An in-process callback gets the
+same payloads in the tick the event fires (Python
+API only — a scenario file cannot hold a callable),
+so scenario code can page the team directly. Each
+event records whether the hook was invoked
+(`"hook_invoked"`, False with no hooks) and any
+synchronous error (`"hook_errors"`), and the bowel-
+obstruction summary carries the current state
+(`"beds_affected"`, `"beds_drifting"`,
+`"max_drift"`, per-bed `"bowel_obstruction_active"`,
+`"bowel_obstruction_until"`, and `"drift"`), the
+event totals (`"event_count"`, the full `"events"`
+history) and the ward bowel-obstruction- hook totals
+(`"bowel_obstruction_hooks"`: whether any hook is
+configured, how many deliveries were invoked, how
+many failed, how many retries were spent, and how
+many deliveries eventually landed) — in `GET /bowel-
+obstruction`, every snapshot and WebSocket frame,
+and the run summary (`--summary`). The same retry
+rules as the NEWS2 hooks apply — a failed webhook
+POST is retried with backoff up to `"max_retries"`
+times, and the event records `"hook_retries"` and
+`"hook_final_status"` alongside `"hook_invoked"`.
+Hooks are off by default, so a ward with none
+configured behaves exactly as before. See
+`scenarios/bowel-obstruction-hooks.json` for a
+runnable example: over a seeded 65-tick run bed 0's
+patient has a bowel obstruction from 5 s and
+nasogastric decompression, IV fluids, and surgery
+settle the bowel obstruction at 60 s — POSTed to the
+configured webhook, with 2 hook deliveries invoked
+and 0 failed against a stub server.
 ## Alcohol-withdrawal hooks
 
 A patient in alcohol withdrawal
@@ -14070,3 +14146,19 @@ the hook totals.
   `GET /bowel-obstruction` endpoint, and the run
   summary)
   — done in v0.166.0
+- Bowel-obstruction hooks (when a patient
+  develops a bowel obstruction or nasogastric
+  decompression, IV fluids, and surgery settle
+  the bowel obstruction, the ward POSTs a
+  `bowel_obstruction_started` /
+  `bowel_obstruction_ended` event to a
+  configured webhook and/or in-process callback,
+  on the same best-effort, never-fatal terms as
+  the other chaos hooks — with the
+  bowel-obstruction window, the beds it
+  covers, and the bowel-obstruction drift
+  and recovery config; the event history and
+  hook totals in `GET /bowel-obstruction`,
+  every snapshot, WebSocket frame, and the run
+  summary)
+  — done in v0.167.0

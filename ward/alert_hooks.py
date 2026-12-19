@@ -197,14 +197,19 @@ unleashing a sympathetic surge in alcohol
 withdrawal or benzodiazepines and supportive
 care settling it again — alcohol withdrawal
 starting or ending — fires the ward's
-``alcohol_withdrawal_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+``alcohol_withdrawal_hooks``; a blocked bowel
+trapping fluid and gas in a bowel obstruction
+or nasogastric decompression, IV fluids, and
+surgery settling it again — a bowel obstruction
+starting or ending — fires the ward's
+``bowel_obstruction_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All fifty-eight share
+All fifty-nine share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -1091,6 +1096,22 @@ def validate_alcohol_withdrawal_hooks(value):
     return _validate_hooks(
         value, "alcohol_withdrawal",
         "alcohol_withdrawal_hooks",
+    )
+
+
+def validate_bowel_obstruction_hooks(value):
+    """Normalize a bowel-obstruction hook config (see
+    :func:`_validate_hooks`).
+
+    Fires when a bowel obstruction starts or ends —
+    when a blocked bowel traps fluid and gas and
+    when nasogastric decompression, IV fluids, and
+    surgery settle the bowel obstruction again —
+    rather than when a NEWS2 event fires.
+    """
+    return _validate_hooks(
+        value, "bowel_obstruction",
+        "bowel_obstruction_hooks",
     )
 
 
