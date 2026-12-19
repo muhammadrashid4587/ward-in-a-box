@@ -149,6 +149,10 @@ toxic shock syndrome that floods the circulation with toxins until
 a patient's heart rate, breathing, and
 temperature climb and their blood pressure
 and saturation fall,
+myxedema coma that slows metabolism until
+a patient's heart rate, breathing,
+temperature, blood pressure, and saturation
+all fall,
 rhabdomyolysis that breaks down muscle until
 a patient's heart rate, breathing, and
 temperature climb and their blood pressure
@@ -1504,6 +1508,33 @@ python3 -m ward.cli scenarios/necrotizing-fasciitis.json --seed 42
 # 114 s, while bed 1, not targeted, is untouched
 python3 -m ward.cli scenarios/toxic-shock-syndrome.json --seed 42
 
+# Myxedema coma: bed 0's patient has
+# myxedema_coma from 5 s to 60 s — a
+# myxedema_coma alarm raises at 5 s and
+# clears at 60 s, the heart rate falls 0.5 bpm
+# a tick to -27.5 by 59 s — reading 47.86,
+# bradycardia from 58 s — the respiratory
+# rate falls 0.14 a tick to -7.7 — reading
+# 6.0, clamped at the plausible floor — the
+# systolic falls 0.4 a tick to -22.0 — reading
+# 88.3, hypotension from 58 s — the diastolic
+# falls 0.24 a tick to -13.2 — reading 61.32
+# — the temperature falls 0.025 a tick to
+# -1.375 — reading 35.49, hypothermia from
+# 58 s — and the saturation slips 0.07 a tick
+# to -3.85 — reading 92.32, score 10 (high) —
+# then all six recover 0.5 a tick once
+# levothyroxine, hydrocortisone, passive
+# rewarming, and ventilatory support settle
+# it, the temperature drift gone at 62 s, the
+# saturation drift at 67 s, the
+# respiratory-rate drift at 75 s, the
+# diastolic drift at 86 s, the systolic at
+# 103 s, and the heart rate back to zero at
+# 114 s, while bed 1, not targeted, is
+# untouched
+python3 -m ward.cli scenarios/myxedema-coma.json --seed 42
+
 # Toxic-shock-syndrome hooks: the same ward, with
 # the toxic shock syndrome starting at 5 s and
 # source control and clindamycin, antibiotics,
@@ -2201,6 +2232,17 @@ python3 -m ward.cli scenarios/example.json --seed 42
   toxic_shock_syndrome, how many beds are drifting, and
   the largest drift per vital — as JSON (503
   while partitioned)
+- `GET /myxedema-coma` — per-bed
+  myxedema_coma state: whether the patient
+  has myxedema_coma, when levothyroxine,
+  hydrocortisone, passive rewarming, and
+  ventilatory support end the window, and
+  how far each vital has drifted from the
+  myxedema_coma, plus ward totals — how many
+  beds have a patient with myxedema_coma,
+  how many beds are drifting, and the
+  largest drift per vital — as JSON (503
+  while partitioned)
 - `GET /rhabdomyolysis` — per-bed
   rhabdomyolysis state: whether the patient
   has rhabdomyolysis, when aggressive IV fluids,
@@ -2464,6 +2506,9 @@ necrotizing-fasciitis summary from
 `/necrotizing-fasciitis`, the
 toxic-shock-syndrome summary from
 `/toxic-shock-syndrome`,
+the
+myxedema-coma summary from
+`/myxedema-coma`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -3585,6 +3630,33 @@ Chaos types:
   the drift recovers at `recovery_rate` per
   second, the patient stabilising on treatment.
   See Toxic shock syndrome below.
+
+- `myxedema_coma` — a patient has myxedema_coma for `duration` seconds; needs
+  `"myxedema_coma"`, a map with `"drift"`
+  (a map of vital to drift rate per second,
+  required — for example `{"heart_rate": -0.5,
+  "resp_rate": -0.14, "spo2": -0.07,
+  "systolic": -0.4, "diastolic": -0.24,
+  "temperature": -0.025}`), and
+  `"recovery_rate"` (how fast each vital's
+  drift shrinks back per second once
+  levothyroxine, hydrocortisone, passive
+  rewarming, and ventilatory support settle
+  it, default the largest absolute drift
+  rate). While the myxedema_coma lasts the
+  patient drifts: their true vitals move by
+  the configured rates per second, the
+  alarms, the NEWS2 score, trend alerts, and
+  escalations all respond, and a
+  `myxedema_coma` alarm raises until the
+  myxedema_coma settles. Any patient can
+  develop it — there is no device to be on,
+  so no bed is exempt — and which patient is
+  affected is the event's target beds. Once
+  the myxedema_coma settles the drift
+  recovers at `recovery_rate` per second,
+  the patient stabilising on treatment. See
+  Myxedema coma below.
 
 - `rhabdomyolysis` — a patient has rhabdomyolysis for `duration` seconds; needs
   `"rhabdomyolysis"`, a map with `"drift"`
@@ -10186,6 +10258,119 @@ drift at 87 s, the systolic at 101 s, and the
 heart rate back to zero at 114 s, while bed 1,
 not targeted, never drifts.
 
+## Myxedema coma
+
+A `myxedema_coma` chaos event puts a patient
+with myxedema_coma for a window, so the
+patient deteriorates off a stable baseline:
+
+```json
+{"type": "myxedema_coma", "at": 5,
+ "duration": 55,
+ "myxedema_coma":
+   {"drift": {"heart_rate": -0.5,
+              "resp_rate": -0.14,
+              "spo2": -0.07,
+              "systolic": -0.4,
+              "diastolic": -0.24,
+              "temperature": -0.025},
+    "recovery_rate": 0.5}}
+```
+
+Any patient can develop it: there is no
+device to be on, so no patient flag gates
+the event — which patient is affected is
+the event's target beds, and a bed the
+event does not target is untouched. While
+the myxedema_coma lasts, the patient's true
+vitals move by the configured `drift` rates
+per second — severe hypothyroidism slows
+metabolism and blunts ventilatory drive, so
+the respiratory rate falls as
+hypoventilation sets in, the systolic and
+diastolic pressures fall, the heart rate
+falls toward bradycardia, the temperature
+falls toward hypothermia, and the saturation
+slips — so the bradycardia, hypotension,
+and hypothermia alarms, the NEWS2 score,
+trend alerts, and escalations all respond
+exactly as they would to a patient
+genuinely with myxedema_coma, and a
+`myxedema_coma` alarm raises the tick it
+starts and clears the tick levothyroxine,
+hydrocortisone, passive rewarming, and
+ventilatory support settle the
+myxedema_coma. It is a real change, not a
+sensor error: the drift is added to the
+patient's walked vitals, like the
+toxic-shock-syndrome drift, and the reported
+reading is still clamped inside the
+plausible envelope. Once the myxedema_coma
+settles the drift shrinks back toward zero
+at `recovery_rate` per second, the patient
+stabilising on treatment. The drift is
+cleared on a new admission, like the oxygen
+deficit — and a myxedema_coma window still
+running starts drifting the new patient
+again from zero. Every reading carries its
+drift (`"myxedema_coma_drift"`), every
+snapshot carries an `"myxedema_coma"` object
+with the per-bed state — whether the
+patient has myxedema_coma, when
+levothyroxine, hydrocortisone, passive
+rewarming, and ventilatory support end the
+window, and how far each vital has drifted
+— and ward totals (how many beds have a
+patient with myxedema_coma, how many beds
+are drifting, and the largest drift per
+vital), served on its own by
+`GET /myxedema-coma` and carried in every
+WebSocket frame, and the run summary
+(`--summary`) reports the same totals from
+the last tick. Two honest limitations,
+shared with toxic shock syndrome: the drift
+has no cap of its own — a very long
+myxedema_coma window keeps deteriorating
+the patient until it ends, and only the
+plausible-envelope clamp on the reported
+reading bounds it, so a scenario with a long
+window should use a modest rate — and there
+is no thyroid-stimulating hormone, free T4,
+cortisol, or consciousness measure of its
+own, so the myxedema_coma is visible only
+through the drift and the `myxedema_coma`
+alarm. See `scenarios/myxedema-coma.json`
+for a runnable example: over a seeded
+220-tick run bed 0's patient has
+myxedema_coma from 5 s to 60 s, the
+`myxedema_coma` alarm raises at 5 s and
+clears at 60 s, the heart rate falls 0.5 bpm
+a tick to -27.5 at 59 s — reading 47.86,
+with bradycardia raised at 58 s and the
+NEWS2 heart-rate component at 1 — the
+respiratory rate falls 0.14 a tick to -7.7 —
+reading 6.0, clamped at the plausible
+floor, NEWS2 respiratory component 3 — the
+systolic falls 0.4 a tick to -22.0 — reading
+88.3, hypotension from 58 s, NEWS2 systolic
+component 3 — the diastolic falls 0.24 a
+tick to -13.2 — reading 61.32 — the
+temperature falls 0.025 a tick to -1.375 —
+reading 35.49, hypothermia from 58 s — and
+the saturation slips 0.07 a tick to -3.85 —
+reading 92.32, NEWS2 saturation component
+2, temperature component 1, score 10 (high)
+— then all six recover 0.5 a tick once
+levothyroxine, hydrocortisone, passive
+rewarming, and ventilatory support settle
+it, the temperature drift gone at 62 s, the
+saturation drift at 67 s, the
+respiratory-rate drift at 75 s, the
+diastolic drift at 86 s, the systolic at
+103 s, and the heart rate back to zero at
+114 s, while bed 1, not targeted, never
+drifts.
+
 ## Rhabdomyolysis
 
 A `rhabdomyolysis` chaos event puts a
@@ -15448,6 +15633,27 @@ the hook totals.
   a `GET /toxic-shock-syndrome` endpoint, and the
   run summary)
   — done in v0.176.0
+- Myxedema coma (a chaos event that puts a
+  patient with myxedema_coma for a window —
+  the heart rate, respiratory rate,
+  temperature, systolic and diastolic
+  pressures, and saturation all fall, by
+  configured rates per second, as severe
+  hypothyroidism slows metabolism and blunts
+  ventilatory drive, so the bradycardia,
+  hypotension, and hypothermia alarms, the
+  NEWS2 score, trend alerts, and escalations
+  all respond, and a `myxedema_coma` alarm
+  raises until levothyroxine,
+  hydrocortisone, passive rewarming, and
+  ventilatory support settle it, with the
+  drift recovering at a configured rate once
+  it is over; any patient can develop it, so
+  the event targets beds directly with no
+  device flag to gate on; in every snapshot,
+  WebSocket frame, a `GET /myxedema-coma`
+  endpoint, and the run summary)
+  — done in v0.178.0
 - Rhabdomyolysis (a chaos event that puts a
   patient with rhabdomyolysis for a window —
   the heart rate, respiratory rate, and temperature

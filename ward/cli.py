@@ -310,6 +310,9 @@ def load_scenario(path):
                     toxic_shock_syndrome=ev.get(
                         "toxic_shock_syndrome"
                     ),
+                    myxedema_coma=ev.get(
+                        "myxedema_coma"
+                    ),
                     rhabdomyolysis=ev.get(
                         "rhabdomyolysis"
                     ),

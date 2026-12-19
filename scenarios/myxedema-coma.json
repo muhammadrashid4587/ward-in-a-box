@@ -1,0 +1,1 @@
+{"beds":2,"chaos":[{"at":5,"bed":0,"duration":55,"myxedema_coma":{"drift":{"diastolic":-0.24,"heart_rate":-0.5,"resp_rate":-0.14,"spo2":-0.07,"systolic":-0.4,"temperature":-0.025},"recovery_rate":0.5},"type":"myxedema_coma"}],"host":"127.0.0.1","patients":[{"bed":0,"profile":"stable"},{"bed":1,"profile":"stable"}],"port":8080,"rate_hz":1.0}

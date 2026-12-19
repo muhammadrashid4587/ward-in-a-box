@@ -21,12 +21,13 @@ COPD exacerbation,
 acute heart failure,
 alcohol withdrawal, bowel obstruction,
 acute kidney injury, rhabdomyolysis,
-acute liver failure, necrotizing fasciitis, toxic shock syndrome."""
+acute liver failure, necrotizing fasciitis, toxic shock syndrome,
+myxedema coma."""
 
 from .staffing import ROLES
 from .vitals import NORMAL, PLAUSIBLE
 
-VALID_TYPES = ("dropout", "alarm_storm", "stale", "partition", "discharge", "stockout", "sensor_drift", "staff_shortage", "bed_blocker", "oxygen_outage", "power_outage", "network_outage", "medication_stockout", "pump_failure", "lab_delay", "ventilator_failure", "dialysis_failure", "cardiac_arrest", "sepsis", "anaphylaxis", "hemorrhage", "cold_exposure", "heat_exposure", "smoke_inhalation", "opioid_overdose", "pulmonary_embolism", "stroke", "hypoglycemia", "hyperkalemia", "status_epilepticus", "diabetic_ketoacidosis", "thyroid_storm", "malignant_hyperthermia", "tension_pneumothorax", "adrenal_crisis", "cardiogenic_shock", "pericardial_tamponade", "asthma_exacerbation", "serotonin_syndrome", "myocardial_infarction", "aortic_dissection", "carbon_monoxide_poisoning", "bacterial_meningitis", "acute_pancreatitis", "acute_cholecystitis", "acute_appendicitis", "acute_diverticulitis", "pyelonephritis", "acute_pneumonia", "copd_exacerbation", "acute_heart_failure", "alcohol_withdrawal", "bowel_obstruction", "acute_kidney_injury", "rhabdomyolysis", "acute_liver_failure", "necrotizing_fasciitis", "toxic_shock_syndrome")
+VALID_TYPES = ("dropout", "alarm_storm", "stale", "partition", "discharge", "stockout", "sensor_drift", "staff_shortage", "bed_blocker", "oxygen_outage", "power_outage", "network_outage", "medication_stockout", "pump_failure", "lab_delay", "ventilator_failure", "dialysis_failure", "cardiac_arrest", "sepsis", "anaphylaxis", "hemorrhage", "cold_exposure", "heat_exposure", "smoke_inhalation", "opioid_overdose", "pulmonary_embolism", "stroke", "hypoglycemia", "hyperkalemia", "status_epilepticus", "diabetic_ketoacidosis", "thyroid_storm", "malignant_hyperthermia", "tension_pneumothorax", "adrenal_crisis", "cardiogenic_shock", "pericardial_tamponade", "asthma_exacerbation", "serotonin_syndrome", "myocardial_infarction", "aortic_dissection", "carbon_monoxide_poisoning", "bacterial_meningitis", "acute_pancreatitis", "acute_cholecystitis", "acute_appendicitis", "acute_diverticulitis", "pyelonephritis", "acute_pneumonia", "copd_exacerbation", "acute_heart_failure", "alcohol_withdrawal", "bowel_obstruction", "acute_kidney_injury", "rhabdomyolysis", "acute_liver_failure", "necrotizing_fasciitis", "toxic_shock_syndrome", "myxedema_coma")
 
 # Default readings a monitor buffers locally while the network is
 # down, per bed, before the oldest drops off — ten minutes at
@@ -2150,6 +2151,60 @@ def validate_toxic_shock_syndrome(toxic_shock_syndrome):
         "recovery_rate": float(recovery_rate),
     }
 
+def validate_myxedema_coma(myxedema_coma):
+    """A myxedema_coma config: ``{"drift": ..., "recovery_rate": ...}``.
+
+    ``drift`` is required: a map of vital to drift rate per
+    second (see :func:`validate_drift`) — how fast the
+    patient's true vitals move once severe
+    hypothyroidism slows metabolism and blunts
+    ventilatory drive: the respiratory rate
+    falls as hypoventilation sets in, the
+    systolic and diastolic pressures fall, the
+    heart rate falls toward bradycardia, the
+    temperature falls toward hypothermia, and
+    the saturation slips. ``recovery_rate``
+    is how fast each vital's drift shrinks back
+    toward zero per second once levothyroxine,
+    hydrocortisone, passive rewarming, and
+    ventilatory support settle it (default the
+    largest absolute drift rate) — a positive
+    finite number. A config with no drift does
+    nothing at all, so it is rejected. Which
+    patient is affected is not part of the
+    config: any patient can develop
+    myxedema_coma, so the event targets beds
+    directly, with no device flag to gate on.
+    """
+    if not isinstance(myxedema_coma, dict):
+        raise ValueError(
+            "myxedema_coma needs a "
+            "myxedema_coma config, got %r"
+            % (myxedema_coma,)
+        )
+    drift = validate_drift(
+        myxedema_coma.get("drift")
+    )
+    recovery_rate = myxedema_coma.get(
+        "recovery_rate", max(abs(r) for r in drift.values())
+    )
+    if (
+        not isinstance(recovery_rate, (int, float))
+        or isinstance(recovery_rate, bool)
+        or recovery_rate != recovery_rate
+        or recovery_rate in (float("inf"), float("-inf"))
+        or recovery_rate <= 0
+    ):
+        raise ValueError(
+            "myxedema_coma: recovery_rate "
+            "must be a positive finite number, got %r"
+            % (recovery_rate,)
+        )
+    return {
+        "drift": drift,
+        "recovery_rate": float(recovery_rate),
+    }
+
 
 def validate_rhabdomyolysis(rhabdomyolysis):
     """A rhabdomyolysis config: ``{"drift": ..., "recovery_rate": ...}``.
@@ -3495,6 +3550,30 @@ class ChaosEvent:
     settle it the drift shrinks back toward
     zero at ``recovery_rate`` per second, the
     patient stabilising on treatment.
+    ``myxedema_coma`` needs
+    ``myxedema_coma`` (see
+    :func:`validate_myxedema_coma`):
+    severe hypothyroidism slows the patient's
+    metabolism and blunts ventilatory drive for
+    the window — so the heart rate, respiratory
+    rate, temperature, systolic and diastolic
+    pressures, and saturation all fall: their
+    true vitals move by the configured
+    ``drift`` rates per second while the
+    myxedema_coma lasts, so the alarms, the
+    NEWS2 score, trend alerts, and escalations
+    all respond exactly as they would to a
+    patient genuinely with myxedema_coma, and a
+    ``myxedema_coma`` alarm raises while it is
+    present. Any patient can develop it — there
+    is no device to be on, so no bed is exempt —
+    and which patient is affected is the event's
+    target beds, not a patient flag. Once
+    levothyroxine, hydrocortisone, passive
+    rewarming, and ventilatory support settle
+    it the drift shrinks back toward zero at
+    ``recovery_rate`` per second, the patient
+    stabilising on treatment.
     ``rhabdomyolysis`` needs
     ``rhabdomyolysis`` (see
     :func:`validate_rhabdomyolysis`):
@@ -3519,7 +3598,7 @@ class ChaosEvent:
     patient stabilising on treatment.
     """
 
-    def __init__(self, type, at, duration=None, bed=None, beds=None, med=None, drift=None, shortage=None, reason=None, oxygen=None, power=None, network=None, medication=None, pump=None, lab=None, ventilator=None, dialysis=None, cardiac_arrest=None, sepsis=None, anaphylaxis=None, hemorrhage=None, cold_exposure=None, heat_exposure=None, smoke_inhalation=None, opioid_overdose=None, pulmonary_embolism=None, stroke=None, hypoglycemia=None, hyperkalemia=None, status_epilepticus=None, diabetic_ketoacidosis=None, thyroid_storm=None, malignant_hyperthermia=None, tension_pneumothorax=None, adrenal_crisis=None, cardiogenic_shock=None, pericardial_tamponade=None, asthma_exacerbation=None, serotonin_syndrome=None, myocardial_infarction=None, aortic_dissection=None, carbon_monoxide_poisoning=None, bacterial_meningitis=None, acute_pancreatitis=None, acute_cholecystitis=None, acute_appendicitis=None, acute_diverticulitis=None, pyelonephritis=None, acute_pneumonia=None, copd_exacerbation=None, acute_heart_failure=None, alcohol_withdrawal=None, bowel_obstruction=None, acute_kidney_injury=None, rhabdomyolysis=None, acute_liver_failure=None, necrotizing_fasciitis=None, toxic_shock_syndrome=None):
+    def __init__(self, type, at, duration=None, bed=None, beds=None, med=None, drift=None, shortage=None, reason=None, oxygen=None, power=None, network=None, medication=None, pump=None, lab=None, ventilator=None, dialysis=None, cardiac_arrest=None, sepsis=None, anaphylaxis=None, hemorrhage=None, cold_exposure=None, heat_exposure=None, smoke_inhalation=None, opioid_overdose=None, pulmonary_embolism=None, stroke=None, hypoglycemia=None, hyperkalemia=None, status_epilepticus=None, diabetic_ketoacidosis=None, thyroid_storm=None, malignant_hyperthermia=None, tension_pneumothorax=None, adrenal_crisis=None, cardiogenic_shock=None, pericardial_tamponade=None, asthma_exacerbation=None, serotonin_syndrome=None, myocardial_infarction=None, aortic_dissection=None, carbon_monoxide_poisoning=None, bacterial_meningitis=None, acute_pancreatitis=None, acute_cholecystitis=None, acute_appendicitis=None, acute_diverticulitis=None, pyelonephritis=None, acute_pneumonia=None, copd_exacerbation=None, acute_heart_failure=None, alcohol_withdrawal=None, bowel_obstruction=None, acute_kidney_injury=None, rhabdomyolysis=None, acute_liver_failure=None, necrotizing_fasciitis=None, toxic_shock_syndrome=None, myxedema_coma=None):
         if type not in VALID_TYPES:
             raise ValueError("unknown chaos type: %r" % type)
         if type == "stockout":
@@ -3726,6 +3805,12 @@ class ChaosEvent:
                     toxic_shock_syndrome
                 )
             )
+        if type == "myxedema_coma":
+            myxedema_coma = (
+                validate_myxedema_coma(
+                    myxedema_coma
+                )
+            )
         if type == "rhabdomyolysis":
             rhabdomyolysis = (
                 validate_rhabdomyolysis(
@@ -3807,6 +3892,7 @@ class ChaosEvent:
         self.acute_liver_failure = acute_liver_failure
         self.necrotizing_fasciitis = necrotizing_fasciitis
         self.toxic_shock_syndrome = toxic_shock_syndrome
+        self.myxedema_coma = myxedema_coma
         self.rhabdomyolysis = rhabdomyolysis
         self.acute_cholecystitis = acute_cholecystitis
         self.serotonin_syndrome = serotonin_syndrome
@@ -6498,6 +6584,30 @@ class ChaosEngine:
                     m.toxic_shock_syndrome_until = ev.end
                     m.toxic_shock_syndrome_cfg = (
                         ev.toxic_shock_syndrome
+                    )
+            elif ev.type == "myxedema_coma":
+                # severe hypothyroidism slows
+                # metabolism and blunts ventilatory
+                # drive for the window: heart rate,
+                # breathing, temperature, pressures,
+                # and saturation all fall. The
+                # monitor holds the myxedema_coma
+                # end and the config; the drift
+                # itself grows and recovers in the
+                # monitor tick (see
+                # Monitor._step_myxedema_coma),
+                # with no device to gate on — any
+                # patient can develop it, so every
+                # targeted bed drifts. An
+                # overlapping event only extends
+                # the window and refreshes the
+                # config, like the toxic shock
+                # syndrome above.
+                for b in ev.targets(ward):
+                    m = ward.monitors[b]
+                    m.myxedema_coma_until = ev.end
+                    m.myxedema_coma_cfg = (
+                        ev.myxedema_coma
                     )
             elif ev.type == "rhabdomyolysis":
                 # broken-down muscle releases

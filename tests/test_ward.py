@@ -117,6 +117,7 @@ from ward.chaos import (
     validate_acute_liver_failure,
     validate_necrotizing_fasciitis,
     validate_toxic_shock_syndrome,
+    validate_myxedema_coma,
     validate_rhabdomyolysis,
     validate_acute_pancreatitis,
     validate_acute_cholecystitis,
@@ -55672,6 +55673,529 @@ class TestToxicShockSyndrome(unittest.TestCase):
               "raised_t": 5.0, "cleared_t": 60.0}],
         )
 
+
+
+
+class TestMyxedemaComa(unittest.TestCase):
+    # Myxedema coma: bed 0's patient has
+    # myxedema_coma from t=5 for 55 s — severe
+    # hypothyroidism slows metabolism and blunts
+    # ventilatory drive, so their heart rate
+    # falls 0.5 bpm a tick, their respiratory
+    # rate falls 0.14 a tick, their systolic
+    # falls 0.4 a tick, their diastolic falls
+    # 0.24 a tick, their temperature falls
+    # 0.025 a tick, and their saturation slips
+    # 0.07 a tick. Then all six recover 0.5 a
+    # tick once levothyroxine, hydrocortisone,
+    # passive rewarming, and ventilatory
+    # support settle it — and a myxedema_coma
+    # alarm raises until they do. Bed 1, not
+    # targeted, is untouched.
+    MYXEDEMA_COMA = {
+        "drift": {"heart_rate": -0.5, "resp_rate": -0.14,
+                  "spo2": -0.07, "systolic": -0.4,
+                  "diastolic": -0.24,
+                  "temperature": -0.025},
+        "recovery_rate": 0.5,
+    }
+
+    def _myxedema_coma_ward(self):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "myxedema_coma",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    myxedema_coma=(
+                        self.MYXEDEMA_COMA
+                    ),
+                )
+            ],
+            seed=42,
+        )
+
+    def test_myxedema_coma_config_validation(self):
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "myxedema_coma", at=0,
+                duration=10, bed=0,
+            )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "myxedema_coma", at=0,
+                duration=10, bed=0,
+                myxedema_coma="myxedema_coma",
+            )
+        with self.assertRaises(ValueError):
+            validate_myxedema_coma(None)
+        for bad_drift in (None, {}, {"spo2": 0},
+                          {"thyroid stimulating hormone": 1.0}):
+            with self.assertRaises(ValueError):
+                ChaosEvent(
+                    "myxedema_coma", at=0,
+                    duration=10, bed=0,
+                    myxedema_coma={
+                        "drift": bad_drift
+                    },
+                )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "myxedema_coma", at=0,
+                duration=10, bed=0,
+                myxedema_coma={
+                    "drift": {"temperature": -0.025},
+                    "recovery_rate": 0,
+                },
+            )
+        ev = ChaosEvent(
+            "myxedema_coma", at=0,
+            duration=10, bed=0,
+            myxedema_coma={
+                "drift": {"heart_rate": -0.5,
+                          "temperature": -0.025}
+            },
+        )
+        self.assertEqual(
+            ev.myxedema_coma,
+            {
+                "drift": {"heart_rate": -0.5,
+                          "temperature": -0.025},
+                "recovery_rate": 0.5,
+            },
+        )
+        ev = ChaosEvent(
+            "myxedema_coma", at=0,
+            duration=10, bed=0,
+            myxedema_coma=(
+                self.MYXEDEMA_COMA
+            ),
+        )
+        self.assertEqual(
+            ev.myxedema_coma,
+            self.MYXEDEMA_COMA,
+        )
+
+    def test_vitals_drift_while_myxedema_coma(self):
+        ward = self._myxedema_coma_ward()
+        snaps = [ward.tick() for _ in range(60)]
+        self.assertEqual(
+            snaps[3]["beds"][0][
+                "myxedema_coma_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            snaps[4]["beds"][0][
+                "myxedema_coma_drift"
+            ],
+            {"heart_rate": -0.5, "resp_rate": -0.14,
+             "spo2": -0.07, "systolic": -0.4,
+             "diastolic": -0.24, "temperature": -0.025},
+        )
+        # 55 ticks of drift by t=59.
+        self.assertEqual(
+            snaps[58]["beds"][0][
+                "myxedema_coma_drift"
+            ],
+            {"heart_rate": -27.5, "resp_rate": -7.7,
+             "spo2": -3.85, "systolic": -22.0,
+             "diastolic": -13.2, "temperature": -1.375},
+        )
+        self.assertEqual(snaps[58]["beds"][0]["heart_rate"],
+                         47.86)
+        self.assertEqual(snaps[58]["beds"][0]["resp_rate"],
+                         6.0)
+        self.assertEqual(snaps[58]["beds"][0]["spo2"], 92.32)
+        self.assertEqual(snaps[58]["beds"][0]["systolic"],
+                         88.3)
+        self.assertEqual(snaps[58]["beds"][0]["diastolic"],
+                         61.32)
+        self.assertEqual(
+            snaps[58]["beds"][0]["temperature"], 35.49
+        )
+        self.assertTrue(
+            all(
+                s["beds"][1][
+                    "myxedema_coma_drift"
+                ] == {}
+                for s in snaps
+            )
+        )
+        # NEWS2 at t=59: resp 3, spo2 2, systolic 3,
+        # heart rate 1, temperature 1 — score 10,
+        # high, red (the respiratory reading is
+        # clamped at the plausible floor, 6.0).
+        news2 = snaps[58]["beds"][0]["news2"]
+        self.assertEqual(news2["components"]["resp_rate"], 3)
+        self.assertEqual(news2["components"]["spo2"], 2)
+        self.assertEqual(news2["components"]["systolic"], 3)
+        self.assertEqual(news2["components"]["heart_rate"], 1)
+        self.assertEqual(
+            news2["components"]["temperature"], 1
+        )
+        self.assertEqual(news2["score"], 10)
+        self.assertEqual(news2["risk"], "high")
+        self.assertTrue(news2["red_score"])
+        detail = snaps[29][
+            "myxedema_coma"
+        ]["beds"][0]
+        self.assertTrue(
+            detail["myxedema_coma_active"]
+        )
+        self.assertEqual(
+            detail["myxedema_coma_until"], 60.0
+        )
+        self.assertEqual(
+            detail["drift"],
+            {"heart_rate": -13.0, "resp_rate": -3.64,
+             "spo2": -1.82, "systolic": -10.4,
+             "diastolic": -6.24, "temperature": -0.65},
+        )
+        self.assertTrue(detail["drifting"])
+        summary = snaps[29]["myxedema_coma"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(summary["max_drift"], detail["drift"])
+
+    def test_myxedema_coma_alarm(self):
+        ward = self._myxedema_coma_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertNotIn(
+            "myxedema_coma",
+            snaps[3]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "myxedema_coma",
+            snaps[4]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "myxedema_coma",
+            snaps[58]["beds"][0]["alarms"],
+        )
+        self.assertNotIn(
+            "myxedema_coma",
+            snaps[59]["beds"][0]["alarms"],
+        )
+        self.assertTrue(
+            all(
+                "myxedema_coma"
+                not in s["beds"][1]["alarms"]
+                for s in snaps
+            )
+        )
+        history = list(ward.monitors[0].alarm_history)
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "myxedema_coma"],
+            [{"alarm": "myxedema_coma",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
+        # The falling heart rate trips bradycardia
+        # at 55 s, clears at 57 s, and trips again
+        # 58-60 s; the falling systolic (88.3 at
+        # its lowest) crosses hypotension at 58 s,
+        # clearing at 60 s and tripping again
+        # 61-62 s while the drift recovers; the
+        # falling temperature (35.49 at its
+        # lowest) crosses hypothermia 58-60 s. No
+        # tachypnea trips — breathing slows.
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "bradycardia"],
+            [{"alarm": "bradycardia", "raised_t": 55.0,
+              "cleared_t": 57.0},
+             {"alarm": "bradycardia", "raised_t": 58.0,
+              "cleared_t": 60.0}],
+        )
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "hypotension"],
+            [{"alarm": "hypotension", "raised_t": 58.0,
+              "cleared_t": 60.0},
+             {"alarm": "hypotension", "raised_t": 61.0,
+              "cleared_t": 62.0}],
+        )
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "hypothermia"],
+            [{"alarm": "hypothermia", "raised_t": 58.0,
+              "cleared_t": 60.0}],
+        )
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "tachypnea"],
+            [],
+        )
+
+    def test_drift_recovers_after_myxedema_coma_settles(self):
+        ward = self._myxedema_coma_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        # The myxedema_coma settles at t=60:
+        # all six shrink 0.5 a tick; temperature
+        # gone at t=62, spo2 at t=67, resp_rate
+        # at t=75, diastolic at t=86, systolic at
+        # t=103, and heart_rate — the largest —
+        # at t=114.
+        self.assertEqual(
+            snaps[59]["beds"][0][
+                "myxedema_coma_drift"
+            ],
+            {"heart_rate": -27.0, "resp_rate": -7.2,
+             "spo2": -3.35, "systolic": -21.5,
+             "diastolic": -12.7, "temperature": -0.875},
+        )
+        self.assertEqual(
+            snaps[61]["beds"][0][
+                "myxedema_coma_drift"
+            ],
+            {"heart_rate": -26.0, "resp_rate": -6.2,
+             "spo2": -2.35, "systolic": -20.5,
+             "diastolic": -11.7},
+        )
+        self.assertEqual(
+            snaps[66]["beds"][0][
+                "myxedema_coma_drift"
+            ],
+            {"heart_rate": -23.5, "resp_rate": -3.7,
+             "systolic": -18.0, "diastolic": -9.2},
+        )
+        self.assertEqual(
+            snaps[83]["beds"][0][
+                "myxedema_coma_drift"
+            ],
+            {"heart_rate": -15.0, "systolic": -9.5,
+             "diastolic": -0.7},
+        )
+        self.assertEqual(
+            snaps[85]["beds"][0][
+                "myxedema_coma_drift"
+            ],
+            {"heart_rate": -14.0, "systolic": -8.5},
+        )
+        self.assertEqual(
+            snaps[102]["beds"][0][
+                "myxedema_coma_drift"
+            ],
+            {"heart_rate": -5.5},
+        )
+        self.assertEqual(
+            snaps[113]["beds"][0][
+                "myxedema_coma_drift"
+            ],
+            {},
+        )
+        self.assertFalse(
+            snaps[113]["myxedema_coma"][
+                "beds"
+            ][0]["drifting"]
+        )
+        self.assertEqual(
+            snaps[113]["myxedema_coma"][
+                "beds_drifting"
+            ],
+            0,
+        )
+        self.assertEqual(
+            snaps[130]["myxedema_coma"][
+                "max_drift"
+            ],
+            {},
+        )
+
+    def test_drift_clears_on_new_admission(self):
+        ward = Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "myxedema_coma", at=5,
+                    duration=55, bed=0,
+                    myxedema_coma=(
+                        self.MYXEDEMA_COMA
+                    ),
+                )
+            ],
+            seed=42,
+            cleaning_s=1.0,
+        )
+        for _ in range(30):
+            ward.tick()
+        m = ward.monitors[0]
+        self.assertEqual(
+            m.myxedema_coma_drift,
+            {"heart_rate": -13.0, "resp_rate": -3.64,
+             "spo2": -1.82, "systolic": -10.4,
+             "diastolic": -6.24, "temperature": -0.65},
+        )
+        ward.discharge(0)
+        ward.tick()
+        ward.admit(0, profile="stable")
+        self.assertEqual(
+            m.myxedema_coma_drift, {}
+        )
+
+    def test_myxedema_coma_summary_and_endpoint(self):
+        ward = self._myxedema_coma_ward()
+        snaps = [ward.tick() for _ in range(40)]
+        summary = snaps[39]["myxedema_coma"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"heart_rate": -18.0, "resp_rate": -5.04,
+             "spo2": -2.52, "systolic": -14.4,
+             "diastolic": -8.64, "temperature": -0.9},
+        )
+        server, port = serve_in_thread(ward)
+        try:
+            status, body = get(
+                port, "/myxedema-coma"
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                json.loads(body)["beds"][0]["drift"],
+                summary["max_drift"],
+            )
+            self.assertEqual(
+                json.loads(body)["beds_affected"], 1
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        partitioned = Ward(
+            beds=2,
+            chaos=[ChaosEvent("partition", at=1, duration=5)],
+            seed=4,
+        )
+        partitioned.tick()
+        server, port = serve_in_thread(partitioned)
+        try:
+            status, body = get(
+                port, "/myxedema-coma"
+            )
+            self.assertEqual(status, 503)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_websocket_carries_myxedema_coma(self):
+        ward = self._myxedema_coma_ward()
+        for _ in range(10):
+            ward.tick()  # t=10
+        server, port = serve_in_thread(ward)
+        try:
+            ws = WsClient(port)
+            try:
+                msg = json.loads(ws.read_until_opcode(1))
+                # Next tick t=11: one more drift step.
+                self.assertEqual(
+                    msg["myxedema_coma"][
+                        "beds_affected"
+                    ],
+                    1,
+                )
+                expected = {"heart_rate": -3.5,
+                            "resp_rate": -0.98,
+                            "spo2": -0.49,
+                            "systolic": -2.8,
+                            "diastolic": -1.68,
+                            "temperature": -0.175}
+                self.assertEqual(
+                    msg["myxedema_coma"][
+                        "beds"
+                    ][0]["drift"],
+                    expected,
+                )
+                self.assertEqual(
+                    msg["beds"][0][
+                        "myxedema_coma_drift"
+                    ],
+                    expected,
+                )
+            finally:
+                ws.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_summary_reports_myxedema_coma(self):
+        ward = self._myxedema_coma_ward()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        with Recorder(path, ward.beds, ward.rate_hz,
+                      seed=42) as rec:
+            ward.recorder = rec
+            for _ in range(40):
+                ward.tick()
+        summary = summarize(path)
+        drift = {"heart_rate": -18.0, "resp_rate": -5.04,
+                 "spo2": -2.52, "systolic": -14.4,
+                 "diastolic": -8.64, "temperature": -0.9}
+        self.assertEqual(
+            summary["myxedema_coma"],
+            {
+                "beds_affected": 1,
+                "beds_drifting": 1,
+                "max_drift": drift,
+                "beds": {"0": drift},
+            },
+        )
+
+    def test_scenario_file_loads_and_runs(self):
+        cfg = load_scenario(
+            "scenarios/myxedema-coma.json"
+        )
+        self.assertEqual(len(cfg["chaos"]), 1)
+        self.assertEqual(
+            cfg["chaos"][0].type,
+            "myxedema_coma",
+        )
+        self.assertEqual(
+            cfg["chaos"][0].myxedema_coma,
+            self.MYXEDEMA_COMA,
+        )
+        ward = build_ward(cfg, seed=42)
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertEqual(
+            snaps[58]["myxedema_coma"][
+                "beds_affected"
+            ],
+            1,
+        )
+        self.assertEqual(
+            snaps[58]["myxedema_coma"][
+                "beds_drifting"
+            ],
+            1,
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0][
+                "myxedema_coma_drift"
+            ],
+            {"heart_rate": -27.5, "resp_rate": -7.7,
+             "spo2": -3.85, "systolic": -22.0,
+             "diastolic": -13.2, "temperature": -1.375},
+        )
+        self.assertEqual(
+            snaps[58]["beds"][1][
+                "myxedema_coma_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            snaps[130]["beds"][0][
+                "myxedema_coma_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            [a for a in ward.monitors[0].alarm_history
+             if a["alarm"] == "myxedema_coma"],
+            [{"alarm": "myxedema_coma",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
 
 
 

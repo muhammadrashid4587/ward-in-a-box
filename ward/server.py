@@ -471,6 +471,14 @@ def make_handler(ward):
                     200,
                     ward.toxic_shock_syndrome_summary(),
                 )
+            elif path == "/myxedema-coma":
+                if ward.partitioned:
+                    self._send_json(503, {"error": "partitioned"})
+                    return
+                self._send_json(
+                    200,
+                    ward.myxedema_coma_summary(),
+                )
             elif path == "/rhabdomyolysis":
                 if ward.partitioned:
                     self._send_json(503, {"error": "partitioned"})
@@ -764,6 +772,9 @@ def make_handler(ward):
                         ),
                         "toxic_shock_syndrome": (
                             ward.toxic_shock_syndrome_summary()
+                        ),
+                        "myxedema_coma": (
+                            ward.myxedema_coma_summary()
                         ),
                         "rhabdomyolysis": (
                             ward.rhabdomyolysis_summary()
