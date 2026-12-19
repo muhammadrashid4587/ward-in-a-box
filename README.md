@@ -1422,6 +1422,14 @@ python3 -m ward.cli scenarios/bowel-obstruction.json --seed 42
 # 114 s, while bed 1, not targeted, is untouched
 python3 -m ward.cli scenarios/acute-kidney-injury.json --seed 42
 
+# Acute-kidney-injury hooks: the same ward, with the
+# acute kidney injury starting at 5 s and fluids,
+# stopping nephrotoxic drugs, and treating the cause
+# settling it at 60 s also POSTed to a webhook (here a
+# placeholder URL — point it at your own endpoint; a
+# dead endpoint is logged, never fatal)
+python3 -m ward.cli scenarios/acute-kidney-injury-hooks.json --seed 42
+
 # Bowel-obstruction hooks: the same ward, with the
 # bowel obstruction starting at 5 s and nasogastric
 # decompression, IV fluids, and surgery settling
@@ -9601,6 +9609,74 @@ drift at 92 s, the systolic at 105 s, and the
 heart rate back to zero at 114 s, while bed 1,
 not targeted, never drifts.
 
+## Acute-kidney-injury hooks
+
+A patient with acute kidney injury is the moment a
+ward most needs the outside world to hear about it —
+and the moment someone needs to start fluids, stop
+nephrotoxic drugs, and treat the cause, because the
+patient is deteriorating now and will keep drifting
+until the acute kidney injury settles, as failing
+kidneys stop clearing fluid, acid, and potassium. A
+ward that wants the outside world to hear about that
+moment — a dashboard, a pager, the team treating the
+acute kidney injury — configures acute-kidney-injury
+hooks, the same channels as the NEWS2 hooks (webhook
+and/or in-process callback), on the same best-effort,
+never-fatal terms:
+
+```json
+{"acute_kidney_injury_hooks": {"webhook_url": "http://127.0.0.1:18099/hooks"}}
+```
+
+Two events fire. `acute_kidney_injury_started` fires
+once, in the tick a patient develops acute kidney
+injury, with the acute-kidney-injury window (`"at"`,
+`"ends"`, `"duration"`), the beds it covers — an
+acute-kidney-injury window is per-bed, so only the
+beds the event targets — and the acute-kidney-injury
+config, its drift rates and its recovery rate, so a
+hook knows how fast the patient will drift and
+recover. `acute_kidney_injury_ended` fires once, in
+the tick fluids, stopping nephrotoxic drugs, and
+treating the cause settle the acute kidney injury,
+with the same window and config. A patient with acute
+kidney injury for fifty-five ticks fires once, not
+fifty-five times, and a second acute-kidney-injury
+window fires again — the start and end are per event,
+not per run. An in-process callback gets the same
+payloads in the tick the event fires (Python API
+only — a scenario file cannot hold a callable), so
+scenario code can page the team directly. Each event
+records whether the hook was invoked
+(`"hook_invoked"`, False with no hooks) and any
+synchronous error (`"hook_errors"`), and the
+acute-kidney-injury summary carries the current state
+(`"beds_affected"`, `"beds_drifting"`, `"max_drift"`,
+per-bed `"acute_kidney_injury_active"`,
+`"acute_kidney_injury_until"`, and `"drift"`), the
+event totals (`"event_count"`, the full `"events"`
+history) and the ward acute-kidney-injury hook totals
+(`"acute_kidney_injury_hooks"`: whether any hook is
+configured, how many deliveries were invoked, how
+many failed, how many retries were spent, and how
+many deliveries eventually landed) — in
+`GET /acute-kidney-injury`, every snapshot and
+WebSocket frame, and the run summary (`--summary`).
+The same retry rules as the NEWS2 hooks apply — a
+failed webhook POST is retried with backoff up to
+`"max_retries"` times, and the event records
+`"hook_retries"` and `"hook_final_status"` alongside
+`"hook_invoked"`. Hooks are off by default, so a ward
+with none configured behaves exactly as before. See
+`scenarios/acute-kidney-injury-hooks.json` for a
+runnable example: over a seeded 65-tick run bed 0's
+patient has acute kidney injury from 5 s and fluids,
+stopping nephrotoxic drugs, and treating the cause
+settle the acute kidney injury at 60 s — POSTed to the
+configured webhook, with 2 hook deliveries invoked
+and 0 failed against a stub server.
+
 ## Bowel-obstruction hooks
 
 A patient with a bowel obstruction is the moment a
@@ -14343,3 +14419,19 @@ the hook totals.
   a `GET /acute-kidney-injury` endpoint, and the
   run summary)
   — done in v0.168.0
+- Acute-kidney-injury hooks (when a patient
+  develops acute kidney injury or fluids,
+  stopping nephrotoxic drugs, and treating the
+  cause settle the acute kidney injury, the ward
+  POSTs an `acute_kidney_injury_started` /
+  `acute_kidney_injury_ended` event to a
+  configured webhook and/or in-process callback,
+  on the same best-effort, never-fatal terms as
+  the other chaos hooks — with the
+  acute-kidney-injury window, the beds it
+  covers, and the acute-kidney-injury drift
+  and recovery config; the event history and
+  hook totals in `GET /acute-kidney-injury`,
+  every snapshot, WebSocket frame, and the run
+  summary)
+  — done in v0.169.0

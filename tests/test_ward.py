@@ -73,6 +73,7 @@ from ward.alert_hooks import (
     validate_acute_heart_failure_hooks,
     validate_alcohol_withdrawal_hooks,
     validate_bowel_obstruction_hooks,
+    validate_acute_kidney_injury_hooks,
     validate_staff_shortage_hooks,
     validate_stale_hooks,
     validate_trend_alert_hooks,
@@ -53643,6 +53644,12 @@ class TestAcuteKidneyInjury(unittest.TestCase):
                 "beds_drifting": 1,
                 "max_drift": drift,
                 "beds": {"0": drift},
+                "event_count": 1,
+                "acute_kidney_injury_hooks": {
+                    "configured": False, "invoked": 0,
+                    "failed": 0, "retries": 0,
+                    "delivered": 0,
+                },
             },
         )
 
@@ -53701,3 +53708,397 @@ class TestAcuteKidneyInjury(unittest.TestCase):
         )
 
 
+class TestAcuteKidneyInjuryHooks(unittest.TestCase):
+    # Acute-kidney-injury hooks: a patient with acute
+    # kidney injury or fluids, stopping nephrotoxic
+    # drugs, and treating the cause settling the acute
+    # kidney injury fires the ward's
+    # acute_kidney_injury_hooks, the same
+    # webhook/callback machinery as the NEWS2 hooks, so
+    # something outside the ward hears a patient with
+    # acute kidney injury and stabilise once it settles.
+    # A callback can use the start to page the team: the
+    # patient has acute kidney injury now, and they will
+    # keep drifting until it settles.
+    ACUTE_KIDNEY_INJURY = {
+        "drift": {"heart_rate": 0.48, "resp_rate": 0.28,
+                  "spo2": -0.06, "systolic": 0.4,
+                  "diastolic": 0.22,
+                  "temperature": 0.014},
+        "recovery_rate": 0.48,
+    }
+
+    def _acute_kidney_injury_hook_ward(self, hooks=None):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "acute_kidney_injury",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    acute_kidney_injury=(
+                        self.ACUTE_KIDNEY_INJURY
+                    ),
+                )
+            ],
+            seed=42,
+            acute_kidney_injury_hooks=hooks,
+        )
+
+    def test_validate_acute_kidney_injury_hooks(self):
+        hooks = validate_acute_kidney_injury_hooks(None)
+        self.assertIsInstance(hooks, TrendAlertHooks)
+        self.assertFalse(hooks.configured)
+        self.assertEqual(hooks.kind, "acute_kidney_injury")
+        custom = validate_acute_kidney_injury_hooks(
+            {"webhook_url": "https://example.invalid/hooks",
+             "timeout_s": 2}
+        )
+        self.assertTrue(custom.configured)
+        self.assertEqual(custom.kind, "acute_kidney_injury")
+        self.assertEqual(custom.timeout_s, 2.0)
+        seen = []
+        append = seen.append
+        cb = validate_acute_kidney_injury_hooks(
+            {"callback": append}
+        )
+        self.assertTrue(cb.configured)
+        self.assertIs(cb.callback, append)
+        with self.assertRaises(ValueError):
+            validate_acute_kidney_injury_hooks(
+                {"webhook_url": "ftp://x/hooks"}
+            )
+        with self.assertRaises(ValueError):
+            validate_acute_kidney_injury_hooks(
+                {"callback": "not callable"}
+            )
+        with self.assertRaises(ValueError):
+            validate_acute_kidney_injury_hooks(
+                {"timeout_s": 0}
+            )
+        with self.assertRaises(ValueError):
+            validate_acute_kidney_injury_hooks(
+                {"url": "http://x/hooks"}
+            )
+        with self.assertRaises(ValueError):
+            validate_acute_kidney_injury_hooks(
+                "http://x/hooks"
+            )
+
+    def test_hooks_off_by_default(self):
+        # No hooks configured: the patient still has acute
+        # kidney injury and the acute kidney injury still
+        # settles, and each event is recorded with no hook
+        # invoked.
+        ward = self._acute_kidney_injury_hook_ward()
+        self.assertFalse(
+            ward.acute_kidney_injury_hooks.configured
+        )
+        for _ in range(65):
+            ward.tick()
+        summary = ward.acute_kidney_injury_summary()
+        self.assertEqual(summary["event_count"], 2)
+        self.assertEqual(
+            [(e["event"], e["t"]) for e in summary["events"]],
+            [
+                ("acute_kidney_injury_started", 5.0),
+                ("acute_kidney_injury_ended", 60.0),
+            ],
+        )
+        for event in summary["events"]:
+            self.assertFalse(event["hook_invoked"])
+            self.assertEqual(event["hook_errors"], [])
+            self.assertEqual(event["hook_retries"], 0)
+            self.assertEqual(
+                event["hook_final_status"], "not_invoked"
+            )
+        self.assertEqual(
+            summary["acute_kidney_injury_hooks"],
+            {"configured": False, "invoked": 0, "failed": 0,
+             "retries": 0, "delivered": 0},
+        )
+        self.assertEqual(
+            ward.snapshot()["acute_kidney_injury"][
+                "event_count"
+            ],
+            2,
+        )
+
+    def test_callback_hook_fires_for_start_and_end(self):
+        seen = []
+        ward = self._acute_kidney_injury_hook_ward(
+            {"callback": seen.append}
+        )
+        self.assertTrue(
+            ward.acute_kidney_injury_hooks.configured
+        )
+        snap = None
+        for _ in range(65):
+            snap = ward.tick()
+        # Two events over the run: the acute kidney injury
+        # starts at 5 s and settles at 60 s. The vitals
+        # drift every tick in between, but the event fires
+        # once on start and once on end, not once a tick.
+        self.assertEqual(
+            [(p["event"], p["t"]) for p in seen],
+            [
+                ("acute_kidney_injury_started", 5.0),
+                ("acute_kidney_injury_ended", 60.0),
+            ],
+        )
+        start, end = seen
+        self.assertEqual(
+            {k: v for k, v in start.items()
+             if k not in ("hook_retries", "hook_final_status")},
+            {
+                "event": "acute_kidney_injury_started",
+                "t": 5.0,
+                "at": 5.0,
+                "ends": 60.0,
+                "duration": 55,
+                "beds": [0],
+                "acute_kidney_injury": (
+                    self.ACUTE_KIDNEY_INJURY
+                ),
+            },
+        )
+        self.assertEqual(
+            end["event"], "acute_kidney_injury_ended"
+        )
+        self.assertEqual(end["t"], 60.0)
+        self.assertEqual(end["beds"], [0])
+        self.assertEqual(
+            end["acute_kidney_injury"],
+            self.ACUTE_KIDNEY_INJURY,
+        )
+        summary = ward.acute_kidney_injury_summary()
+        self.assertEqual(summary["event_count"], 2)
+        for event in summary["events"]:
+            self.assertTrue(event["hook_invoked"])
+            self.assertEqual(event["hook_errors"], [])
+            self.assertEqual(
+                event["hook_final_status"], "delivered"
+            )
+        self.assertEqual(
+            summary["acute_kidney_injury_hooks"],
+            {"configured": True, "invoked": 2, "failed": 0,
+             "retries": 0, "delivered": 2},
+        )
+        # The acute kidney injury really ran: at the end of
+        # the run the patient is stabilising and no bed
+        # still has acute kidney injury.
+        self.assertEqual(summary["beds_affected"], 0)
+        self.assertFalse(
+            snap["acute_kidney_injury"]["beds"][0][
+                "acute_kidney_injury_active"
+            ]
+        )
+
+    def test_start_and_end_fire_again_for_a_second_window(self):
+        seen = []
+        ward = Ward(
+            beds=1,
+            profiles=["stable"],
+            chaos=[
+                ChaosEvent(
+                    "acute_kidney_injury", at=5,
+                    duration=10, bed=0,
+                    acute_kidney_injury=(
+                        self.ACUTE_KIDNEY_INJURY
+                    ),
+                ),
+                ChaosEvent(
+                    "acute_kidney_injury", at=30,
+                    duration=10, bed=0,
+                    acute_kidney_injury=(
+                        self.ACUTE_KIDNEY_INJURY
+                    ),
+                ),
+            ],
+            seed=42,
+            acute_kidney_injury_hooks={
+                "callback": seen.append
+            },
+        )
+        for _ in range(45):
+            ward.tick()
+        self.assertEqual(
+            [(p["event"], p["t"]) for p in seen],
+            [
+                ("acute_kidney_injury_started", 5.0),
+                ("acute_kidney_injury_ended", 15.0),
+                ("acute_kidney_injury_started", 30.0),
+                ("acute_kidney_injury_ended", 40.0),
+            ],
+        )
+        self.assertEqual(
+            ward.acute_kidney_injury_summary()[
+                "acute_kidney_injury_hooks"
+            ],
+            {"configured": True, "invoked": 4, "failed": 0,
+             "retries": 0, "delivered": 4},
+        )
+
+    def test_callback_failure_is_not_fatal(self):
+        def boom(payload):
+            raise ValueError("acute kidney injury team is down")
+
+        ward = self._acute_kidney_injury_hook_ward(
+            {"callback": boom}
+        )
+        for _ in range(5):
+            ward.tick()  # t=5: window opens, hook raises
+        snap = ward.tick()  # t=6: tick still completes
+        self.assertIn(
+            "acute_kidney_injury", snap["beds"][0]["alarms"]
+        )
+        event = ward.acute_kidney_injury_summary()[
+            "events"
+        ][0]
+        self.assertEqual(
+            event["event"], "acute_kidney_injury_started"
+        )
+        self.assertTrue(event["hook_invoked"])
+        self.assertEqual(
+            event["hook_errors"], ["acute kidney injury team is down"]
+        )
+        self.assertEqual(event["hook_final_status"], "failed")
+        summary = ward.acute_kidney_injury_summary()[
+            "acute_kidney_injury_hooks"
+        ]
+        self.assertEqual(summary["invoked"], 1)
+        self.assertEqual(summary["failed"], 1)
+
+    def test_webhook_posts_to_stub_server(self):
+        server, port, received = capture_server()
+        try:
+            ward = self._acute_kidney_injury_hook_ward(
+                {"webhook_url":
+                 "http://127.0.0.1:%d/hooks" % port}
+            )
+            for _ in range(65):
+                ward.tick()
+            self.assertTrue(
+                ward.acute_kidney_injury_hooks.wait(timeout=5)
+            )
+            self.assertEqual(len(received), 2)
+            payloads = sorted(
+                (json.loads(r[2]) for r in received),
+                key=lambda p: p["t"],
+            )
+            self.assertEqual(
+                [(p["event"], p["t"]) for p in payloads],
+                [
+                    ("acute_kidney_injury_started", 5.0),
+                    ("acute_kidney_injury_ended", 60.0),
+                ],
+            )
+            path, content_type, body = received[0]
+            self.assertEqual(path, "/hooks")
+            self.assertEqual(content_type, "application/json")
+            start = payloads[0]
+            self.assertEqual(start["beds"], [0])
+            self.assertEqual(
+                start["acute_kidney_injury"],
+                self.ACUTE_KIDNEY_INJURY,
+            )
+            summary = ward.acute_kidney_injury_summary()
+            self.assertEqual(
+                summary["acute_kidney_injury_hooks"],
+                {"configured": True, "invoked": 2,
+                 "failed": 0, "retries": 0, "delivered": 2},
+            )
+            # GET endpoint carries the same totals.
+            http_server, http_port = serve_in_thread(ward)
+            try:
+                status, body = get(
+                    http_port,
+                    "/acute-kidney-injury",
+                )
+                self.assertEqual(status, 200)
+                payload = json.loads(body)
+                self.assertEqual(payload["event_count"], 2)
+                self.assertEqual(
+                    payload["acute_kidney_injury_hooks"],
+                    summary["acute_kidney_injury_hooks"],
+                )
+            finally:
+                http_server.shutdown()
+                http_server.server_close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_scenario_acute_kidney_injury_hooks(self):
+        cfg = load_scenario(
+            os.path.join(
+                HERE, "..", "scenarios",
+                "acute-kidney-injury-hooks.json",
+            )
+        )
+        self.assertTrue(
+            cfg["acute_kidney_injury_hooks"].configured
+        )
+        server, port, received = capture_server()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        try:
+            cfg["acute_kidney_injury_hooks"] = (
+                validate_acute_kidney_injury_hooks(
+                    {"webhook_url":
+                     "http://127.0.0.1:%d/hooks" % port}
+                )
+            )
+            ward = build_ward(cfg, seed=42)
+            with Recorder(
+                path, ward.beds, ward.rate_hz, seed=42
+            ) as rec:
+                ward.recorder = rec
+                for _ in range(65):
+                    snap = ward.tick()
+            self.assertTrue(
+                ward.acute_kidney_injury_hooks.wait(timeout=5)
+            )
+            self.assertEqual(len(received), 2)
+            payloads = sorted(
+                (json.loads(r[2]) for r in received),
+                key=lambda p: p["t"],
+            )
+            self.assertEqual(
+                [(p["event"], p["t"], p.get("bed"))
+                 for p in payloads],
+                [
+                    ("acute_kidney_injury_started", 5.0, None),
+                    ("acute_kidney_injury_ended", 60.0, None),
+                ],
+            )
+            for event in snap["acute_kidney_injury"][
+                "events"
+            ]:
+                self.assertTrue(event["hook_invoked"])
+            summary = ward.acute_kidney_injury_summary()
+            self.assertEqual(summary["event_count"], 2)
+            self.assertEqual(
+                summary["acute_kidney_injury_hooks"],
+                {"configured": True, "invoked": 2,
+                 "failed": 0, "retries": 0, "delivered": 2},
+            )
+            run = summarize(path)
+            self.assertEqual(
+                run["acute_kidney_injury"]["event_count"], 2
+            )
+            self.assertTrue(
+                run["acute_kidney_injury"][
+                    "acute_kidney_injury_hooks"
+                ]["configured"]
+            )
+            self.assertEqual(
+                run["acute_kidney_injury"][
+                    "acute_kidney_injury_hooks"
+                ]["invoked"],
+                2,
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
