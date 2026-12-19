@@ -181,14 +181,20 @@ consolidating a patient's lung tissue and
 impairing gas exchange in acute pneumonia or
 antibiotics and oxygen settling it again —
 acute pneumonia starting or ending — fires
-the ward's ``acute_pneumonia_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+the ward's ``acute_pneumonia_hooks``; inflamed,
+narrowed airways and air trapping worsening a
+patient's ventilation in a COPD exacerbation or
+bronchodilators, steroids, and controlled oxygen
+settling it again — a COPD exacerbation starting
+or ending — fires the ward's
+``copd_exacerbation_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All fifty-five share
+All fifty-six share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -1025,6 +1031,23 @@ def validate_acute_pneumonia_hooks(value):
     return _validate_hooks(
         value, "acute_pneumonia",
         "acute_pneumonia_hooks",
+    )
+
+
+def validate_copd_exacerbation_hooks(value):
+    """Normalize a COPD-exacerbation hook config (see
+    :func:`_validate_hooks`).
+
+    Fires when a COPD exacerbation starts or ends —
+    when inflamed, narrowed airways and air trapping
+    worsen a patient's ventilation and when
+    bronchodilators, steroids, and controlled oxygen
+    settle the COPD exacerbation again — rather than
+    when a NEWS2 event fires.
+    """
+    return _validate_hooks(
+        value, "copd_exacerbation",
+        "copd_exacerbation_hooks",
     )
 
 

@@ -1317,6 +1317,14 @@ python3 -m ward.cli scenarios/acute-pneumonia-hooks.json --seed 42
 # 114 s, while bed 1, not targeted, is untouched
 python3 -m ward.cli scenarios/copd-exacerbation.json --seed 42
 
+# COPD-exacerbation hooks: the same ward, with the
+# COPD exacerbation starting at 5 s and
+# bronchodilators, steroids, and controlled oxygen
+# settling it at 60 s also POSTed to a webhook
+# (here a placeholder URL — point it at your own
+# endpoint; a dead endpoint is logged, never fatal)
+python3 -m ward.cli scenarios/copd-exacerbation-hooks.json --seed 42
+
 # Bacterial-meningitis hooks: the same ward,
 # with the meningitis starting at 5 s and
 # antibiotics and supportive care settling it
@@ -8942,6 +8950,81 @@ respiratory-rate drift at 101 s, and the heart
 rate back to zero at 114 s, while bed 1, not
 targeted, never drifts.
 
+## COPD-exacerbation hooks
+
+A patient having a COPD exacerbation
+is the moment a ward most needs the outside world
+to hear about it — and the moment someone needs to
+start bronchodilators, steroids, and controlled
+oxygen, because the patient is deteriorating now
+and will keep drifting until the COPD exacerbation
+settles, as inflamed, narrowed airways and air
+trapping worsen ventilation. A ward that wants the
+outside world to hear about that moment — a
+dashboard, a pager, the team treating the COPD
+exacerbation — configures COPD-exacerbation hooks,
+the same channels as the NEWS2 hooks (webhook
+and/or in-process callback), on the same
+best-effort, never-fatal terms:
+
+```json
+{"copd_exacerbation_hooks": {"webhook_url": "http://127.0.0.1:18099/hooks"}}
+```
+
+Two events fire. `copd_exacerbation_started`
+fires once, in the tick a patient starts
+having a COPD exacerbation, with the
+COPD-exacerbation window (`"at"`, `"ends"`,
+`"duration"`), the beds it covers — a
+COPD-exacerbation window is per-bed, so
+only the beds the event targets — and the
+COPD-exacerbation config, its drift rates
+and its recovery rate, so a hook knows how fast
+the patient will drift and recover.
+`copd_exacerbation_ended` fires once, in
+the tick bronchodilators, steroids, and controlled
+oxygen settle the COPD exacerbation, with the
+same window and config. A patient with a COPD
+exacerbation for fifty-five ticks fires once, not
+fifty-five times, and a second COPD-exacerbation
+window fires again — the start and end are per
+event, not per run. An in-process callback gets
+the same payloads in the tick the event fires
+(Python API only — a scenario file cannot hold a
+callable), so scenario code can page the team
+directly. Each event records whether the hook was
+invoked (`"hook_invoked"`, False with no hooks)
+and any synchronous error (`"hook_errors"`), and
+the COPD-exacerbation summary carries the
+current state (`"beds_affected"`, `"beds_drifting"`,
+`"max_drift"`, per-bed
+`"copd_exacerbation_active"`,
+`"copd_exacerbation_until"`, and `"drift"`),
+the event totals (`"event_count"`, the full
+`"events"` history) and the ward
+COPD-exacerbation-hook totals
+(`"copd_exacerbation_hooks"`: whether any
+hook is configured, how many deliveries were
+invoked, how many failed, how many retries were
+spent, and how many deliveries eventually landed)
+— in `GET /copd-exacerbation`, every
+snapshot and WebSocket frame, and the run summary
+(`--summary`). The same retry rules as the NEWS2
+hooks apply — a failed webhook POST is retried
+with backoff up to `"max_retries"` times, and the
+event records `"hook_retries"` and
+`"hook_final_status"` alongside `"hook_invoked"`.
+Hooks are off by default, so a ward with none
+configured behaves exactly as before. See
+`scenarios/copd-exacerbation-hooks.json`
+for a runnable example: over a seeded 65-tick run
+bed 0's patient has a COPD exacerbation from 5 s
+and bronchodilators, steroids, and controlled
+oxygen settle the COPD exacerbation at 60 s —
+POSTed to the configured webhook, with 2 hook
+deliveries invoked and 0 failed against a stub
+server.
+
 ## Acute-diverticulitis hooks
 
 A patient developing acute diverticulitis
@@ -13253,3 +13336,19 @@ the hook totals.
   `GET /copd-exacerbation` endpoint, and the run
   summary)
   — done in v0.160.0
+- COPD-exacerbation hooks (when a patient
+  starts having a COPD exacerbation or
+  bronchodilators, steroids, and controlled
+  oxygen settle the COPD exacerbation, the ward
+  POSTs a `copd_exacerbation_started` /
+  `copd_exacerbation_ended` event to a
+  configured webhook and/or in-process callback,
+  on the same best-effort, never-fatal terms as
+  the other chaos hooks — with the
+  COPD-exacerbation window, the beds it
+  covers, and the COPD-exacerbation drift
+  and recovery config; the event history and
+  hook totals in `GET /copd-exacerbation`,
+  every snapshot, WebSocket frame, and the run
+  summary)
+  — done in v0.161.0

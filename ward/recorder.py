@@ -2997,10 +2997,14 @@ def summarize(path):
         # tick: how many beds have a patient
         # having a COPD exacerbation, how many
         # are drifting, the largest drift per
-        # vital, and each drifting bed's drift —
-        # so a run's COPD exacerbation and its
-        # clinical cost are visible without
-        # replaying every tick.
+        # vital, and each drifting bed's drift — plus how
+        # many COPD-exacerbation hook events fired this
+        # run, and whether the COPD-exacerbation
+        # hooks are configured and how many hook
+        # deliveries were invoked, failed,
+        # retried, and delivered — so a run's COPD
+        # exacerbation and its clinical cost are
+        # visible without replaying every tick.
         "copd_exacerbation": (
             {
                 "beds_affected": (
@@ -3023,6 +3027,23 @@ def summarize(path):
                     ]
                     if b["drifting"]
                 },
+                "event_count": (
+                    last_copd_exacerbation.get(
+                        "event_count", 0
+                    )
+                ),
+                "copd_exacerbation_hooks": (
+                    last_copd_exacerbation.get(
+                        "copd_exacerbation_hooks",
+                        {
+                            "configured": False,
+                            "invoked": 0,
+                            "failed": 0,
+                            "retries": 0,
+                            "delivered": 0,
+                        },
+                    )
+                ),
             }
             if last_copd_exacerbation is not None
             else None
