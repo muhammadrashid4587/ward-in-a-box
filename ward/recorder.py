@@ -194,6 +194,7 @@ def summarize(path):
     last_copd_exacerbation = None
     last_acute_heart_failure = None
     last_alcohol_withdrawal = None
+    last_bowel_obstruction = None
     last_acute_cholecystitis = None
     last_serotonin_syndrome = None
     last_partition = None
@@ -440,6 +441,12 @@ def summarize(path):
             ):
                 last_alcohol_withdrawal = obj[
                     "alcohol_withdrawal"
+                ]
+            if isinstance(
+                obj.get("bowel_obstruction"), dict
+            ):
+                last_bowel_obstruction = obj[
+                    "bowel_obstruction"
                 ]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
@@ -3170,6 +3177,40 @@ def summarize(path):
                 ),
             }
             if last_alcohol_withdrawal is not None
+            else None
+        ),
+        # bowel-obstruction totals from the last
+        # tick: how many beds have a patient
+        # with a bowel obstruction, how many
+        # are drifting, the largest drift per
+        # vital, and each drifting bed's drift — so a
+        # run's bowel obstruction and its clinical
+        # cost are
+        # visible without replaying every tick.
+        "bowel_obstruction": (
+            {
+                "beds_affected": (
+                    last_bowel_obstruction[
+                        "beds_affected"
+                    ]
+                ),
+                "beds_drifting": (
+                    last_bowel_obstruction[
+                        "beds_drifting"
+                    ]
+                ),
+                "max_drift": last_bowel_obstruction[
+                    "max_drift"
+                ],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_bowel_obstruction[
+                        "beds"
+                    ]
+                    if b["drifting"]
+                },
+            }
+            if last_bowel_obstruction is not None
             else None
         ),
     }

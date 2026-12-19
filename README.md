@@ -128,6 +128,10 @@ alcohol withdrawal that unleashes a
 sympathetic surge until a patient's heart
 rate, blood pressure, breathing, and
 temperature climb and their saturation slips,
+bowel obstruction that traps fluid and gas
+until a patient's heart rate, breathing, and
+temperature climb and their blood pressure
+and saturation fall,
 and lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
 CLI runs a scenario file.
@@ -1368,6 +1372,29 @@ python3 -m ward.cli scenarios/acute-heart-failure.json --seed 42
 # untouched
 python3 -m ward.cli scenarios/alcohol-withdrawal.json --seed 42
 
+# Bowel obstruction: bed 0's patient has a bowel
+# obstruction from 5 s to 60 s — a
+# bowel_obstruction alarm raises at 5 s and
+# clears at 60 s, the heart rate climbs 0.48 bpm
+# a tick to 26.4 by 59 s — reading 101.76 — the
+# respiratory rate climbs 0.28 a tick to 15.4 —
+# reading 28.74, tachypnea from 36 s — the
+# systolic falls 0.40 a tick to -22.0 — reading
+# 88.3, hypotension at 58 s — the diastolic
+# falls 0.22 a tick to -12.1 — reading 62.42 —
+# the temperature climbs 0.014 a tick to 0.77 —
+# reading 37.64 — and the saturation slips 0.06
+# a tick to -3.3 — reading 92.87, score 9
+# (high) — then all six recover 0.48 a tick once
+# nasogastric decompression, IV fluids, and
+# surgery settle it, the temperature drift gone
+# at 61 s, the saturation drift at 66 s, the
+# diastolic drift at 85 s, the respiratory-rate
+# drift at 92 s, the systolic at 105 s, and the
+# heart rate back to zero at 114 s, while bed 1,
+# not targeted, is untouched
+python3 -m ward.cli scenarios/bowel-obstruction.json --seed 42
+
 # Alcohol-withdrawal hooks: the same ward, with the
 # alcohol withdrawal starting at 5 s and
 # benzodiazepines and supportive care settling
@@ -1944,6 +1971,15 @@ python3 -m ward.cli scenarios/example.json --seed 42
   in alcohol withdrawal, how many beds are
   drifting, and the largest drift per vital — as
   JSON (503 while partitioned)
+- `GET /bowel-obstruction` — per-bed
+  bowel-obstruction state: whether the patient has
+  a bowel obstruction, when
+  nasogastric decompression, IV fluids, and surgery end the window, and how far each vital
+  has drifted from the bowel obstruction, plus
+  ward totals — how many beds have a patient
+  with a bowel obstruction, how many beds are
+  drifting, and the largest drift per vital — as
+  JSON (503 while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -2184,7 +2220,9 @@ COPD-exacerbation summary from
 acute-heart-failure summary from
 `/acute-heart-failure`, the
 alcohol-withdrawal summary from
-`/alcohol-withdrawal`,
+`/alcohol-withdrawal`, the
+bowel-obstruction summary from
+`/bowel-obstruction`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -3187,6 +3225,29 @@ Chaos types:
   drift recovers at `recovery_rate` per second,
   the patient stabilising on treatment. See
   Alcohol withdrawal below.
+
+- `bowel_obstruction` — a patient has a bowel obstruction for `duration` seconds; needs
+  `"bowel_obstruction"`, a map with `"drift"` (a
+  map of vital to drift rate per second,
+  required — for example `{"heart_rate": 0.48,
+  "resp_rate": 0.28, "spo2": -0.06, "systolic":
+  -0.40, "diastolic": -0.22, "temperature":
+  0.014}`), and `"recovery_rate"` (how fast each
+  vital's drift shrinks back per second once
+  nasogastric decompression, IV fluids, and surgery settle it, default the largest absolute
+  drift rate). While the bowel obstruction lasts
+  the patient drifts: their true vitals move by
+  the configured rates per second, the alarms,
+  the NEWS2 score, trend alerts, and escalations
+  all respond, and a `bowel_obstruction` alarm
+  raises until the bowel obstruction settles.
+  Any patient can have it — there is no device
+  to be on, so no bed is exempt — and which
+  patient is affected is the event's target
+  beds. Once the bowel obstruction settles the
+  drift recovers at `recovery_rate` per second,
+  the patient stabilising on treatment. See
+  Bowel obstruction below.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -9268,6 +9329,107 @@ drift at 79 s, the respiratory-rate drift at
 back to zero at 114 s, while bed 1, not
 targeted, never drifts.
 
+## Bowel obstruction
+
+A `bowel_obstruction` chaos event puts a patient
+with a bowel obstruction for a window, so the
+patient deteriorates off a stable baseline:
+
+```json
+{"type": "bowel_obstruction", "at": 5,
+ "duration": 55,
+ "bowel_obstruction":
+   {"drift": {"heart_rate": 0.48,
+              "resp_rate": 0.28,
+              "spo2": -0.06,
+              "systolic": -0.40,
+              "diastolic": -0.22,
+              "temperature": 0.014},
+    "recovery_rate": 0.48}}
+```
+
+Any patient can have it: there is no device to
+be on, so no patient flag gates the event —
+which patient is affected is the event's target
+beds, and a bed the event does not target is
+untouched. While the bowel obstruction lasts,
+the patient's true vitals move by the configured
+`drift` rates per second — a blocked bowel traps
+fluid and gas, vomiting and third-space losses
+drain the circulation, so the heart rate climbs
+to compensate, the systolic and diastolic
+pressures fall with the lost volume, the
+respiratory rate climbs as distension splints
+the diaphragm, the temperature climbs, and the
+saturation slips — so the tachypnea and
+hypotension alarms, the NEWS2 score, trend
+alerts, and escalations all respond exactly as
+they would to a patient genuinely with a bowel
+obstruction, and a `bowel_obstruction` alarm
+raises the tick it starts and clears the tick
+nasogastric decompression, IV fluids, and
+surgery settle the bowel obstruction. It is a
+real change, not a sensor error: the drift is
+added to the patient's walked vitals, like the
+alcohol-withdrawal drift, and the reported
+reading is still clamped inside the plausible
+envelope. Once the bowel obstruction settles the
+drift shrinks back toward zero at
+`recovery_rate` per second, the patient
+stabilising on treatment. The drift is cleared
+on a new admission, like the oxygen deficit —
+and a bowel obstruction still running starts
+drifting the new patient again from zero. Every
+reading carries its drift
+(`"bowel_obstruction_drift"`), every snapshot
+carries a `"bowel_obstruction"` object with the
+per-bed state — whether the patient has a bowel
+obstruction, when nasogastric decompression, IV
+fluids, and surgery end the window, and how far
+each vital has drifted — and ward totals (how
+many beds have a patient with a bowel
+obstruction, how many beds are drifting, and the
+largest drift per vital), served on its own by
+`GET /bowel-obstruction` and carried in every
+WebSocket frame, and the run summary
+(`--summary`) reports the same totals from the
+last tick. Two honest limitations, shared with
+alcohol withdrawal: the drift has no cap of its
+own — a very long bowel obstruction keeps
+deteriorating the patient until it ends, and
+only the plausible-envelope clamp on the
+reported reading bounds it, so a scenario with a
+long window should use a modest rate — and there
+is no vomiting, distension measure, pain score,
+or consciousness change of its own, so the bowel
+obstruction is visible only through the drift
+and the `bowel_obstruction` alarm. See
+`scenarios/bowel-obstruction.json` for a
+runnable example: over a seeded 220-tick run bed
+0's patient has a bowel obstruction from 5 s to
+60 s, the `bowel_obstruction` alarm raises at
+5 s and clears at 60 s, the heart rate climbs
+0.48 bpm a tick to 26.4 at 59 s — reading
+101.76 — the respiratory rate climbs 0.28 a
+tick to 15.4 — reading 28.74, with tachypnea
+raised at 36 s and the NEWS2 respiratory
+component at 3 — the systolic falls 0.40 a tick
+to -22.0 — reading 88.3, hypotension raised at
+58 s and the NEWS2 systolic component at 3 —
+the diastolic falls 0.22 a tick to -12.1 —
+reading 62.42 — the temperature climbs 0.014 a
+tick to 0.77 — reading 37.64 — and the
+saturation slips 0.06 a tick to -3.3 — reading
+92.87, NEWS2 saturation component 2, score 9
+(high) — then all six recover 0.48 a tick once
+nasogastric decompression, IV fluids, and
+surgery settle it, the temperature drift gone at
+61 s, the saturation drift at 66 s, the
+diastolic drift at 85 s, the respiratory-rate
+drift at 92 s, the systolic at 105 s, and the
+heart rate back to zero at 114 s, while bed 1,
+not targeted, never drifts.
+
 ## Alcohol-withdrawal hooks
 
 A patient in alcohol withdrawal
@@ -13888,3 +14050,23 @@ the hook totals.
   every snapshot, WebSocket frame, and the run
   summary)
   — done in v0.165.0
+- Bowel obstruction (a chaos event that puts a
+  patient with a bowel obstruction for a window —
+  the heart rate, respiratory rate, and
+  temperature climb and the systolic and diastolic
+  pressures and saturation fall, by configured
+  rates per second, as a blocked bowel traps
+  fluid and gas and vomiting and third-space
+  losses drain the circulation, so the tachypnea
+  and hypotension alarms, the NEWS2 score, trend
+  alerts, and escalations all respond, and a
+  `bowel_obstruction` alarm raises until
+  nasogastric decompression, IV fluids, and
+  surgery settle it, with the drift recovering at
+  a configured rate once it is over; any patient
+  can have it, so the event targets beds directly
+  with no device flag to gate on; in every
+  snapshot, WebSocket frame, a
+  `GET /bowel-obstruction` endpoint, and the run
+  summary)
+  — done in v0.166.0
