@@ -58,6 +58,7 @@ from .alert_hooks import (
     validate_alcohol_withdrawal_hooks,
     validate_bowel_obstruction_hooks,
     validate_acute_kidney_injury_hooks,
+    validate_rhabdomyolysis_hooks,
     validate_staff_shortage_hooks,
     validate_stale_hooks,
     validate_trend_alert_hooks,
@@ -1236,6 +1237,24 @@ def load_scenario(path):
             raise ValueError(
                 "acute_kidney_injury_hooks: %s" % e
             )
+    rhabdomyolysis_hooks = None
+    if "rhabdomyolysis_hooks" in data:
+        if not isinstance(
+            data["rhabdomyolysis_hooks"], dict
+        ):
+            raise ValueError(
+                "rhabdomyolysis_hooks must be an object"
+            )
+        try:
+            rhabdomyolysis_hooks = (
+                validate_rhabdomyolysis_hooks(
+                    data["rhabdomyolysis_hooks"]
+                )
+            )
+        except ValueError as e:
+            raise ValueError(
+                "rhabdomyolysis_hooks: %s" % e
+            )
     staff_shortage_hooks = None
     if "staff_shortage_hooks" in data:
         if not isinstance(data["staff_shortage_hooks"], dict):
@@ -1368,6 +1387,7 @@ def load_scenario(path):
         "alcohol_withdrawal_hooks": alcohol_withdrawal_hooks,
         "bowel_obstruction_hooks": bowel_obstruction_hooks,
         "acute_kidney_injury_hooks": acute_kidney_injury_hooks,
+        "rhabdomyolysis_hooks": rhabdomyolysis_hooks,
         "staff_shortage_hooks": staff_shortage_hooks,
         "partition_hooks": partition_hooks,
         "dropout_hooks": dropout_hooks,
@@ -1524,6 +1544,9 @@ def build_ward(cfg, seed=None, recorder=None):
         ),
         acute_kidney_injury_hooks=cfg.get(
             "acute_kidney_injury_hooks"
+        ),
+        rhabdomyolysis_hooks=cfg.get(
+            "rhabdomyolysis_hooks"
         ),
         staff_shortage_hooks=cfg.get(
             "staff_shortage_hooks"

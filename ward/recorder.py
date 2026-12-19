@@ -3307,7 +3307,12 @@ def summarize(path):
         # tick: how many beds have a patient with
         # rhabdomyolysis, how many are drifting,
         # the largest drift per vital, and each
-        # drifting bed's drift — so a run's
+        # drifting bed's drift — plus how many
+        # rhabdomyolysis hook events fired this
+        # run, and whether the rhabdomyolysis
+        # hooks are configured and how many hook
+        # deliveries were invoked, failed, retried,
+        # and delivered — so a run's
         # rhabdomyolysis and its clinical cost are
         # visible without replaying every tick.
         "rhabdomyolysis": (
@@ -3332,6 +3337,23 @@ def summarize(path):
                     ]
                     if b["drifting"]
                 },
+                "event_count": (
+                    last_rhabdomyolysis.get(
+                        "event_count", 0
+                    )
+                ),
+                "rhabdomyolysis_hooks": (
+                    last_rhabdomyolysis.get(
+                        "rhabdomyolysis_hooks",
+                        {
+                            "configured": False,
+                            "invoked": 0,
+                            "failed": 0,
+                            "retries": 0,
+                            "delivered": 0,
+                        },
+                    )
+                ),
             }
             if last_rhabdomyolysis is not None
             else None
