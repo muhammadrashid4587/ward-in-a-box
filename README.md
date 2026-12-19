@@ -116,6 +116,10 @@ acute pneumonia that consolidates a patient's
 lung until their breathing, temperature, and
 heart rate climb and their saturation and blood
 pressure fall,
+a COPD exacerbation that narrows a patient's
+airways until their breathing, heart rate, and
+blood pressure climb and their saturation
+falls,
 and lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
 CLI runs a scenario file.
@@ -1291,6 +1295,28 @@ python3 -m ward.cli scenarios/acute-pneumonia.json --seed 42
 # endpoint; a dead endpoint is logged, never fatal)
 python3 -m ward.cli scenarios/acute-pneumonia-hooks.json --seed 42
 
+# COPD exacerbation: bed 0's patient has a COPD
+# exacerbation from 5 s to 60 s — a
+# copd_exacerbation alarm raises at 5 s and clears
+# at 60 s, the respiratory rate climbs 0.34 a
+# tick to 18.7 by 59 s — reading 32.04, tachypnea
+# from 25 s — the saturation falls 0.11 a tick to
+# -6.05 — reading 90.12 — the heart rate climbs
+# 0.45 bpm a tick to 24.75 — reading 100.11 — the
+# systolic climbs 0.28 a tick to 15.4 — reading
+# 125.7, no hypotension — the diastolic climbs
+# 0.16 a tick to 8.8 — reading 83.32 — and the
+# temperature climbs 0.008 a tick to 0.44 —
+# reading 37.31, score 7 (high) — then all six
+# recover 0.45 a tick once bronchodilators,
+# steroids, and controlled oxygen settle it, the
+# temperature drift gone at 60 s, the saturation
+# drift at 73 s, the diastolic drift at 79 s, the
+# systolic at 94 s, the respiratory-rate drift at
+# 101 s, and the heart rate back to zero at
+# 114 s, while bed 1, not targeted, is untouched
+python3 -m ward.cli scenarios/copd-exacerbation.json --seed 42
+
 # Bacterial-meningitis hooks: the same ward,
 # with the meningitis starting at 5 s and
 # antibiotics and supportive care settling it
@@ -1814,6 +1840,16 @@ python3 -m ward.cli scenarios/example.json --seed 42
   acute pneumonia, how many beds are drifting,
   and the largest drift per vital — as JSON
   (503 while partitioned)
+- `GET /copd-exacerbation` — per-bed
+  COPD-exacerbation state: whether the patient is
+  having a COPD exacerbation, when
+  bronchodilators, steroids, and controlled
+  oxygen end the window, and how far each vital
+  has drifted from the COPD exacerbation, plus
+  ward totals — how many beds have a patient
+  having a COPD exacerbation, how many beds are
+  drifting, and the largest drift per vital — as
+  JSON (503 while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -2048,7 +2084,9 @@ acute-diverticulitis summary from
 pyelonephritis summary from
 `/pyelonephritis`, the
 acute-pneumonia summary from
-`/acute-pneumonia`,
+`/acute-pneumonia`, the
+COPD-exacerbation summary from
+`/copd-exacerbation`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -2980,6 +3018,31 @@ Chaos types:
   drift recovers at `recovery_rate` per second,
   the patient stabilising on treatment. See
   Acute pneumonia below.
+
+- `copd_exacerbation` — a patient has a COPD
+  exacerbation for `duration` seconds; needs
+  `"copd_exacerbation"`, a map with `"drift"` (a
+  map of vital to drift rate per second,
+  required — for example `{"heart_rate": 0.45,
+  "resp_rate": 0.34, "spo2": -0.11, "systolic":
+  0.28, "diastolic": 0.16, "temperature":
+  0.008}`), and `"recovery_rate"` (how fast each
+  vital's drift shrinks back per second once
+  bronchodilators, steroids, and controlled
+  oxygen settle it, default the largest absolute
+  drift rate). While the COPD exacerbation lasts
+  the patient drifts: their true vitals move by
+  the configured rates per second, the alarms,
+  the NEWS2 score, trend alerts, and escalations
+  all respond, and a `copd_exacerbation` alarm
+  raises until the COPD exacerbation settles.
+  Any patient can have it — there is no device
+  to be on, so no bed is exempt — and which
+  patient is affected is the event's target
+  beds. Once the COPD exacerbation settles the
+  drift recovers at `recovery_rate` per second,
+  the patient stabilising on treatment. See
+  COPD exacerbation below.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -8780,6 +8843,105 @@ acute pneumonia at 60 s — POSTed to the configured
 webhook, with 2 hook deliveries invoked and 0
 failed against a stub server.
 
+## COPD exacerbation
+
+A `copd_exacerbation` chaos event puts a patient
+having a COPD exacerbation for a window, so the
+patient deteriorates off a stable baseline:
+
+```json
+{"type": "copd_exacerbation", "at": 5,
+ "duration": 55,
+ "copd_exacerbation":
+   {"drift": {"heart_rate": 0.45,
+              "resp_rate": 0.34,
+              "spo2": -0.11,
+              "systolic": 0.28,
+              "diastolic": 0.16,
+              "temperature": 0.008},
+    "recovery_rate": 0.45}}
+```
+
+Any patient can have it: there is no device to
+be on, so no patient flag gates the event —
+which patient is affected is the event's target
+beds, and a bed the event does not target is
+untouched. While the COPD exacerbation lasts,
+the patient's true vitals move by the configured
+`drift` rates per second — inflamed, narrowed
+airways and air trapping worsen ventilation, so
+the respiratory rate climbs and the saturation
+falls fastest as gas exchange fails, the heart
+rate and the systolic and diastolic pressures
+climb with the work of breathing and sympathetic
+drive, and the temperature climbs slightly with
+an infective trigger — so the tachypnea alarm,
+the NEWS2 score, trend alerts, and escalations
+all respond exactly as they would to a patient
+genuinely having a COPD exacerbation, and a
+`copd_exacerbation` alarm raises the tick it
+starts and clears the tick bronchodilators,
+steroids, and controlled oxygen settle the COPD
+exacerbation. It is a real change, not a sensor
+error: the drift is added to the patient's
+walked vitals, like the acute-pneumonia drift,
+and the reported reading is still clamped inside
+the plausible envelope. Once the COPD
+exacerbation settles the drift shrinks back
+toward zero at `recovery_rate` per second, the
+patient stabilising on treatment. The drift is
+cleared on a new admission, like the oxygen
+deficit — and a COPD exacerbation still running
+starts drifting the new patient again from zero.
+Every reading carries its drift
+(`"copd_exacerbation_drift"`), every snapshot
+carries a `"copd_exacerbation"` object with the
+per-bed state — whether the patient is having a
+COPD exacerbation, when bronchodilators,
+steroids, and controlled oxygen end the window,
+and how far each vital has drifted — and ward
+totals (how many beds have a patient having a
+COPD exacerbation, how many beds are drifting,
+and the largest drift per vital), served on its
+own by `GET /copd-exacerbation` and carried in
+every WebSocket frame, and the run summary
+(`--summary`) reports the same totals from the
+last tick. Two honest limitations, shared with
+acute pneumonia: the drift has no cap of its
+own — a very long COPD exacerbation keeps
+deteriorating the patient until it ends, and
+only the plausible-envelope clamp on the
+reported reading bounds it, so a scenario with a
+long window should use a modest rate — and there
+is no blood-gas result, sputum change, inhaler
+use, or consciousness change of its own, so the
+COPD exacerbation is visible only through the
+drift and the `copd_exacerbation` alarm. See
+`scenarios/copd-exacerbation.json` for a
+runnable example: over a seeded 220-tick run bed
+0's patient has a COPD exacerbation from 5 s to
+60 s, the `copd_exacerbation` alarm raises at
+5 s and clears at 60 s, the respiratory rate
+climbs 0.34 a tick to 18.7 at 59 s — reading
+32.04, with tachypnea raised at 25 s and the
+NEWS2 respiratory component at 3 — the
+saturation falls 0.11 a tick to -6.05 — reading
+90.12, NEWS2 saturation component 3 — the heart
+rate climbs 0.45 bpm a tick to 24.75 — reading
+100.11 — the systolic climbs 0.28 a tick to
+15.4 — reading 125.7, with no hypotension — the
+diastolic climbs 0.16 a tick to 8.8 — reading
+83.32 — and the temperature climbs 0.008 a tick
+to 0.44 — reading 37.31, score 7 (high) — then
+all six recover 0.45 a tick once
+bronchodilators, steroids, and controlled oxygen
+settle it, the temperature drift gone at 60 s,
+the saturation drift at 73 s, the diastolic
+drift at 79 s, the systolic at 94 s, the
+respiratory-rate drift at 101 s, and the heart
+rate back to zero at 114 s, while bed 1, not
+targeted, never drifts.
+
 ## Acute-diverticulitis hooks
 
 A patient developing acute diverticulitis
@@ -13072,3 +13234,22 @@ the hook totals.
   every snapshot, WebSocket frame, and the run
   summary)
   — done in v0.159.0
+- COPD exacerbation (a chaos event that puts a
+  patient having a COPD exacerbation for a
+  window — the respiratory rate, heart rate,
+  systolic and diastolic pressures, and
+  temperature climb and the saturation falls, by
+  configured rates per second, as inflamed,
+  narrowed airways and air trapping worsen
+  ventilation, so the tachypnea alarm, the NEWS2
+  score, trend alerts, and escalations all
+  respond, and a `copd_exacerbation` alarm raises
+  until bronchodilators, steroids, and controlled
+  oxygen settle it, with the drift recovering at
+  a configured rate once it is over; any patient
+  can have it, so the event targets beds
+  directly with no device flag to gate on; in
+  every snapshot, WebSocket frame, a
+  `GET /copd-exacerbation` endpoint, and the run
+  summary)
+  — done in v0.160.0

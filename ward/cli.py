@@ -277,6 +277,9 @@ def load_scenario(path):
                     acute_pneumonia=ev.get(
                         "acute_pneumonia"
                     ),
+                    copd_exacerbation=ev.get(
+                        "copd_exacerbation"
+                    ),
                 )
             )
         except KeyError as e:

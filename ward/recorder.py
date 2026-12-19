@@ -191,6 +191,7 @@ def summarize(path):
     last_acute_diverticulitis = None
     last_pyelonephritis = None
     last_acute_pneumonia = None
+    last_copd_exacerbation = None
     last_acute_cholecystitis = None
     last_serotonin_syndrome = None
     last_partition = None
@@ -419,6 +420,12 @@ def summarize(path):
             ):
                 last_acute_pneumonia = obj[
                     "acute_pneumonia"
+                ]
+            if isinstance(
+                obj.get("copd_exacerbation"), dict
+            ):
+                last_copd_exacerbation = obj[
+                    "copd_exacerbation"
                 ]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
@@ -2984,6 +2991,40 @@ def summarize(path):
                 ),
             }
             if last_acute_pneumonia is not None
+            else None
+        ),
+        # COPD-exacerbation totals from the last
+        # tick: how many beds have a patient
+        # having a COPD exacerbation, how many
+        # are drifting, the largest drift per
+        # vital, and each drifting bed's drift —
+        # so a run's COPD exacerbation and its
+        # clinical cost are visible without
+        # replaying every tick.
+        "copd_exacerbation": (
+            {
+                "beds_affected": (
+                    last_copd_exacerbation[
+                        "beds_affected"
+                    ]
+                ),
+                "beds_drifting": (
+                    last_copd_exacerbation[
+                        "beds_drifting"
+                    ]
+                ),
+                "max_drift": last_copd_exacerbation[
+                    "max_drift"
+                ],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_copd_exacerbation[
+                        "beds"
+                    ]
+                    if b["drifting"]
+                },
+            }
+            if last_copd_exacerbation is not None
             else None
         ),
     }
