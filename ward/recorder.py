@@ -200,6 +200,7 @@ def summarize(path):
     last_necrotizing_fasciitis = None
     last_toxic_shock_syndrome = None
     last_myxedema_coma = None
+    last_acute_respiratory_distress_syndrome = None
     last_rhabdomyolysis = None
     last_acute_cholecystitis = None
     last_serotonin_syndrome = None
@@ -483,6 +484,12 @@ def summarize(path):
             ):
                 last_myxedema_coma = obj[
                     "myxedema_coma"
+                ]
+            if isinstance(
+                obj.get("acute_respiratory_distress_syndrome"), dict
+            ):
+                last_acute_respiratory_distress_syndrome = obj[
+                    "acute_respiratory_distress_syndrome"
                 ]
             if isinstance(
                 obj.get("rhabdomyolysis"), dict
@@ -3552,6 +3559,42 @@ def summarize(path):
                 ),
             }
             if last_myxedema_coma is not None
+            else None
+        ),
+        # acute_respiratory_distress_syndrome totals
+        # from the last tick: how many beds have
+        # a patient with
+        # acute_respiratory_distress_syndrome, how
+        # many are drifting, the largest drift
+        # per vital, and each drifting bed's
+        # drift — so a run's
+        # acute_respiratory_distress_syndrome and its
+        # clinical cost are visible without
+        # replaying every tick.
+        "acute_respiratory_distress_syndrome": (
+            {
+                "beds_affected": (
+                    last_acute_respiratory_distress_syndrome[
+                        "beds_affected"
+                    ]
+                ),
+                "beds_drifting": (
+                    last_acute_respiratory_distress_syndrome[
+                        "beds_drifting"
+                    ]
+                ),
+                "max_drift": last_acute_respiratory_distress_syndrome[
+                    "max_drift"
+                ],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_acute_respiratory_distress_syndrome[
+                        "beds"
+                    ]
+                    if b["drifting"]
+                },
+            }
+            if last_acute_respiratory_distress_syndrome is not None
             else None
         ),
         # rhabdomyolysis totals from the last

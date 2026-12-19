@@ -119,6 +119,7 @@ from ward.chaos import (
     validate_necrotizing_fasciitis,
     validate_toxic_shock_syndrome,
     validate_myxedema_coma,
+    validate_acute_respiratory_distress_syndrome,
     validate_rhabdomyolysis,
     validate_acute_pancreatitis,
     validate_acute_cholecystitis,
@@ -56203,6 +56204,451 @@ class TestMyxedemaComa(unittest.TestCase):
             [a for a in ward.monitors[0].alarm_history
              if a["alarm"] == "myxedema_coma"],
             [{"alarm": "myxedema_coma",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
+
+
+
+class TestAcuteRespiratoryDistressSyndrome(unittest.TestCase):
+    # Acute respiratory distress syndrome:
+    # bed 0's patient has acute_respiratory_distress_syndrome
+    # from t=5 for 55 s — inflamed,
+    # fluid-filled alveoli impair gas exchange,
+    # so their heart rate climbs 0.55 bpm a
+    # tick, their respiratory rate climbs 0.22
+    # a tick, their systolic falls 0.35 a tick,
+    # their diastolic falls 0.2 a tick, their
+    # temperature climbs 0.02 a tick, and their
+    # saturation falls 0.14 a tick. Then all
+    # six recover 0.55 a tick once
+    # lung-protective ventilation, PEEP, prone
+    # positioning, and treating the underlying
+    # cause settle it — and a acute_respiratory_distress_syndrome
+    # alarm raises until they do. Bed 1, not
+    # targeted, is untouched.
+    ACUTE_RESPIRATORY_DISTRESS_SYNDROME = {
+        "drift": {"heart_rate": 0.55, "resp_rate": 0.22,
+                  "spo2": -0.14, "systolic": -0.35,
+                  "diastolic": -0.2,
+                  "temperature": 0.02},
+        "recovery_rate": 0.55,
+    }
+
+    def _ards_ward(self):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "acute_respiratory_distress_syndrome",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    acute_respiratory_distress_syndrome=(
+                        self.ACUTE_RESPIRATORY_DISTRESS_SYNDROME
+                    ),
+                )
+            ],
+            seed=42,
+        )
+
+    def test_ards_config_validation(self):
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "acute_respiratory_distress_syndrome", at=0,
+                duration=10, bed=0,
+            )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "acute_respiratory_distress_syndrome", at=0,
+                duration=10, bed=0,
+                acute_respiratory_distress_syndrome="acute_respiratory_distress_syndrome",
+            )
+        with self.assertRaises(ValueError):
+            validate_acute_respiratory_distress_syndrome(None)
+        for bad_drift in (None, {}, {"spo2": 0},
+                          {"pao2_fio2_ratio": 1.0}):
+            with self.assertRaises(ValueError):
+                ChaosEvent(
+                    "acute_respiratory_distress_syndrome", at=0,
+                    duration=10, bed=0,
+                    acute_respiratory_distress_syndrome={
+                        "drift": bad_drift
+                    },
+                )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "acute_respiratory_distress_syndrome", at=0,
+                duration=10, bed=0,
+                acute_respiratory_distress_syndrome={
+                    "drift": {"spo2": -0.14},
+                    "recovery_rate": 0,
+                },
+            )
+        ev = ChaosEvent(
+            "acute_respiratory_distress_syndrome", at=0,
+            duration=10, bed=0,
+            acute_respiratory_distress_syndrome={
+                "drift": {"heart_rate": 0.55,
+                          "spo2": -0.14}
+            },
+        )
+        self.assertEqual(
+            ev.acute_respiratory_distress_syndrome,
+            {
+                "drift": {"heart_rate": 0.55,
+                          "spo2": -0.14},
+                "recovery_rate": 0.55,
+            },
+        )
+        ev = ChaosEvent(
+            "acute_respiratory_distress_syndrome", at=0,
+            duration=10, bed=0,
+            acute_respiratory_distress_syndrome=(
+                self.ACUTE_RESPIRATORY_DISTRESS_SYNDROME
+            ),
+        )
+        self.assertEqual(
+            ev.acute_respiratory_distress_syndrome,
+            self.ACUTE_RESPIRATORY_DISTRESS_SYNDROME,
+        )
+
+    def test_vitals_drift_while_ards(self):
+        ward = self._ards_ward()
+        snaps = [ward.tick() for _ in range(60)]
+        self.assertEqual(
+            snaps[3]["beds"][0]["acute_respiratory_distress_syndrome_drift"],
+            {},
+        )
+        self.assertEqual(
+            snaps[4]["beds"][0]["acute_respiratory_distress_syndrome_drift"],
+            {"heart_rate": 0.55, "resp_rate": 0.22,
+             "spo2": -0.14, "systolic": -0.35,
+             "diastolic": -0.2, "temperature": 0.02},
+        )
+        # 55 ticks of drift by t=59.
+        self.assertEqual(
+            snaps[58]["beds"][0]["acute_respiratory_distress_syndrome_drift"],
+            {"heart_rate": 30.25, "resp_rate": 12.1,
+             "spo2": -7.7, "systolic": -19.25,
+             "diastolic": -11.0, "temperature": 1.1},
+        )
+        self.assertEqual(snaps[58]["beds"][0]["heart_rate"],
+                         105.61)
+        self.assertEqual(snaps[58]["beds"][0]["resp_rate"],
+                         25.44)
+        self.assertEqual(snaps[58]["beds"][0]["spo2"], 88.47)
+        self.assertEqual(snaps[58]["beds"][0]["systolic"],
+                         91.05)
+        self.assertEqual(snaps[58]["beds"][0]["diastolic"],
+                         63.52)
+        self.assertEqual(
+            snaps[58]["beds"][0]["temperature"], 37.97
+        )
+        self.assertTrue(
+            all(
+                s["beds"][1]["acute_respiratory_distress_syndrome_drift"] == {}
+                for s in snaps
+            )
+        )
+        # NEWS2 at t=59: resp 3, spo2 3, systolic 2,
+        # heart rate 1, temperature 0 — score 9,
+        # high, red.
+        news2 = snaps[58]["beds"][0]["news2"]
+        self.assertEqual(news2["components"]["resp_rate"], 3)
+        self.assertEqual(news2["components"]["spo2"], 3)
+        self.assertEqual(news2["components"]["systolic"], 2)
+        self.assertEqual(news2["components"]["heart_rate"], 1)
+        self.assertEqual(
+            news2["components"]["temperature"], 0
+        )
+        self.assertEqual(news2["score"], 9)
+        self.assertEqual(news2["risk"], "high")
+        self.assertTrue(news2["red_score"])
+        detail = snaps[29]["acute_respiratory_distress_syndrome"]["beds"][0]
+        self.assertTrue(detail["acute_respiratory_distress_syndrome_active"])
+        self.assertEqual(detail["acute_respiratory_distress_syndrome_until"], 60.0)
+        self.assertEqual(
+            detail["drift"],
+            {"heart_rate": 14.3, "resp_rate": 5.72,
+             "spo2": -3.64, "systolic": -9.1,
+             "diastolic": -5.2, "temperature": 0.52},
+        )
+        self.assertTrue(detail["drifting"])
+        summary = snaps[29]["acute_respiratory_distress_syndrome"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(summary["max_drift"], detail["drift"])
+
+    def test_ards_alarm(self):
+        ward = self._ards_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertNotIn(
+            "acute_respiratory_distress_syndrome",
+            snaps[3]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "acute_respiratory_distress_syndrome",
+            snaps[4]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "acute_respiratory_distress_syndrome",
+            snaps[58]["beds"][0]["alarms"],
+        )
+        self.assertNotIn(
+            "acute_respiratory_distress_syndrome",
+            snaps[59]["beds"][0]["alarms"],
+        )
+        self.assertTrue(
+            all(
+                "acute_respiratory_distress_syndrome" not in s["beds"][1]["alarms"]
+                for s in snaps
+            )
+        )
+        history = list(ward.monitors[0].alarm_history)
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "acute_respiratory_distress_syndrome"],
+            [{"alarm": "acute_respiratory_distress_syndrome",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
+        # The climbing respiratory rate trips
+        # tachypnea 45-61 s and the falling
+        # saturation trips low_spo2 51-62 s,
+        # both outlasting the window a tick or
+        # two while the drift recovers.
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "tachypnea"],
+            [{"alarm": "tachypnea", "raised_t": 45.0,
+              "cleared_t": 61.0}],
+        )
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "low_spo2"],
+            [{"alarm": "low_spo2", "raised_t": 51.0,
+              "cleared_t": 62.0}],
+        )
+
+    def test_drift_recovers_after_ards_settles(self):
+        ward = self._ards_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        # The acute_respiratory_distress_syndrome settles at
+        # t=60: all six shrink 0.55 a tick;
+        # temperature gone at t=61, spo2 at
+        # t=73, diastolic at t=79, resp_rate at
+        # t=81, systolic at t=94, and heart_rate
+        # — the largest — at t=114.
+        self.assertEqual(
+            snaps[59]["beds"][0]["acute_respiratory_distress_syndrome_drift"],
+            {"heart_rate": 29.7, "resp_rate": 11.55,
+             "spo2": -7.15, "systolic": -18.7,
+             "diastolic": -10.45, "temperature": 0.55},
+        )
+        self.assertEqual(
+            snaps[60]["beds"][0]["acute_respiratory_distress_syndrome_drift"],
+            {"heart_rate": 29.15, "resp_rate": 11.0,
+             "spo2": -6.6, "systolic": -18.15,
+             "diastolic": -9.9},
+        )
+        self.assertEqual(
+            snaps[72]["beds"][0]["acute_respiratory_distress_syndrome_drift"],
+            {"heart_rate": 22.55, "resp_rate": 4.4,
+             "systolic": -11.55, "diastolic": -3.3},
+        )
+        self.assertEqual(
+            snaps[78]["beds"][0]["acute_respiratory_distress_syndrome_drift"],
+            {"heart_rate": 19.25, "resp_rate": 1.1,
+             "systolic": -8.25},
+        )
+        self.assertEqual(
+            snaps[80]["beds"][0]["acute_respiratory_distress_syndrome_drift"],
+            {"heart_rate": 18.15, "systolic": -7.15},
+        )
+        self.assertEqual(
+            snaps[93]["beds"][0]["acute_respiratory_distress_syndrome_drift"],
+            {"heart_rate": 11.0},
+        )
+        self.assertEqual(
+            snaps[113]["beds"][0]["acute_respiratory_distress_syndrome_drift"],
+            {},
+        )
+        self.assertFalse(
+            snaps[113]["acute_respiratory_distress_syndrome"]["beds"][0]["drifting"]
+        )
+        self.assertEqual(
+            snaps[113]["acute_respiratory_distress_syndrome"]["beds_drifting"],
+            0,
+        )
+        self.assertEqual(
+            snaps[130]["acute_respiratory_distress_syndrome"]["max_drift"],
+            {},
+        )
+
+    def test_drift_clears_on_new_admission(self):
+        ward = Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "acute_respiratory_distress_syndrome", at=5,
+                    duration=55, bed=0,
+                    acute_respiratory_distress_syndrome=(
+                        self.ACUTE_RESPIRATORY_DISTRESS_SYNDROME
+                    ),
+                )
+            ],
+            seed=42,
+            cleaning_s=1.0,
+        )
+        for _ in range(30):
+            ward.tick()
+        m = ward.monitors[0]
+        self.assertEqual(
+            m.acute_respiratory_distress_syndrome_drift,
+            {"heart_rate": 14.3, "resp_rate": 5.72,
+             "spo2": -3.64, "systolic": -9.1,
+             "diastolic": -5.2, "temperature": 0.52},
+        )
+        ward.discharge(0)
+        ward.tick()
+        ward.admit(0, profile="stable")
+        self.assertEqual(m.acute_respiratory_distress_syndrome_drift, {})
+
+    def test_ards_summary_and_endpoint(self):
+        ward = self._ards_ward()
+        snaps = [ward.tick() for _ in range(40)]
+        summary = snaps[39]["acute_respiratory_distress_syndrome"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"heart_rate": 19.8, "resp_rate": 7.92,
+             "spo2": -5.04, "systolic": -12.6,
+             "diastolic": -7.2, "temperature": 0.72},
+        )
+        server, port = serve_in_thread(ward)
+        try:
+            status, body = get(
+                port, "/acute-respiratory-distress-syndrome"
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                json.loads(body)["beds"][0]["drift"],
+                summary["max_drift"],
+            )
+            self.assertEqual(
+                json.loads(body)["beds_affected"], 1
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        partitioned = Ward(
+            beds=2,
+            chaos=[ChaosEvent("partition", at=1, duration=5)],
+            seed=4,
+        )
+        partitioned.tick()
+        server, port = serve_in_thread(partitioned)
+        try:
+            status, body = get(
+                port, "/acute-respiratory-distress-syndrome"
+            )
+            self.assertEqual(status, 503)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_websocket_carries_ards(self):
+        ward = self._ards_ward()
+        for _ in range(10):
+            ward.tick()  # t=10
+        server, port = serve_in_thread(ward)
+        try:
+            ws = WsClient(port)
+            try:
+                msg = json.loads(ws.read_until_opcode(1))
+                # Next tick t=11: one more drift step.
+                self.assertEqual(
+                    msg["acute_respiratory_distress_syndrome"]["beds_affected"],
+                    1,
+                )
+                expected = {"heart_rate": 3.85,
+                            "resp_rate": 1.54,
+                            "spo2": -0.98,
+                            "systolic": -2.45,
+                            "diastolic": -1.4,
+                            "temperature": 0.14}
+                self.assertEqual(
+                    msg["acute_respiratory_distress_syndrome"]["beds"][0]["drift"],
+                    expected,
+                )
+                self.assertEqual(
+                    msg["beds"][0]["acute_respiratory_distress_syndrome_drift"],
+                    expected,
+                )
+            finally:
+                ws.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_summary_reports_ards(self):
+        ward = self._ards_ward()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        with Recorder(path, ward.beds, ward.rate_hz,
+                      seed=42) as rec:
+            ward.recorder = rec
+            for _ in range(40):
+                ward.tick()
+        summary = summarize(path)
+        drift = {"heart_rate": 19.8, "resp_rate": 7.92,
+                 "spo2": -5.04, "systolic": -12.6,
+                 "diastolic": -7.2, "temperature": 0.72}
+        self.assertEqual(
+            summary["acute_respiratory_distress_syndrome"],
+            {
+                "beds_affected": 1,
+                "beds_drifting": 1,
+                "max_drift": drift,
+                "beds": {"0": drift},
+            },
+        )
+
+    def test_scenario_file_loads_and_runs(self):
+        cfg = load_scenario(
+            "scenarios/acute-respiratory-distress-syndrome.json"
+        )
+        self.assertEqual(len(cfg["chaos"]), 1)
+        self.assertEqual(cfg["chaos"][0].type, "acute_respiratory_distress_syndrome")
+        self.assertEqual(
+            cfg["chaos"][0].acute_respiratory_distress_syndrome,
+            self.ACUTE_RESPIRATORY_DISTRESS_SYNDROME,
+        )
+        ward = build_ward(cfg, seed=42)
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertEqual(
+            snaps[58]["acute_respiratory_distress_syndrome"]["beds_affected"], 1
+        )
+        self.assertEqual(
+            snaps[58]["acute_respiratory_distress_syndrome"]["beds_drifting"], 1
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0]["acute_respiratory_distress_syndrome_drift"],
+            {"heart_rate": 30.25, "resp_rate": 12.1,
+             "spo2": -7.7, "systolic": -19.25,
+             "diastolic": -11.0, "temperature": 1.1},
+        )
+        self.assertEqual(
+            snaps[58]["beds"][1]["acute_respiratory_distress_syndrome_drift"],
+            {},
+        )
+        self.assertEqual(
+            snaps[130]["beds"][0]["acute_respiratory_distress_syndrome_drift"],
+            {},
+        )
+        self.assertEqual(
+            [a for a in ward.monitors[0].alarm_history
+             if a["alarm"] == "acute_respiratory_distress_syndrome"],
+            [{"alarm": "acute_respiratory_distress_syndrome",
               "raised_t": 5.0, "cleared_t": 60.0}],
         )
 

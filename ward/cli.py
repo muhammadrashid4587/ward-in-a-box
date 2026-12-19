@@ -314,6 +314,9 @@ def load_scenario(path):
                     myxedema_coma=ev.get(
                         "myxedema_coma"
                     ),
+                    acute_respiratory_distress_syndrome=ev.get(
+                        "acute_respiratory_distress_syndrome"
+                    ),
                     rhabdomyolysis=ev.get(
                         "rhabdomyolysis"
                     ),

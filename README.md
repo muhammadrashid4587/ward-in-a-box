@@ -152,7 +152,11 @@ and saturation fall,
 myxedema coma that slows metabolism until
 a patient's heart rate, breathing,
 temperature, blood pressure, and saturation
-all fall,
+all fall, acute respiratory distress
+syndrome that floods a patient's alveoli
+until their breathing, heart rate, and
+temperature climb and their saturation and
+blood pressure fall,
 rhabdomyolysis that breaks down muscle until
 a patient's heart rate, breathing, and
 temperature climb and their blood pressure
@@ -1535,6 +1539,34 @@ python3 -m ward.cli scenarios/toxic-shock-syndrome.json --seed 42
 # untouched
 python3 -m ward.cli scenarios/myxedema-coma.json --seed 42
 
+# Acute respiratory distress syndrome: bed
+# 0's patient has
+# acute_respiratory_distress_syndrome from
+# 5 s to 60 s — an
+# acute_respiratory_distress_syndrome alarm
+# raises at 5 s and clears at 60 s, the
+# heart rate climbs 0.55 bpm a tick to 30.25
+# by 59 s — reading 105.61 — the respiratory
+# rate climbs 0.22 a tick to 12.1 — reading
+# 25.44, tachypnea from 45 s — the systolic
+# falls 0.35 a tick to -19.25 — reading
+# 91.05 — the diastolic falls 0.2 a tick to
+# -11.0 — reading 63.52 — the temperature
+# climbs 0.02 a tick to 1.1 — reading 37.97
+# — and the saturation falls 0.14 a tick to
+# -7.7 — reading 88.47, low_spo2 from 51 s,
+# score 9 (high) — then all six recover
+# 0.55 a tick once lung-protective
+# ventilation, PEEP, prone positioning, and
+# treating the underlying cause settle it,
+# the temperature drift gone at 61 s, the
+# saturation drift at 73 s, the diastolic
+# drift at 79 s, the respiratory-rate drift
+# at 81 s, the systolic at 94 s, and the
+# heart rate back to zero at 114 s, while
+# bed 1, not targeted, is untouched
+python3 -m ward.cli scenarios/acute-respiratory-distress-syndrome.json --seed 42
+
 # Myxedema-coma hooks: the same ward, with the
 # myxedema coma starting at 5 s and
 # levothyroxine, hydrocortisone, passive
@@ -2253,6 +2285,19 @@ python3 -m ward.cli scenarios/example.json --seed 42
   how many beds are drifting, and the
   largest drift per vital — as JSON (503
   while partitioned)
+- `GET /acute-respiratory-distress-syndrome` — per-bed
+  acute_respiratory_distress_syndrome state: whether the
+  patient has acute_respiratory_distress_syndrome,
+  when lung-protective ventilation, PEEP,
+  prone positioning, and treating the
+  underlying cause end the window, and how
+  far each vital has drifted from the
+  acute_respiratory_distress_syndrome, plus ward
+  totals — how many beds have a patient
+  with acute_respiratory_distress_syndrome, how
+  many beds are drifting, and the largest
+  drift per vital — as JSON (503 while
+  partitioned)
 - `GET /rhabdomyolysis` — per-bed
   rhabdomyolysis state: whether the patient
   has rhabdomyolysis, when aggressive IV fluids,
@@ -2519,6 +2564,9 @@ toxic-shock-syndrome summary from
 the
 myxedema-coma summary from
 `/myxedema-coma`,
+the acute-respiratory-distress-syndrome
+summary from
+`/acute-respiratory-distress-syndrome`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -3667,6 +3715,38 @@ Chaos types:
   recovers at `recovery_rate` per second,
   the patient stabilising on treatment. See
   Myxedema coma below.
+
+- `acute_respiratory_distress_syndrome` — a patient has
+  acute_respiratory_distress_syndrome for `duration`
+  seconds; needs `"acute_respiratory_distress_syndrome"`,
+  a map with `"drift"` (a map of vital to
+  drift rate per second, required — for
+  example `{"heart_rate": 0.55,
+  "resp_rate": 0.22, "spo2": -0.14,
+  "systolic": -0.35, "diastolic": -0.2,
+  "temperature": 0.02}`), and
+  `"recovery_rate"` (how fast each vital's
+  drift shrinks back per second once
+  lung-protective ventilation, PEEP, prone
+  positioning, and treating the underlying
+  cause settle it, default the largest
+  absolute drift rate). While the
+  acute_respiratory_distress_syndrome lasts the
+  patient drifts: their true vitals move by
+  the configured rates per second, the
+  alarms, the NEWS2 score, trend alerts, and
+  escalations all respond, and a
+  `acute_respiratory_distress_syndrome` alarm raises
+  until the acute_respiratory_distress_syndrome
+  settles. Any patient can develop it —
+  there is no device to be on, so no bed is
+  exempt — and which patient is affected is
+  the event's target beds. Once the
+  acute_respiratory_distress_syndrome settles the
+  drift recovers at `recovery_rate` per
+  second, the patient stabilising on
+  treatment. See Acute respiratory distress
+  syndrome below.
 
 - `rhabdomyolysis` — a patient has rhabdomyolysis for `duration` seconds; needs
   `"rhabdomyolysis"`, a map with `"drift"`
@@ -10381,6 +10461,124 @@ diastolic drift at 86 s, the systolic at
 114 s, while bed 1, not targeted, never
 drifts.
 
+## Acute respiratory distress syndrome
+
+A `acute_respiratory_distress_syndrome` chaos event puts a
+patient with acute_respiratory_distress_syndrome
+for a window, so the patient deteriorates
+off a stable baseline:
+
+```json
+{"type": "acute_respiratory_distress_syndrome", "at": 5,
+ "duration": 55,
+ "acute_respiratory_distress_syndrome":
+   {"drift": {"heart_rate": 0.55,
+              "resp_rate": 0.22,
+              "spo2": -0.14,
+              "systolic": -0.35,
+              "diastolic": -0.2,
+              "temperature": 0.02},
+    "recovery_rate": 0.55}}
+```
+
+Any patient can develop it: there is no
+device to be on, so no patient flag gates
+the event — which patient is affected is
+the event's target beds, and a bed the
+event does not target is untouched. While
+the acute_respiratory_distress_syndrome lasts, the
+patient's true vitals move by the
+configured `drift` rates per second —
+inflamed, fluid-filled alveoli impair gas
+exchange, so the respiratory rate climbs as
+the patient works harder to breathe, the
+saturation falls despite that effort, the
+heart rate and temperature climb, and the
+systolic and diastolic pressures fall — so
+the tachypnea and low-saturation alarms,
+the NEWS2 score, trend alerts, and
+escalations all respond exactly as they
+would to a patient genuinely with
+acute_respiratory_distress_syndrome, and a
+`acute_respiratory_distress_syndrome` alarm raises
+the tick it starts and clears the tick
+lung-protective ventilation, PEEP, prone
+positioning, and treating the underlying
+cause settle the acute_respiratory_distress_syndrome.
+It is a real change, not a sensor error:
+the drift is added to the patient's walked
+vitals, like the myxedema-coma drift, and
+the reported reading is still clamped
+inside the plausible envelope. Once the
+acute_respiratory_distress_syndrome settles the
+drift shrinks back toward zero at
+`recovery_rate` per second, the patient
+stabilising on treatment. The drift is
+cleared on a new admission, like the oxygen
+deficit — and a acute_respiratory_distress_syndrome
+window still running starts drifting the
+new patient again from zero. Every reading
+carries its drift
+(`"acute_respiratory_distress_syndrome_drift"`), every
+snapshot carries an `"acute_respiratory_distress_syndrome"`
+object with the per-bed state — whether
+the patient has acute_respiratory_distress_syndrome,
+when lung-protective ventilation, PEEP,
+prone positioning, and treating the
+underlying cause end the window, and how
+far each vital has drifted — and ward
+totals (how many beds have a patient with
+acute_respiratory_distress_syndrome, how many beds
+are drifting, and the largest drift per
+vital), served on its own by
+`GET /acute-respiratory-distress-syndrome`
+and carried in every WebSocket frame, and
+the run summary (`--summary`) reports the
+same totals from the last tick. Two honest
+limitations, shared with myxedema coma:
+the drift has no cap of its own — a very
+long acute_respiratory_distress_syndrome window
+keeps deteriorating the patient until it
+ends, and only the plausible-envelope clamp
+on the reported reading bounds it, so a
+scenario with a long window should use a
+modest rate — and there is no PaO2/FiO2
+ratio, chest-imaging, or lung-compliance
+measure of its own, so the
+acute_respiratory_distress_syndrome is visible only
+through the drift and the
+`acute_respiratory_distress_syndrome` alarm. See
+`scenarios/acute-respiratory-distress-syndrome.json`
+for a runnable example: over a seeded
+220-tick run bed 0's patient has
+acute_respiratory_distress_syndrome from 5 s to
+60 s, the `acute_respiratory_distress_syndrome`
+alarm raises at 5 s and clears at 60 s,
+the heart rate climbs 0.55 bpm a tick to
+30.25 at 59 s — reading 105.61, NEWS2
+heart-rate component 1 — the respiratory
+rate climbs 0.22 a tick to 12.1 — reading
+25.44, tachypnea from 45 s, NEWS2
+respiratory component 3 — the systolic
+falls 0.35 a tick to -19.25 — reading
+91.05, NEWS2 systolic component 2 — the
+diastolic falls 0.2 a tick to -11.0 —
+reading 63.52 — the temperature climbs
+0.02 a tick to 1.1 — reading 37.97 — and
+the saturation falls 0.14 a tick to -7.7 —
+reading 88.47, low_spo2 from 51 s, NEWS2
+saturation component 3, score 9 (high) —
+then all six recover 0.55 a tick once
+lung-protective ventilation, PEEP, prone
+positioning, and treating the underlying
+cause settle it, the temperature drift
+gone at 61 s, the saturation drift at
+73 s, the diastolic drift at 79 s, the
+respiratory-rate drift at 81 s, the
+systolic at 94 s, and the heart rate back
+to zero at 114 s, while bed 1, not
+targeted, never drifts.
+
 ## Rhabdomyolysis
 
 A `rhabdomyolysis` chaos event puts a
@@ -15837,3 +16035,26 @@ the hook totals.
   every snapshot, WebSocket frame, and the run
   summary)
   — done in v0.179.0
+- Acute respiratory distress syndrome (a
+  chaos event that puts a patient with
+  acute_respiratory_distress_syndrome for a
+  window — the respiratory rate, heart
+  rate, and temperature climb and the
+  saturation and systolic and diastolic
+  pressures fall, by configured rates per
+  second, as inflamed, fluid-filled alveoli
+  impair gas exchange, so the tachypnea and
+  low-saturation alarms, the NEWS2 score,
+  trend alerts, and escalations all
+  respond, and a `acute_respiratory_distress_syndrome`
+  alarm raises until lung-protective
+  ventilation, PEEP, prone positioning, and
+  treating the underlying cause settle it,
+  with the drift recovering at a configured
+  rate once it is over; any patient can
+  develop it, so the event targets beds
+  directly with no device flag to gate on;
+  in every snapshot, WebSocket frame, a
+  `GET /acute-respiratory-distress-syndrome`
+  endpoint, and the run summary)
+  — done in v0.180.0

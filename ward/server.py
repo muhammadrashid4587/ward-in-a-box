@@ -479,6 +479,14 @@ def make_handler(ward):
                     200,
                     ward.myxedema_coma_summary(),
                 )
+            elif path == "/acute-respiratory-distress-syndrome":
+                if ward.partitioned:
+                    self._send_json(503, {"error": "partitioned"})
+                    return
+                self._send_json(
+                    200,
+                    ward.acute_respiratory_distress_syndrome_summary(),
+                )
             elif path == "/rhabdomyolysis":
                 if ward.partitioned:
                     self._send_json(503, {"error": "partitioned"})
@@ -775,6 +783,9 @@ def make_handler(ward):
                         ),
                         "myxedema_coma": (
                             ward.myxedema_coma_summary()
+                        ),
+                        "acute_respiratory_distress_syndrome": (
+                            ward.acute_respiratory_distress_syndrome_summary()
                         ),
                         "rhabdomyolysis": (
                             ward.rhabdomyolysis_summary()
