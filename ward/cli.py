@@ -60,6 +60,7 @@ from .alert_hooks import (
     validate_acute_kidney_injury_hooks,
     validate_rhabdomyolysis_hooks,
     validate_acute_liver_failure_hooks,
+    validate_necrotizing_fasciitis_hooks,
     validate_staff_shortage_hooks,
     validate_stale_hooks,
     validate_trend_alert_hooks,
@@ -1280,6 +1281,24 @@ def load_scenario(path):
             raise ValueError(
                 "acute_liver_failure_hooks: %s" % e
             )
+    necrotizing_fasciitis_hooks = None
+    if "necrotizing_fasciitis_hooks" in data:
+        if not isinstance(
+            data["necrotizing_fasciitis_hooks"], dict
+        ):
+            raise ValueError(
+                "necrotizing_fasciitis_hooks must be an object"
+            )
+        try:
+            necrotizing_fasciitis_hooks = (
+                validate_necrotizing_fasciitis_hooks(
+                    data["necrotizing_fasciitis_hooks"]
+                )
+            )
+        except ValueError as e:
+            raise ValueError(
+                "necrotizing_fasciitis_hooks: %s" % e
+            )
     staff_shortage_hooks = None
     if "staff_shortage_hooks" in data:
         if not isinstance(data["staff_shortage_hooks"], dict):
@@ -1414,6 +1433,7 @@ def load_scenario(path):
         "acute_kidney_injury_hooks": acute_kidney_injury_hooks,
         "rhabdomyolysis_hooks": rhabdomyolysis_hooks,
         "acute_liver_failure_hooks": acute_liver_failure_hooks,
+        "necrotizing_fasciitis_hooks": necrotizing_fasciitis_hooks,
         "staff_shortage_hooks": staff_shortage_hooks,
         "partition_hooks": partition_hooks,
         "dropout_hooks": dropout_hooks,
@@ -1576,6 +1596,9 @@ def build_ward(cfg, seed=None, recorder=None):
         ),
         acute_liver_failure_hooks=cfg.get(
             "acute_liver_failure_hooks"
+        ),
+        necrotizing_fasciitis_hooks=cfg.get(
+            "necrotizing_fasciitis_hooks"
         ),
         staff_shortage_hooks=cfg.get(
             "staff_shortage_hooks"

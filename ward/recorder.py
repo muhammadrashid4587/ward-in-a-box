@@ -3377,9 +3377,15 @@ def summarize(path):
         # tick: how many beds have a patient with
         # necrotizing_fasciitis, how many are drifting,
         # the largest drift per vital, and each
-        # drifting bed's drift — so a run's
-        # necrotizing_fasciitis and its clinical cost are
-        # visible without replaying every tick.
+        # drifting bed's drift — plus how many
+        # necrotizing-fasciitis hook events fired
+        # this run, and whether the
+        # necrotizing-fasciitis hooks are configured
+        # and how many hook deliveries were
+        # invoked, failed, retried, and delivered
+        # — so a run's necrotizing_fasciitis and its
+        # clinical cost are visible without
+        # replaying every tick.
         "necrotizing_fasciitis": (
             {
                 "beds_affected": (
@@ -3402,6 +3408,23 @@ def summarize(path):
                     ]
                     if b["drifting"]
                 },
+                "event_count": (
+                    last_necrotizing_fasciitis.get(
+                        "event_count", 0
+                    )
+                ),
+                "necrotizing_fasciitis_hooks": (
+                    last_necrotizing_fasciitis.get(
+                        "necrotizing_fasciitis_hooks",
+                        {
+                            "configured": False,
+                            "invoked": 0,
+                            "failed": 0,
+                            "retries": 0,
+                            "delivered": 0,
+                        },
+                    )
+                ),
             }
             if last_necrotizing_fasciitis is not None
             else None

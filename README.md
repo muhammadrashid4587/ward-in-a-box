@@ -1516,6 +1516,15 @@ python3 -m ward.cli scenarios/rhabdomyolysis-hooks.json --seed 42
 # endpoint; a dead endpoint is logged, never fatal)
 python3 -m ward.cli scenarios/acute-liver-failure-hooks.json --seed 42
 
+# Necrotizing-fasciitis hooks: the same ward, with
+# the necrotizing fasciitis starting at 5 s and
+# urgent surgical debridement, broad-spectrum
+# antibiotics, and fluids settling it at 60 s also
+# POSTed to a webhook (here a placeholder URL —
+# point it at your own endpoint; a dead endpoint is
+# logged, never fatal)
+python3 -m ward.cli scenarios/necrotizing-fasciitis-hooks.json --seed 42
+
 # Acute-kidney-injury hooks: the same ward, with the
 # acute kidney injury starting at 5 s and fluids,
 # stopping nephrotoxic drugs, and treating the cause
@@ -10247,6 +10256,78 @@ at 60 s — POSTed to the configured webhook, with 2
 hook deliveries invoked and 0 failed against a stub
 server.
 
+## Necrotizing-fasciitis hooks
+
+A patient with necrotizing fasciitis is the moment a
+ward most needs the outside world to hear about it —
+and the moment someone needs to start urgent
+surgical debridement, broad-spectrum antibiotics,
+and fluids, because the patient is deteriorating
+now and will keep drifting until the necrotizing
+fasciitis settles, as infection destroys fascia
+and soft tissue and releases toxins. A ward that wants the outside world to
+hear about that moment — a dashboard, a pager, the
+team treating the necrotizing fasciitis — configures
+necrotizing-fasciitis hooks, the same channels as the
+NEWS2 hooks (webhook and/or in-process callback),
+on the same best-effort, never-fatal terms:
+
+```json
+{"necrotizing_fasciitis_hooks": {"webhook_url": "http://127.0.0.1:18099/hooks"}}
+```
+
+Two events fire. `necrotizing_fasciitis_started`
+fires once, in the tick a patient develops
+necrotizing fasciitis, with the
+necrotizing-fasciitis window
+(`"at"`, `"ends"`, `"duration"`), the beds it
+covers — a necrotizing-fasciitis window is per-bed,
+so only the beds the event targets — and the
+necrotizing-fasciitis config, its drift rates and its
+recovery rate, so a hook knows how fast the patient
+will drift and recover. `necrotizing_fasciitis_ended`
+fires once, in the tick urgent surgical
+debridement, broad-spectrum antibiotics, and
+fluids settle the necrotizing fasciitis, with the same window and
+config. A patient with necrotizing fasciitis for
+fifty-five ticks fires once, not fifty-five times,
+and a second necrotizing-fasciitis window fires
+again — the start and end are per event, not per
+run. An in-process callback gets the same payloads
+in the tick the event fires (Python API only — a
+scenario file cannot hold a callable), so scenario
+code can page the team directly. Each event records
+whether the hook was invoked (`"hook_invoked"`,
+False with no hooks) and any synchronous error
+(`"hook_errors"`), and the necrotizing-fasciitis
+summary carries the current state
+(`"beds_affected"`, `"beds_drifting"`, `"max_drift"`,
+per-bed `"necrotizing_fasciitis_active"`,
+`"necrotizing_fasciitis_until"`, and `"drift"`), the
+event totals (`"event_count"`, the full `"events"`
+history) and the ward necrotizing-fasciitis hook
+totals (`"necrotizing_fasciitis_hooks"`: whether any
+hook is configured, how many deliveries were
+invoked, how many failed, how many retries were
+spent, and how many deliveries eventually landed)
+— in `GET /necrotizing-fasciitis`, every snapshot and
+WebSocket frame, and the run summary (`--summary`).
+The same retry rules as the NEWS2 hooks apply — a
+failed webhook POST is retried with backoff up to
+`"max_retries"` times, and the event records
+`"hook_retries"` and `"hook_final_status"` alongside
+`"hook_invoked"`. Hooks are off by default, so a
+ward with none configured behaves exactly as
+before. See `scenarios/necrotizing-fasciitis-hooks.json`
+for a runnable example: over a seeded 65-tick run
+bed 0's patient has necrotizing fasciitis from 5 s
+and urgent surgical debridement, broad-spectrum
+antibiotics, and fluids settle the necrotizing
+fasciitis
+at 60 s — POSTed to the configured webhook, with 2
+hook deliveries invoked and 0 failed against a stub
+server.
+
 ## Acute-kidney-injury hooks
 
 A patient with acute kidney injury is the moment a
@@ -15157,3 +15238,20 @@ the hook totals.
   `GET /acute-liver-failure`, every snapshot,
   WebSocket frame, and the run summary)
   — done in v0.173.0
+- Necrotizing-fasciitis hooks (when a patient
+  develops necrotizing fasciitis or urgent
+  surgical debridement, broad-spectrum
+  antibiotics, and fluids settle the
+  necrotizing fasciitis, the ward POSTs a
+  `necrotizing_fasciitis_started` /
+  `necrotizing_fasciitis_ended` event to a
+  configured webhook and/or in-process callback,
+  on the same best-effort, never-fatal terms as
+  the other chaos hooks — with the
+  necrotizing-fasciitis window, the beds it
+  covers, and the necrotizing-fasciitis drift
+  and recovery config; the event history and
+  hook totals in `GET /necrotizing-fasciitis`,
+  every snapshot, WebSocket frame, and the run
+  summary)
+  — done in v0.175.0

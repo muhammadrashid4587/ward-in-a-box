@@ -220,14 +220,20 @@ in acute liver failure or liver support,
 correcting electrolytes, and treating the cause
 settling it again — acute liver failure starting
 or ending — fires the ward's
-``acute_liver_failure_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+``acute_liver_failure_hooks``; infection destroys
+fascia and soft tissue and releases toxins in
+necrotizing fasciitis or urgent surgical
+debridement, broad-spectrum antibiotics, and
+fluids settling it again — necrotizing fasciitis
+starting or ending — fires the ward's
+``necrotizing_fasciitis_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All sixty-two share
+All sixty-three share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -1181,6 +1187,24 @@ def validate_acute_liver_failure_hooks(value):
     return _validate_hooks(
         value, "acute_liver_failure",
         "acute_liver_failure_hooks",
+    )
+
+
+def validate_necrotizing_fasciitis_hooks(value):
+    """Normalize a necrotizing-fasciitis hook config (see
+    :func:`_validate_hooks`).
+
+    Fires when necrotizing fasciitis starts or ends —
+    when infection destroys fascia and soft
+    tissue and releases toxins and when urgent
+    surgical debridement, broad-spectrum
+    antibiotics, and fluids settle the
+    necrotizing fasciitis again — rather
+    than when a NEWS2 event fires.
+    """
+    return _validate_hooks(
+        value, "necrotizing_fasciitis",
+        "necrotizing_fasciitis_hooks",
     )
 
 
