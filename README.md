@@ -120,6 +120,10 @@ a COPD exacerbation that narrows a patient's
 airways until their breathing, heart rate, and
 blood pressure climb and their saturation
 falls,
+acute heart failure that floods a patient's
+lungs with pulmonary oedema until their
+breathing, heart rate, and blood pressure
+climb and their saturation falls,
 and lab results that come back late and hold up a discharge. An HTTP endpoint streams the vitals as
 JSON lines so real health software can be tested against it, and a small
 CLI runs a scenario file.
@@ -1317,6 +1321,26 @@ python3 -m ward.cli scenarios/acute-pneumonia-hooks.json --seed 42
 # 114 s, while bed 1, not targeted, is untouched
 python3 -m ward.cli scenarios/copd-exacerbation.json --seed 42
 
+# Acute heart failure: bed 0's patient is in acute heart failure from 5 s to 60 s — a
+# acute_heart_failure alarm raises at 5 s and clears
+# at 60 s, the respiratory rate climbs 0.36 a
+# tick to 19.8 by 59 s — reading 33.14, tachypnea
+# from 21 s — the saturation falls 0.13 a tick to
+# -7.15 — reading 89.02 — the heart rate climbs
+# 0.5 bpm a tick to 27.5 — reading 102.86 — the
+# systolic climbs 0.24 a tick to 13.2 — reading
+# 123.5, no hypotension — the diastolic climbs
+# 0.14 a tick to 7.7 — reading 82.22 — and the
+# temperature climbs 0.004 a tick to 0.22 —
+# reading 37.09, score 7 (high) — then all six
+# recover 0.5 a tick once diuretics, vasodilators, and oxygen settle it, the
+# temperature drift gone at 60 s, the saturation
+# drift at 74 s, the diastolic drift at 75 s, the
+# systolic at 86 s, the respiratory-rate drift at
+# 99 s, and the heart rate back to zero at
+# 114 s, while bed 1, not targeted, is untouched
+python3 -m ward.cli scenarios/acute-heart-failure.json --seed 42
+
 # COPD-exacerbation hooks: the same ward, with the
 # COPD exacerbation starting at 5 s and
 # bronchodilators, steroids, and controlled oxygen
@@ -1858,6 +1882,15 @@ python3 -m ward.cli scenarios/example.json --seed 42
   having a COPD exacerbation, how many beds are
   drifting, and the largest drift per vital — as
   JSON (503 while partitioned)
+- `GET /acute-heart-failure` — per-bed
+  acute-heart-failure state: whether the patient is
+  in acute heart failure, when
+  diuretics, vasodilators, and oxygen end the window, and how far each vital
+  has drifted from the acute heart failure, plus
+  ward totals — how many beds have a patient
+  in acute heart failure, how many beds are
+  drifting, and the largest drift per vital — as
+  JSON (503 while partitioned)
 - `GET /partition` — whether the ward is cut off from the
   server right now, the partition event history, and the
   partition-hook totals, as JSON
@@ -2094,7 +2127,9 @@ pyelonephritis summary from
 acute-pneumonia summary from
 `/acute-pneumonia`, the
 COPD-exacerbation summary from
-`/copd-exacerbation`,
+`/copd-exacerbation`, the
+acute-heart-failure summary from
+`/acute-heart-failure`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -3051,6 +3086,29 @@ Chaos types:
   drift recovers at `recovery_rate` per second,
   the patient stabilising on treatment. See
   COPD exacerbation below.
+
+- `acute_heart_failure` — a patient is in acute heart failure for `duration` seconds; needs
+  `"acute_heart_failure"`, a map with `"drift"` (a
+  map of vital to drift rate per second,
+  required — for example `{"heart_rate": 0.5,
+  "resp_rate": 0.36, "spo2": -0.13, "systolic":
+  0.24, "diastolic": 0.14, "temperature":
+  0.004}`), and `"recovery_rate"` (how fast each
+  vital's drift shrinks back per second once
+  diuretics, vasodilators, and oxygen settle it, default the largest absolute
+  drift rate). While the acute heart failure lasts
+  the patient drifts: their true vitals move by
+  the configured rates per second, the alarms,
+  the NEWS2 score, trend alerts, and escalations
+  all respond, and an `acute_heart_failure` alarm
+  raises until the acute heart failure settles.
+  Any patient can have it — there is no device
+  to be on, so no bed is exempt — and which
+  patient is affected is the event's target
+  beds. Once the acute heart failure settles the
+  drift recovers at `recovery_rate` per second,
+  the patient stabilising on treatment. See
+  Acute heart failure below.
 
 `bed` targets one bed, `beds` targets several, neither targets all beds
 (`partition` is always ward-wide). Times are elapsed seconds from start.
@@ -8950,6 +9008,95 @@ respiratory-rate drift at 101 s, and the heart
 rate back to zero at 114 s, while bed 1, not
 targeted, never drifts.
 
+## Acute heart failure
+
+An `acute_heart_failure` chaos event puts a patient
+in acute heart failure for a window, so the
+patient deteriorates off a stable baseline:
+
+```json
+{"type": "acute_heart_failure", "at": 5,
+ "duration": 55,
+ "acute_heart_failure":
+   {"drift": {"heart_rate": 0.5,
+              "resp_rate": 0.36,
+              "spo2": -0.13,
+              "systolic": 0.24,
+              "diastolic": 0.14,
+              "temperature": 0.004},
+    "recovery_rate": 0.5}}
+```
+
+Any patient can have it: there is no device to
+be on, so no patient flag gates the event —
+which patient is affected is the event's target
+beds, and a bed the event does not target is
+untouched. While the acute heart failure lasts,
+the patient's true vitals move by the configured
+`drift` rates per second — a failing left ventricle floods the lungs with pulmonary oedema, so
+the respiratory rate climbs and the saturation
+falls fastest as gas exchange fails, the heart
+rate and the systolic and diastolic pressures
+climb with the work of breathing and sympathetic
+drive, and the temperature climbs slightly with sympathetic stress — so the tachypnea alarm,
+the NEWS2 score, trend alerts, and escalations
+all respond exactly as they would to a patient
+genuinely in acute heart failure, and a
+`acute_heart_failure` alarm raises the tick it
+starts and clears the tick diuretics, vasodilators, and oxygen settle the acute heart failure. It is a real change, not a sensor
+error: the drift is added to the patient's
+walked vitals, like the COPD-exacerbation drift,
+and the reported reading is still clamped inside
+the plausible envelope. Once the acute heart failure settles the drift shrinks back
+toward zero at `recovery_rate` per second, the
+patient stabilising on treatment. The drift is
+cleared on a new admission, like the oxygen
+deficit — and acute heart failure still running
+starts drifting the new patient again from zero.
+Every reading carries its drift
+(`"acute_heart_failure_drift"`), every snapshot
+carries a `"acute_heart_failure"` object with the
+per-bed state — whether the patient is in acute heart failure, when diuretics, vasodilators, and oxygen end the window,
+and how far each vital has drifted — and ward
+totals (how many beds have a patient in acute heart failure, how many beds are drifting,
+and the largest drift per vital), served on its
+own by `GET /acute-heart-failure` and carried in
+every WebSocket frame, and the run summary
+(`--summary`) reports the same totals from the
+last tick. Two honest limitations, shared with COPD exacerbation: the drift has no cap of its
+own — a very long acute heart failure keeps
+deteriorating the patient until it ends, and
+only the plausible-envelope clamp on the
+reported reading bounds it, so a scenario with a
+long window should use a modest rate — and there
+is no jugular-venous-pressure reading, lung
+crackles, urine output, or consciousness change of its own, so the acute heart failure is visible only through the
+drift and the `acute_heart_failure` alarm. See
+`scenarios/acute-heart-failure.json` for a
+runnable example: over a seeded 220-tick run bed
+0's patient is in acute heart failure from 5 s to
+60 s, the `acute_heart_failure` alarm raises at
+5 s and clears at 60 s, the respiratory rate
+climbs 0.36 a tick to 19.8 at 59 s — reading
+33.14, with tachypnea raised at 21 s and the
+NEWS2 respiratory component at 3 — the
+saturation falls 0.13 a tick to -7.15 — reading
+89.02, NEWS2 saturation component 3 — the heart
+rate climbs 0.5 bpm a tick to 27.5 — reading
+102.86 — the systolic climbs 0.24 a tick to
+13.2 — reading 123.5, with no hypotension — the
+diastolic climbs 0.14 a tick to 7.7 — reading
+82.22 — and the temperature climbs 0.004 a tick
+to 0.22 — reading 37.09, score 7 (high) — then
+all six recover 0.5 a tick once
+diuretics, vasodilators, and oxygen
+settle it, the temperature drift gone at 60 s,
+the saturation drift at 74 s, the diastolic
+drift at 75 s, the systolic at 86 s, the
+respiratory-rate drift at 99 s, and the heart
+rate back to zero at 114 s, while bed 1, not
+targeted, never drifts.
+
 ## COPD-exacerbation hooks
 
 A patient having a COPD exacerbation
@@ -13352,3 +13499,21 @@ the hook totals.
   every snapshot, WebSocket frame, and the run
   summary)
   — done in v0.161.0
+- Acute heart failure (a chaos event that puts a
+  patient in acute heart failure for a window —
+  the respiratory rate, heart rate, systolic and
+  diastolic pressures, and temperature climb and
+  the saturation falls, by configured rates per
+  second, as a failing left ventricle floods the
+  lungs with pulmonary oedema, so the tachypnea
+  alarm, the NEWS2 score, trend alerts, and
+  escalations all respond, and an
+  `acute_heart_failure` alarm raises until
+  diuretics, vasodilators, and oxygen settle it,
+  with the drift recovering at a configured rate
+  once it is over; any patient can be in it, so
+  the event targets beds directly with no device
+  flag to gate on; in every snapshot, WebSocket
+  frame, a `GET /acute-heart-failure` endpoint,
+  and the run summary)
+  — done in v0.162.0

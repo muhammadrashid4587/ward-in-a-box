@@ -1049,6 +1049,30 @@ class Monitor:
         self.copd_exacerbation_until = None
         self.copd_exacerbation_cfg = None
         self.copd_exacerbation_drift = {}
+        # acute heart failure: a failing left ventricle floods the lungs with pulmonary oedema until
+        # ``acute_heart_failure_until`` (elapsed
+        # seconds), with ``acute_heart_failure_cfg``
+        # carrying the drift rates and the
+        # recovery rate. While it lasts the
+        # patient's true vitals drift by the
+        # configured rates — respiratory rate,
+        # heart rate, systolic and diastolic
+        # pressures, and temperature climbing,
+        # saturation falling as gas exchange
+        # fails — a real decompensation, not a sensor
+        # error. Held in
+        # ``acute_heart_failure_drift`` per vital.
+        # Once diuretics, vasodilators, and oxygen settle it the drift
+        # shrinks back toward zero at the
+        # recovery rate. Only vitals with a
+        # non-zero drift are listed. The drift
+        # feeds the alarms and the NEWS2 score
+        # like the COPD-exacerbation drift, and it
+        # is cleared on a new admission. No
+        # device gates it.
+        self.acute_heart_failure_until = None
+        self.acute_heart_failure_cfg = None
+        self.acute_heart_failure_drift = {}
         # Acute cholecystitis: an obstructed cystic duct inflames
         # the gallbladder until
         # ``acute_cholecystitis_until`` (elapsed
@@ -2579,6 +2603,37 @@ class Monitor:
             ),
         }
 
+    def acute_heart_failure_detail(self, now):
+        """Per-bed acute-heart-failure state as plain JSON data.
+
+        ``acute_heart_failure_active`` is True while a
+        patient is in acute heart failure, with
+        when diuretics, vasodilators, and oxygen end the window; ``drift``
+        is how far each vital has moved from the
+        patient's walked vitals from the acute heart failure, and ``drifting`` is True while
+        any vital is off — including after the acute heart failure settles, while the patient is
+        still stabilising.
+        """
+        active = (
+            self.acute_heart_failure_until is not None
+            and now < self.acute_heart_failure_until
+        )
+        return {
+            "bed": self.bed_id,
+            "admitted": self.admitted,
+            "acute_heart_failure_active": active,
+            "acute_heart_failure_until": (
+                self.acute_heart_failure_until
+                if active else None
+            ),
+            "drift": dict(
+                self.acute_heart_failure_drift
+            ),
+            "drifting": bool(
+                self.acute_heart_failure_drift
+            ),
+        }
+
     def stale_detail(self, now):
         """Per-bed stale-reading state as plain JSON data.
 
@@ -2899,6 +2954,7 @@ class Monitor:
         self.pyelonephritis_drift = {}
         self.acute_pneumonia_drift = {}
         self.copd_exacerbation_drift = {}
+        self.acute_heart_failure_drift = {}
         self.acute_cholecystitis_drift = {}
         self.power_went_dark = False
         self.power_dark_ticks = 0
@@ -4854,7 +4910,7 @@ class Monitor:
         trapping worsen ventilation, so no device
         gates on: while it lasts, each configured
         vital drifts by its rate per second — a
-        real flare, not a sensor error, so the
+        real decompensation, not a sensor error, so the
         alarms and the NEWS2 score see it exactly
         like a patient genuinely having a COPD
         exacerbation. Once bronchodilators,
@@ -4902,6 +4958,62 @@ class Monitor:
                     ] = round(drift - step, 3)
                 else:
                     self.copd_exacerbation_drift[
+                        vital
+                    ] = round(drift + step, 3)
+
+    def _step_acute_heart_failure(self, now, dt=1.0):
+        """Grow or recover the acute-heart-failure drift.
+
+        Any patient can be in acute heart failure
+        when a failing left ventricle floods the lungs with pulmonary oedema, so no device
+        gates on: while it lasts, each configured
+        vital drifts by its rate per second — a
+        real flare, not a sensor error, so the
+        alarms and the NEWS2 score see it exactly
+        like a patient genuinely in acute heart failure. Once diuretics, vasodilators, and oxygen settle it
+        the drift shrinks by the event's
+        ``recovery_rate`` per second until the
+        patient is back to their walked vitals.
+        The drift is pure arithmetic on dt — no
+        RNG — so a seeded run reproduces it
+        exactly.
+        """
+        if self.acute_heart_failure_cfg is None:
+            return
+        cfg = self.acute_heart_failure_cfg
+        active = (
+            self.acute_heart_failure_until is not None
+            and now < self.acute_heart_failure_until
+        )
+        if active:
+            for vital, rate in cfg["drift"].items():
+                self.acute_heart_failure_drift[vital] = (
+                    round(
+                        self.acute_heart_failure_drift.get(
+                            vital, 0.0
+                        )
+                        + rate * dt,
+                        3,
+                    )
+                )
+        elif self.acute_heart_failure_drift:
+            step = cfg["recovery_rate"] * dt
+            for vital in list(
+                self.acute_heart_failure_drift
+            ):
+                drift = self.acute_heart_failure_drift[
+                    vital
+                ]
+                if abs(drift) <= step:
+                    self.acute_heart_failure_drift.pop(
+                        vital, None
+                    )
+                elif drift > 0:
+                    self.acute_heart_failure_drift[
+                        vital
+                    ] = round(drift - step, 3)
+                else:
+                    self.acute_heart_failure_drift[
                         vital
                     ] = round(drift + step, 3)
 
@@ -5063,6 +5175,9 @@ class Monitor:
                 key, 0.0
             )
             v += self.copd_exacerbation_drift.get(
+                key, 0.0
+            )
+            v += self.acute_heart_failure_drift.get(
                 key, 0.0
             )
             if key == "spo2" and self.oxygen_deficit > 0:
@@ -5510,6 +5625,15 @@ class Monitor:
         # fast. Any patient can have it.
         self._step_copd_exacerbation(now, dt)
 
+        # Acute heart failure takes hold before
+        # the reading is built, so this tick's
+        # reading, alarms, and NEWS2 score
+        # already carry the drift — and a patient
+        # whose heart failure settles on
+        # diuretics, vasodilators, and oxygen climbs back just as
+        # fast. Any patient can have it.
+        self._step_acute_heart_failure(now, dt)
+
         # Consciousness moves before the reading is built, so this
         # tick's reading, score, and snapshot already carry the new
         # level — a change is visible in the same tick it happens.
@@ -5640,6 +5764,9 @@ class Monitor:
             ),
             "copd_exacerbation_drift": dict(
                 self.copd_exacerbation_drift
+            ),
+            "acute_heart_failure_drift": dict(
+                self.acute_heart_failure_drift
             ),
             "labs_pending": self.labs.pending,
             **reported,
@@ -6141,6 +6268,21 @@ class Monitor:
             # low_spo2 alarms on their own).
             reading["alarms"] = reading["alarms"] + [
                 "copd_exacerbation"
+            ]
+        if (
+            self.acute_heart_failure_until is not None
+            and now < self.acute_heart_failure_until
+        ):
+            # Acute heart failure raises an alarm
+            # until diuretics, vasodilators, and oxygen settle it — the
+            # failure itself, not the drift
+            # it causes (the climbing respiratory
+            # rate and heart rate and falling
+            # saturation trip the separate
+            # tachypnea, tachycardia, and
+            # low_spo2 alarms on their own).
+            reading["alarms"] = reading["alarms"] + [
+                "acute_heart_failure"
             ]
         # NEWS2 early-warning score for this tick's vitals. The
         # score is a parallel track to the alarm list: it never

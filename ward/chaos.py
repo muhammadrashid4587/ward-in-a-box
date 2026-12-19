@@ -17,12 +17,13 @@ carbon monoxide poisoning, bacterial meningitis,
 acute pancreatitis, acute cholecystitis,
 acute appendicitis, acute diverticulitis,
 pyelonephritis, acute pneumonia,
-COPD exacerbation."""
+COPD exacerbation,
+acute heart failure."""
 
 from .staffing import ROLES
 from .vitals import NORMAL, PLAUSIBLE
 
-VALID_TYPES = ("dropout", "alarm_storm", "stale", "partition", "discharge", "stockout", "sensor_drift", "staff_shortage", "bed_blocker", "oxygen_outage", "power_outage", "network_outage", "medication_stockout", "pump_failure", "lab_delay", "ventilator_failure", "dialysis_failure", "cardiac_arrest", "sepsis", "anaphylaxis", "hemorrhage", "cold_exposure", "heat_exposure", "smoke_inhalation", "opioid_overdose", "pulmonary_embolism", "stroke", "hypoglycemia", "hyperkalemia", "status_epilepticus", "diabetic_ketoacidosis", "thyroid_storm", "malignant_hyperthermia", "tension_pneumothorax", "adrenal_crisis", "cardiogenic_shock", "pericardial_tamponade", "asthma_exacerbation", "serotonin_syndrome", "myocardial_infarction", "aortic_dissection", "carbon_monoxide_poisoning", "bacterial_meningitis", "acute_pancreatitis", "acute_cholecystitis", "acute_appendicitis", "acute_diverticulitis", "pyelonephritis", "acute_pneumonia", "copd_exacerbation")
+VALID_TYPES = ("dropout", "alarm_storm", "stale", "partition", "discharge", "stockout", "sensor_drift", "staff_shortage", "bed_blocker", "oxygen_outage", "power_outage", "network_outage", "medication_stockout", "pump_failure", "lab_delay", "ventilator_failure", "dialysis_failure", "cardiac_arrest", "sepsis", "anaphylaxis", "hemorrhage", "cold_exposure", "heat_exposure", "smoke_inhalation", "opioid_overdose", "pulmonary_embolism", "stroke", "hypoglycemia", "hyperkalemia", "status_epilepticus", "diabetic_ketoacidosis", "thyroid_storm", "malignant_hyperthermia", "tension_pneumothorax", "adrenal_crisis", "cardiogenic_shock", "pericardial_tamponade", "asthma_exacerbation", "serotonin_syndrome", "myocardial_infarction", "aortic_dissection", "carbon_monoxide_poisoning", "bacterial_meningitis", "acute_pancreatitis", "acute_cholecystitis", "acute_appendicitis", "acute_diverticulitis", "pyelonephritis", "acute_pneumonia", "copd_exacerbation", "acute_heart_failure")
 
 # Default readings a monitor buffers locally while the network is
 # down, per bed, before the oldest drops off — ten minutes at
@@ -1782,6 +1783,55 @@ def validate_copd_exacerbation(copd_exacerbation):
         "recovery_rate": float(recovery_rate),
     }
 
+def validate_acute_heart_failure(acute_heart_failure):
+    """An acute-heart-failure config: ``{"drift": ..., "recovery_rate": ...}``.
+
+    ``drift`` is required: a map of vital to drift rate per
+    second (see :func:`validate_drift`) — how fast the
+    patient's true vitals move once a failing left ventricle floods the lungs with pulmonary oedema: the
+    respiratory rate climbs and the saturation falls
+    fastest as gas exchange fails, the heart rate and
+    the systolic and diastolic pressures climb with the
+    work of breathing and sympathetic drive, and the
+    temperature climbs slightly with sympathetic stress. ``recovery_rate`` is how
+    fast each vital's drift shrinks back toward zero
+    per second once diuretics, vasodilators, and oxygen settle the failure (default
+    the largest absolute drift rate) — a positive
+    finite number. A config with no drift does nothing
+    at all, so it is rejected. Which patient is
+    affected is not part of the config: any patient can
+    be in acute heart failure, so the event targets
+    beds directly, with no device flag to gate on.
+    """
+    if not isinstance(acute_heart_failure, dict):
+        raise ValueError(
+            "acute_heart_failure needs a "
+            "acute_heart_failure config, got %r"
+            % (acute_heart_failure,)
+        )
+    drift = validate_drift(
+        acute_heart_failure.get("drift")
+    )
+    recovery_rate = acute_heart_failure.get(
+        "recovery_rate", max(abs(r) for r in drift.values())
+    )
+    if (
+        not isinstance(recovery_rate, (int, float))
+        or isinstance(recovery_rate, bool)
+        or recovery_rate != recovery_rate
+        or recovery_rate in (float("inf"), float("-inf"))
+        or recovery_rate <= 0
+    ):
+        raise ValueError(
+            "acute_heart_failure: recovery_rate "
+            "must be a positive finite number, got %r"
+            % (recovery_rate,)
+        )
+    return {
+        "drift": drift,
+        "recovery_rate": float(recovery_rate),
+    }
+
 def validate_lab_delay(lab):
     """A lab-delay config: ``{"name": ..., "delay_s": ...}``.
 
@@ -2928,9 +2978,29 @@ class ChaosEvent:
     shrinks back toward zero at
     ``recovery_rate`` per second, the patient
     stabilising on treatment.
+    ``acute_heart_failure`` needs
+    ``acute_heart_failure`` (see
+    :func:`validate_acute_heart_failure`):
+    a failing left ventricle floods the lungs with pulmonary oedema for the window — so the
+    respiratory rate, heart rate, systolic and
+    diastolic pressures, and temperature climb,
+    and the saturation falls: their true vitals
+    move by the configured ``drift`` rates per
+    second while the acute heart failure lasts, so
+    the alarms, the NEWS2 score, trend alerts,
+    and escalations all respond exactly as they
+    would to a patient genuinely in acute heart failure, and a ``acute_heart_failure``
+    alarm raises while it is present. Any patient
+    can have it — there is no device to be on, so
+    no bed is exempt — and which patient is
+    affected is the event's target beds, not a
+    patient flag. Once diuretics, vasodilators, and oxygen settle it the drift
+    shrinks back toward zero at
+    ``recovery_rate`` per second, the patient
+    stabilising on treatment.
     """
 
-    def __init__(self, type, at, duration=None, bed=None, beds=None, med=None, drift=None, shortage=None, reason=None, oxygen=None, power=None, network=None, medication=None, pump=None, lab=None, ventilator=None, dialysis=None, cardiac_arrest=None, sepsis=None, anaphylaxis=None, hemorrhage=None, cold_exposure=None, heat_exposure=None, smoke_inhalation=None, opioid_overdose=None, pulmonary_embolism=None, stroke=None, hypoglycemia=None, hyperkalemia=None, status_epilepticus=None, diabetic_ketoacidosis=None, thyroid_storm=None, malignant_hyperthermia=None, tension_pneumothorax=None, adrenal_crisis=None, cardiogenic_shock=None, pericardial_tamponade=None, asthma_exacerbation=None, serotonin_syndrome=None, myocardial_infarction=None, aortic_dissection=None, carbon_monoxide_poisoning=None, bacterial_meningitis=None, acute_pancreatitis=None, acute_cholecystitis=None, acute_appendicitis=None, acute_diverticulitis=None, pyelonephritis=None, acute_pneumonia=None, copd_exacerbation=None):
+    def __init__(self, type, at, duration=None, bed=None, beds=None, med=None, drift=None, shortage=None, reason=None, oxygen=None, power=None, network=None, medication=None, pump=None, lab=None, ventilator=None, dialysis=None, cardiac_arrest=None, sepsis=None, anaphylaxis=None, hemorrhage=None, cold_exposure=None, heat_exposure=None, smoke_inhalation=None, opioid_overdose=None, pulmonary_embolism=None, stroke=None, hypoglycemia=None, hyperkalemia=None, status_epilepticus=None, diabetic_ketoacidosis=None, thyroid_storm=None, malignant_hyperthermia=None, tension_pneumothorax=None, adrenal_crisis=None, cardiogenic_shock=None, pericardial_tamponade=None, asthma_exacerbation=None, serotonin_syndrome=None, myocardial_infarction=None, aortic_dissection=None, carbon_monoxide_poisoning=None, bacterial_meningitis=None, acute_pancreatitis=None, acute_cholecystitis=None, acute_appendicitis=None, acute_diverticulitis=None, pyelonephritis=None, acute_pneumonia=None, copd_exacerbation=None, acute_heart_failure=None):
         if type not in VALID_TYPES:
             raise ValueError("unknown chaos type: %r" % type)
         if type == "stockout":
@@ -3095,6 +3165,12 @@ class ChaosEvent:
                     copd_exacerbation
                 )
             )
+        if type == "acute_heart_failure":
+            acute_heart_failure = (
+                validate_acute_heart_failure(
+                    acute_heart_failure
+                )
+            )
         if type == "sensor_drift":
             drift = validate_drift(drift)
         if type == "staff_shortage":
@@ -3163,6 +3239,7 @@ class ChaosEvent:
         self.pyelonephritis = pyelonephritis
         self.acute_pneumonia = acute_pneumonia
         self.copd_exacerbation = copd_exacerbation
+        self.acute_heart_failure = acute_heart_failure
         self.acute_cholecystitis = acute_cholecystitis
         self.serotonin_syndrome = serotonin_syndrome
 
@@ -5405,6 +5482,29 @@ class ChaosEngine:
                     m.copd_exacerbation_until = ev.end
                     m.copd_exacerbation_cfg = (
                         ev.copd_exacerbation
+                    )
+            elif ev.type == "acute_heart_failure":
+                # a failing left ventricle floods the lungs with pulmonary oedema
+                # for the window: breathing, heart
+                # rate, and pressures climb,
+                # saturation falls. The monitor
+                # holds the acute-heart-failure end
+                # and the config; the drift itself
+                # grows and recovers in the
+                # monitor tick (see
+                # Monitor._step_acute_heart_failure),
+                # with no device to gate on — any
+                # patient can have it, so every
+                # targeted bed drifts. An
+                # overlapping event only extends
+                # the window and refreshes the
+                # config, like the COPD exacerbation
+                # above.
+                for b in ev.targets(ward):
+                    m = ward.monitors[b]
+                    m.acute_heart_failure_until = ev.end
+                    m.acute_heart_failure_cfg = (
+                        ev.acute_heart_failure
                     )
             elif ev.type == "dropout":
                 for b in ev.targets(ward):

@@ -192,6 +192,7 @@ def summarize(path):
     last_pyelonephritis = None
     last_acute_pneumonia = None
     last_copd_exacerbation = None
+    last_acute_heart_failure = None
     last_acute_cholecystitis = None
     last_serotonin_syndrome = None
     last_partition = None
@@ -426,6 +427,12 @@ def summarize(path):
             ):
                 last_copd_exacerbation = obj[
                     "copd_exacerbation"
+                ]
+            if isinstance(
+                obj.get("acute_heart_failure"), dict
+            ):
+                last_acute_heart_failure = obj[
+                    "acute_heart_failure"
                 ]
             if isinstance(obj.get("partition"), dict):
                 last_partition = obj["partition"]
@@ -3046,6 +3053,38 @@ def summarize(path):
                 ),
             }
             if last_copd_exacerbation is not None
+            else None
+        ),
+        # acute-heart-failure totals from the last
+        # tick: how many beds have a patient
+        # in acute heart failure, how many
+        # are drifting, the largest drift per
+        # vital, and each drifting bed's drift — so a run's acute heart failure and its clinical cost are
+        # visible without replaying every tick.
+        "acute_heart_failure": (
+            {
+                "beds_affected": (
+                    last_acute_heart_failure[
+                        "beds_affected"
+                    ]
+                ),
+                "beds_drifting": (
+                    last_acute_heart_failure[
+                        "beds_drifting"
+                    ]
+                ),
+                "max_drift": last_acute_heart_failure[
+                    "max_drift"
+                ],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_acute_heart_failure[
+                        "beds"
+                    ]
+                    if b["drifting"]
+                },
+            }
+            if last_acute_heart_failure is not None
             else None
         ),
     }

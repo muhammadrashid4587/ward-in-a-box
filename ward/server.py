@@ -415,6 +415,14 @@ def make_handler(ward):
                     200,
                     ward.copd_exacerbation_summary(),
                 )
+            elif path == "/acute-heart-failure":
+                if ward.partitioned:
+                    self._send_json(503, {"error": "partitioned"})
+                    return
+                self._send_json(
+                    200,
+                    ward.acute_heart_failure_summary(),
+                )
             elif path == "/partition":
                 if ward.partitioned:
                     self._send_json(503, {"error": "partitioned"})
@@ -679,6 +687,9 @@ def make_handler(ward):
                         ),
                         "copd_exacerbation": (
                             ward.copd_exacerbation_summary()
+                        ),
+                        "acute_heart_failure": (
+                            ward.acute_heart_failure_summary()
                         ),
                         "partition": ward.partition_summary(),
                         "dropout": ward.dropout_summary(),
