@@ -1148,6 +1148,30 @@ class Monitor:
         self.acute_kidney_injury_until = None
         self.acute_kidney_injury_cfg = None
         self.acute_kidney_injury_drift = {}
+        # acute_liver_failure: the failing liver stops clearing
+        # toxins, ammonia, and lactate until
+        # ``acute_liver_failure_until`` (elapsed
+        # seconds), with ``acute_liver_failure_cfg``
+        # carrying the drift rates and the recovery
+        # rate. While it lasts the patient's true
+        # vitals drift by the configured rates —
+        # heart rate, respiratory rate, and temperature
+        # climbing, systolic and diastolic pressures
+        # and saturation falling — a real
+        # decompensation, not a sensor error. Held in
+        # ``acute_liver_failure_drift`` per vital.
+        # Once liver support, correcting
+        # electrolytes, and treating the cause settle
+        # it the drift shrinks back toward zero at
+        # the recovery rate. Only vitals with a
+        # non-zero drift are listed. The drift feeds
+        # the alarms and the NEWS2 score like the
+        # acute-kidney-injury drift, and it is
+        # cleared on a new admission. No device
+        # gates it.
+        self.acute_liver_failure_until = None
+        self.acute_liver_failure_cfg = None
+        self.acute_liver_failure_drift = {}
         # rhabdomyolysis: broken-down muscle releases
         # myoglobin, potassium, and acid until
         # ``rhabdomyolysis_until`` (elapsed
@@ -2829,6 +2853,41 @@ class Monitor:
             ),
         }
 
+    def acute_liver_failure_detail(self, now):
+        """Per-bed acute_liver_failure state as plain JSON data.
+
+        ``acute_liver_failure_active`` is True while a
+        patient has acute_liver_failure, with when
+        liver support, correcting
+        electrolytes, and treating the cause end
+        the window; ``drift`` is how far each
+        vital has moved from the patient's walked
+        vitals from the acute_liver_failure, and
+        ``drifting`` is True while any vital is
+        off — including after the acute_liver_failure
+        settles, while the patient is still
+        stabilising.
+        """
+        active = (
+            self.acute_liver_failure_until is not None
+            and now < self.acute_liver_failure_until
+        )
+        return {
+            "bed": self.bed_id,
+            "admitted": self.admitted,
+            "acute_liver_failure_active": active,
+            "acute_liver_failure_until": (
+                self.acute_liver_failure_until
+                if active else None
+            ),
+            "drift": dict(
+                self.acute_liver_failure_drift
+            ),
+            "drifting": bool(
+                self.acute_liver_failure_drift
+            ),
+        }
+
     def rhabdomyolysis_detail(self, now):
         """Per-bed rhabdomyolysis state as plain JSON data.
 
@@ -3188,6 +3247,7 @@ class Monitor:
         self.alcohol_withdrawal_drift = {}
         self.bowel_obstruction_drift = {}
         self.acute_kidney_injury_drift = {}
+        self.acute_liver_failure_drift = {}
         self.rhabdomyolysis_drift = {}
         self.acute_cholecystitis_drift = {}
         self.power_went_dark = False
@@ -5423,6 +5483,65 @@ class Monitor:
                         vital
                     ] = round(drift + step, 3)
 
+    def _step_acute_liver_failure(self, now, dt=1.0):
+        """Grow or recover the acute_liver_failure drift.
+
+        Any patient can develop acute_liver_failure
+        when the failing liver stops clearing toxins,
+        ammonia, and lactate, so no device gates on:
+        while it lasts, each configured vital drifts
+        by its rate per second — a real
+        decompensation, not a sensor error, so the
+        alarms and the NEWS2 score see it exactly
+        like a patient genuinely with
+        acute_liver_failure. Once liver support,
+        correcting electrolytes, and treating the
+        cause settle it the drift shrinks by the
+        event's
+        ``recovery_rate`` per second until the
+        patient is back to their walked vitals. The
+        drift is pure arithmetic on dt — no RNG — so
+        a seeded run reproduces it exactly.
+        """
+        if self.acute_liver_failure_cfg is None:
+            return
+        cfg = self.acute_liver_failure_cfg
+        active = (
+            self.acute_liver_failure_until is not None
+            and now < self.acute_liver_failure_until
+        )
+        if active:
+            for vital, rate in cfg["drift"].items():
+                self.acute_liver_failure_drift[vital] = (
+                    round(
+                        self.acute_liver_failure_drift.get(
+                            vital, 0.0
+                        )
+                        + rate * dt,
+                        3,
+                    )
+                )
+        elif self.acute_liver_failure_drift:
+            step = cfg["recovery_rate"] * dt
+            for vital in list(
+                self.acute_liver_failure_drift
+            ):
+                drift = self.acute_liver_failure_drift[
+                    vital
+                ]
+                if abs(drift) <= step:
+                    self.acute_liver_failure_drift.pop(
+                        vital, None
+                    )
+                elif drift > 0:
+                    self.acute_liver_failure_drift[
+                        vital
+                    ] = round(drift - step, 3)
+                else:
+                    self.acute_liver_failure_drift[
+                        vital
+                    ] = round(drift + step, 3)
+
     def _step_rhabdomyolysis(self, now, dt=1.0):
         """Grow or recover the rhabdomyolysis drift.
 
@@ -5652,6 +5771,9 @@ class Monitor:
                 key, 0.0
             )
             v += self.acute_kidney_injury_drift.get(
+                key, 0.0
+            )
+            v += self.acute_liver_failure_drift.get(
                 key, 0.0
             )
             v += self.rhabdomyolysis_drift.get(
@@ -6140,6 +6262,15 @@ class Monitor:
         # fast. Any patient can develop it.
         self._step_acute_kidney_injury(now, dt)
 
+        # Acute liver failure takes hold before the
+        # reading is built, so this tick's reading,
+        # alarms, and NEWS2 score already carry the
+        # drift — and a patient whose liver failure settles
+        # on liver support, correcting
+        # electrolytes, and treating the cause climbs back just as
+        # fast. Any patient can develop it.
+        self._step_acute_liver_failure(now, dt)
+
         # Rhabdomyolysis takes hold before the
         # reading is built, so this tick's reading,
         # alarms, and NEWS2 score already carry the
@@ -6291,6 +6422,9 @@ class Monitor:
             ),
             "acute_kidney_injury_drift": dict(
                 self.acute_kidney_injury_drift
+            ),
+            "acute_liver_failure_drift": dict(
+                self.acute_liver_failure_drift
             ),
             "rhabdomyolysis_drift": dict(
                 self.rhabdomyolysis_drift
@@ -6854,6 +6988,20 @@ class Monitor:
             # alarm on its own).
             reading["alarms"] = reading["alarms"] + [
                 "acute_kidney_injury"
+            ]
+        if (
+            self.acute_liver_failure_until is not None
+            and now < self.acute_liver_failure_until
+        ):
+            # Acute liver failure raises an alarm
+            # until liver support, correcting
+            # electrolytes, and treating the cause settle
+            # it — the acute_liver_failure itself, not the drift
+            # it causes (the climbing respiratory
+            # rate trips the separate tachypnea
+            # alarm on its own).
+            reading["alarms"] = reading["alarms"] + [
+                "acute_liver_failure"
             ]
         if (
             self.rhabdomyolysis_until is not None

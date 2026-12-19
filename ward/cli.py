@@ -298,6 +298,9 @@ def load_scenario(path):
                     acute_kidney_injury=ev.get(
                         "acute_kidney_injury"
                     ),
+                    acute_liver_failure=ev.get(
+                        "acute_liver_failure"
+                    ),
                     rhabdomyolysis=ev.get(
                         "rhabdomyolysis"
                     ),

@@ -196,6 +196,7 @@ def summarize(path):
     last_alcohol_withdrawal = None
     last_bowel_obstruction = None
     last_acute_kidney_injury = None
+    last_acute_liver_failure = None
     last_rhabdomyolysis = None
     last_acute_cholecystitis = None
     last_serotonin_syndrome = None
@@ -455,6 +456,12 @@ def summarize(path):
             ):
                 last_acute_kidney_injury = obj[
                     "acute_kidney_injury"
+                ]
+            if isinstance(
+                obj.get("acute_liver_failure"), dict
+            ):
+                last_acute_liver_failure = obj[
+                    "acute_liver_failure"
                 ]
             if isinstance(
                 obj.get("rhabdomyolysis"), dict
@@ -3301,6 +3308,39 @@ def summarize(path):
                 ),
             }
             if last_acute_kidney_injury is not None
+            else None
+        ),
+        # acute_liver_failure totals from the last
+        # tick: how many beds have a patient with
+        # acute_liver_failure, how many are drifting,
+        # the largest drift per vital, and each
+        # drifting bed's drift — so a run's
+        # acute_liver_failure and its clinical cost are
+        # visible without replaying every tick.
+        "acute_liver_failure": (
+            {
+                "beds_affected": (
+                    last_acute_liver_failure[
+                        "beds_affected"
+                    ]
+                ),
+                "beds_drifting": (
+                    last_acute_liver_failure[
+                        "beds_drifting"
+                    ]
+                ),
+                "max_drift": last_acute_liver_failure[
+                    "max_drift"
+                ],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_acute_liver_failure[
+                        "beds"
+                    ]
+                    if b["drifting"]
+                },
+            }
+            if last_acute_liver_failure is not None
             else None
         ),
         # rhabdomyolysis totals from the last
