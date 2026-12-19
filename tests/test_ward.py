@@ -71,6 +71,7 @@ from ward.alert_hooks import (
     validate_acute_pneumonia_hooks,
     validate_copd_exacerbation_hooks,
     validate_acute_heart_failure_hooks,
+    validate_alcohol_withdrawal_hooks,
     validate_staff_shortage_hooks,
     validate_stale_hooks,
     validate_trend_alert_hooks,
@@ -51829,6 +51830,12 @@ class TestAlcoholWithdrawal(unittest.TestCase):
                 "beds_drifting": 1,
                 "max_drift": drift,
                 "beds": {"0": drift},
+                "event_count": 1,
+                "alcohol_withdrawal_hooks": {
+                    "configured": False, "invoked": 0,
+                    "failed": 0, "retries": 0,
+                    "delivered": 0,
+                },
             },
         )
 
@@ -51885,3 +51892,403 @@ class TestAlcoholWithdrawal(unittest.TestCase):
             [{"alarm": "alcohol_withdrawal",
               "raised_t": 5.0, "cleared_t": 60.0}],
         )
+
+
+class TestAlcoholWithdrawalHooks(unittest.TestCase):
+    # Alcohol-withdrawal hooks: a patient
+    # in alcohol withdrawal or
+    # benzodiazepines and supportive
+    # care settling the alcohol
+    # withdrawal fires the ward's
+    # alcohol_withdrawal_hooks, the same
+    # webhook/callback machinery as the NEWS2
+    # hooks, so something outside the ward hears
+    # a patient in alcohol withdrawal and
+    # stabilise once it settles. A callback can
+    # use the start to page the team: the
+    # patient is in alcohol withdrawal now, and
+    # they will keep drifting until it settles.
+    ALCOHOL_WITHDRAWAL = {
+        "drift": {"heart_rate": 0.55, "resp_rate": 0.22,
+                  "spo2": -0.05, "systolic": 0.34,
+                  "diastolic": 0.2,
+                  "temperature": 0.012},
+        "recovery_rate": 0.55,
+    }
+
+    def _alcohol_withdrawal_hook_ward(self, hooks=None):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "alcohol_withdrawal",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    alcohol_withdrawal=(
+                        self.ALCOHOL_WITHDRAWAL
+                    ),
+                )
+            ],
+            seed=42,
+            alcohol_withdrawal_hooks=hooks,
+        )
+
+    def test_validate_alcohol_withdrawal_hooks(self):
+        hooks = validate_alcohol_withdrawal_hooks(None)
+        self.assertIsInstance(hooks, TrendAlertHooks)
+        self.assertFalse(hooks.configured)
+        self.assertEqual(hooks.kind, "alcohol_withdrawal")
+        custom = validate_alcohol_withdrawal_hooks(
+            {"webhook_url": "https://example.invalid/hooks",
+             "timeout_s": 2}
+        )
+        self.assertTrue(custom.configured)
+        self.assertEqual(custom.kind, "alcohol_withdrawal")
+        self.assertEqual(custom.timeout_s, 2.0)
+        seen = []
+        append = seen.append
+        cb = validate_alcohol_withdrawal_hooks(
+            {"callback": append}
+        )
+        self.assertTrue(cb.configured)
+        self.assertIs(cb.callback, append)
+        with self.assertRaises(ValueError):
+            validate_alcohol_withdrawal_hooks(
+                {"webhook_url": "ftp://x/hooks"}
+            )
+        with self.assertRaises(ValueError):
+            validate_alcohol_withdrawal_hooks(
+                {"callback": "not callable"}
+            )
+        with self.assertRaises(ValueError):
+            validate_alcohol_withdrawal_hooks(
+                {"timeout_s": 0}
+            )
+        with self.assertRaises(ValueError):
+            validate_alcohol_withdrawal_hooks(
+                {"url": "http://x/hooks"}
+            )
+        with self.assertRaises(ValueError):
+            validate_alcohol_withdrawal_hooks(
+                "http://x/hooks"
+            )
+
+    def test_hooks_off_by_default(self):
+        # No hooks configured: the patient is still
+        # in alcohol withdrawal and
+        # the alcohol withdrawal still settles,
+        # and each event is recorded with no hook
+        # invoked.
+        ward = self._alcohol_withdrawal_hook_ward()
+        self.assertFalse(
+            ward.alcohol_withdrawal_hooks.configured
+        )
+        for _ in range(65):
+            ward.tick()
+        summary = ward.alcohol_withdrawal_summary()
+        self.assertEqual(summary["event_count"], 2)
+        self.assertEqual(
+            [(e["event"], e["t"]) for e in summary["events"]],
+            [
+                ("alcohol_withdrawal_started", 5.0),
+                ("alcohol_withdrawal_ended", 60.0),
+            ],
+        )
+        for event in summary["events"]:
+            self.assertFalse(event["hook_invoked"])
+            self.assertEqual(event["hook_errors"], [])
+            self.assertEqual(event["hook_retries"], 0)
+            self.assertEqual(
+                event["hook_final_status"], "not_invoked"
+            )
+        self.assertEqual(
+            summary["alcohol_withdrawal_hooks"],
+            {"configured": False, "invoked": 0, "failed": 0,
+             "retries": 0, "delivered": 0},
+        )
+        self.assertEqual(
+            ward.snapshot()["alcohol_withdrawal"][
+                "event_count"
+            ],
+            2,
+        )
+
+    def test_callback_hook_fires_for_start_and_end(self):
+        seen = []
+        ward = self._alcohol_withdrawal_hook_ward(
+            {"callback": seen.append}
+        )
+        self.assertTrue(
+            ward.alcohol_withdrawal_hooks.configured
+        )
+        snap = None
+        for _ in range(65):
+            snap = ward.tick()
+        # Two events over the run: the alcohol withdrawal
+        # starts at 5 s and settles at 60 s. The vitals
+        # drift every tick in between, but the event
+        # fires once on start and once on end, not once
+        # a tick.
+        self.assertEqual(
+            [(p["event"], p["t"]) for p in seen],
+            [
+                ("alcohol_withdrawal_started", 5.0),
+                ("alcohol_withdrawal_ended", 60.0),
+            ],
+        )
+        start, end = seen
+        self.assertEqual(
+            {k: v for k, v in start.items()
+             if k not in ("hook_retries", "hook_final_status")},
+            {
+                "event": "alcohol_withdrawal_started",
+                "t": 5.0,
+                "at": 5.0,
+                "ends": 60.0,
+                "duration": 55,
+                "beds": [0],
+                "alcohol_withdrawal": (
+                    self.ALCOHOL_WITHDRAWAL
+                ),
+            },
+        )
+        self.assertEqual(
+            end["event"], "alcohol_withdrawal_ended"
+        )
+        self.assertEqual(end["t"], 60.0)
+        self.assertEqual(end["beds"], [0])
+        self.assertEqual(
+            end["alcohol_withdrawal"],
+            self.ALCOHOL_WITHDRAWAL,
+        )
+        summary = ward.alcohol_withdrawal_summary()
+        self.assertEqual(summary["event_count"], 2)
+        for event in summary["events"]:
+            self.assertTrue(event["hook_invoked"])
+            self.assertEqual(event["hook_errors"], [])
+            self.assertEqual(
+                event["hook_final_status"], "delivered"
+            )
+        self.assertEqual(
+            summary["alcohol_withdrawal_hooks"],
+            {"configured": True, "invoked": 2, "failed": 0,
+             "retries": 0, "delivered": 2},
+        )
+        # The alcohol withdrawal really ran: at the end of
+        # the run the patient is stabilising and
+        # no bed still is in alcohol withdrawal.
+        self.assertEqual(summary["beds_affected"], 0)
+        self.assertFalse(
+            snap["alcohol_withdrawal"]["beds"][0][
+                "alcohol_withdrawal_active"
+            ]
+        )
+
+    def test_start_and_end_fire_again_for_a_second_window(self):
+        seen = []
+        ward = Ward(
+            beds=1,
+            profiles=["stable"],
+            chaos=[
+                ChaosEvent(
+                    "alcohol_withdrawal", at=5,
+                    duration=10, bed=0,
+                    alcohol_withdrawal=(
+                        self.ALCOHOL_WITHDRAWAL
+                    ),
+                ),
+                ChaosEvent(
+                    "alcohol_withdrawal", at=30,
+                    duration=10, bed=0,
+                    alcohol_withdrawal=(
+                        self.ALCOHOL_WITHDRAWAL
+                    ),
+                ),
+            ],
+            seed=42,
+            alcohol_withdrawal_hooks={
+                "callback": seen.append
+            },
+        )
+        for _ in range(45):
+            ward.tick()
+        self.assertEqual(
+            [(p["event"], p["t"]) for p in seen],
+            [
+                ("alcohol_withdrawal_started", 5.0),
+                ("alcohol_withdrawal_ended", 15.0),
+                ("alcohol_withdrawal_started", 30.0),
+                ("alcohol_withdrawal_ended", 40.0),
+            ],
+        )
+        self.assertEqual(
+            ward.alcohol_withdrawal_summary()[
+                "alcohol_withdrawal_hooks"
+            ],
+            {"configured": True, "invoked": 4, "failed": 0,
+             "retries": 0, "delivered": 4},
+        )
+
+    def test_callback_failure_is_not_fatal(self):
+        def boom(payload):
+            raise ValueError("alcohol withdrawal team is down")
+
+        ward = self._alcohol_withdrawal_hook_ward(
+            {"callback": boom}
+        )
+        for _ in range(5):
+            ward.tick()  # t=5: window opens, hook raises
+        snap = ward.tick()  # t=6: tick still completes
+        self.assertIn(
+            "alcohol_withdrawal", snap["beds"][0]["alarms"]
+        )
+        event = ward.alcohol_withdrawal_summary()[
+            "events"
+        ][0]
+        self.assertEqual(
+            event["event"], "alcohol_withdrawal_started"
+        )
+        self.assertTrue(event["hook_invoked"])
+        self.assertEqual(
+            event["hook_errors"], ["alcohol withdrawal team is down"]
+        )
+        self.assertEqual(event["hook_final_status"], "failed")
+        summary = ward.alcohol_withdrawal_summary()[
+            "alcohol_withdrawal_hooks"
+        ]
+        self.assertEqual(summary["invoked"], 1)
+        self.assertEqual(summary["failed"], 1)
+
+    def test_webhook_posts_to_stub_server(self):
+        server, port, received = capture_server()
+        try:
+            ward = self._alcohol_withdrawal_hook_ward(
+                {"webhook_url":
+                 "http://127.0.0.1:%d/hooks" % port}
+            )
+            for _ in range(65):
+                ward.tick()
+            self.assertTrue(
+                ward.alcohol_withdrawal_hooks.wait(timeout=5)
+            )
+            self.assertEqual(len(received), 2)
+            payloads = sorted(
+                (json.loads(r[2]) for r in received),
+                key=lambda p: p["t"],
+            )
+            self.assertEqual(
+                [(p["event"], p["t"]) for p in payloads],
+                [
+                    ("alcohol_withdrawal_started", 5.0),
+                    ("alcohol_withdrawal_ended", 60.0),
+                ],
+            )
+            path, content_type, body = received[0]
+            self.assertEqual(path, "/hooks")
+            self.assertEqual(content_type, "application/json")
+            start = payloads[0]
+            self.assertEqual(start["beds"], [0])
+            self.assertEqual(
+                start["alcohol_withdrawal"],
+                self.ALCOHOL_WITHDRAWAL,
+            )
+            summary = ward.alcohol_withdrawal_summary()
+            self.assertEqual(
+                summary["alcohol_withdrawal_hooks"],
+                {"configured": True, "invoked": 2,
+                 "failed": 0, "retries": 0, "delivered": 2},
+            )
+            # GET endpoint carries the same totals.
+            http_server, http_port = serve_in_thread(ward)
+            try:
+                status, body = get(
+                    http_port,
+                    "/alcohol-withdrawal",
+                )
+                self.assertEqual(status, 200)
+                payload = json.loads(body)
+                self.assertEqual(payload["event_count"], 2)
+                self.assertEqual(
+                    payload["alcohol_withdrawal_hooks"],
+                    summary["alcohol_withdrawal_hooks"],
+                )
+            finally:
+                http_server.shutdown()
+                http_server.server_close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_scenario_alcohol_withdrawal_hooks(self):
+        cfg = load_scenario(
+            os.path.join(
+                HERE, "..", "scenarios",
+                "alcohol-withdrawal-hooks.json",
+            )
+        )
+        self.assertTrue(
+            cfg["alcohol_withdrawal_hooks"].configured
+        )
+        server, port, received = capture_server()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        try:
+            cfg["alcohol_withdrawal_hooks"] = (
+                validate_alcohol_withdrawal_hooks(
+                    {"webhook_url":
+                     "http://127.0.0.1:%d/hooks" % port}
+                )
+            )
+            ward = build_ward(cfg, seed=42)
+            with Recorder(
+                path, ward.beds, ward.rate_hz, seed=42
+            ) as rec:
+                ward.recorder = rec
+                for _ in range(65):
+                    snap = ward.tick()
+            self.assertTrue(
+                ward.alcohol_withdrawal_hooks.wait(timeout=5)
+            )
+            self.assertEqual(len(received), 2)
+            payloads = sorted(
+                (json.loads(r[2]) for r in received),
+                key=lambda p: p["t"],
+            )
+            self.assertEqual(
+                [(p["event"], p["t"], p.get("bed"))
+                 for p in payloads],
+                [
+                    ("alcohol_withdrawal_started", 5.0, None),
+                    ("alcohol_withdrawal_ended", 60.0, None),
+                ],
+            )
+            for event in snap["alcohol_withdrawal"][
+                "events"
+            ]:
+                self.assertTrue(event["hook_invoked"])
+            summary = ward.alcohol_withdrawal_summary()
+            self.assertEqual(summary["event_count"], 2)
+            self.assertEqual(
+                summary["alcohol_withdrawal_hooks"],
+                {"configured": True, "invoked": 2,
+                 "failed": 0, "retries": 0, "delivered": 2},
+            )
+            run = summarize(path)
+            self.assertEqual(
+                run["alcohol_withdrawal"]["event_count"], 2
+            )
+            self.assertTrue(
+                run["alcohol_withdrawal"][
+                    "alcohol_withdrawal_hooks"
+                ]["configured"]
+            )
+            self.assertEqual(
+                run["alcohol_withdrawal"][
+                    "alcohol_withdrawal_hooks"
+                ]["invoked"],
+                2,
+            )
+        finally:
+            server.shutdown()
+            server.server_close()

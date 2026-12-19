@@ -192,14 +192,19 @@ flooding the lungs with pulmonary oedema in acute
 heart failure or diuretics, vasodilators, and
 oxygen settling it again — acute heart failure
 starting or ending — fires the ward's
-``acute_heart_failure_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+``acute_heart_failure_hooks``; abrupt abstinence
+unleashing a sympathetic surge in alcohol
+withdrawal or benzodiazepines and supportive
+care settling it again — alcohol withdrawal
+starting or ending — fires the ward's
+``alcohol_withdrawal_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All fifty-seven share
+All fifty-eight share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -1070,6 +1075,22 @@ def validate_acute_heart_failure_hooks(value):
     return _validate_hooks(
         value, "acute_heart_failure",
         "acute_heart_failure_hooks",
+    )
+
+
+def validate_alcohol_withdrawal_hooks(value):
+    """Normalize an alcohol-withdrawal hook config (see
+    :func:`_validate_hooks`).
+
+    Fires when alcohol withdrawal starts or ends —
+    when abrupt abstinence unleashes a sympathetic
+    surge and when benzodiazepines and supportive
+    care settle the alcohol withdrawal again —
+    rather than when a NEWS2 event fires.
+    """
+    return _validate_hooks(
+        value, "alcohol_withdrawal",
+        "alcohol_withdrawal_hooks",
     )
 
 
