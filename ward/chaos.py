@@ -4428,6 +4428,15 @@ class ChaosEngine:
         # is a new event, so it fires again.
         self._myxedema_coma_started = set()
         self._myxedema_coma_ended = set()
+        # Acute-respiratory-distress-syndrome
+        # events fire their start hook once, on
+        # the first tick inside the window, and
+        # their end hook once, on the first tick
+        # after it — a second acute respiratory
+        # distress syndrome window on the same
+        # beds is a new event, so it fires again.
+        self._acute_respiratory_distress_syndrome_started = set()
+        self._acute_respiratory_distress_syndrome_ended = set()
 
     def stockouts(self, ward, now):
         """Active pharmacy stockouts: ``{bed_id: {med, ...}}``.
@@ -5691,6 +5700,36 @@ class ChaosEngine:
                 ):
                     self._myxedema_coma_ended.add(id(ev))
                     ward._myxedema_coma_ended(ev, now)
+            # Acute respiratory distress syndrome:
+            # the start hook fires once, on the
+            # first tick inside the window, and the
+            # end hook once, on the first tick after
+            # it — so scenario code hears the acute
+            # respiratory distress syndrome start
+            # and lung-protective ventilation, PEEP,
+            # prone positioning, and treating the
+            # underlying cause settling the acute
+            # respiratory distress syndrome exactly
+            # once per event, even across a run that
+            # ticks past the end. The check runs
+            # before the active gate below, so an
+            # end is caught on the tick the window
+            # closes. An
+            # acute-respiratory-distress-syndrome
+            # window is per-bed, so the payload
+            # names the beds the event covers, not
+            # the whole ward.
+            if ev.type == "acute_respiratory_distress_syndrome":
+                if ev.active(now):
+                    if id(ev) not in self._acute_respiratory_distress_syndrome_started:
+                        self._acute_respiratory_distress_syndrome_started.add(id(ev))
+                        ward._acute_respiratory_distress_syndrome_started(ev, now)
+                elif (
+                    id(ev) in self._acute_respiratory_distress_syndrome_started
+                    and id(ev) not in self._acute_respiratory_distress_syndrome_ended
+                ):
+                    self._acute_respiratory_distress_syndrome_ended.add(id(ev))
+                    ward._acute_respiratory_distress_syndrome_ended(ev, now)
             # Staff shortage: the start hook fires once, on the
             # first tick inside the window, and the end hook
             # once, on the first tick after it — so scenario

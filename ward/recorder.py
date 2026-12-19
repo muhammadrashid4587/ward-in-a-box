@@ -3567,7 +3567,13 @@ def summarize(path):
         # acute_respiratory_distress_syndrome, how
         # many are drifting, the largest drift
         # per vital, and each drifting bed's
-        # drift — so a run's
+        # drift — plus how many
+        # acute-respiratory-distress-syndrome hook
+        # events fired this run, and whether the
+        # acute-respiratory-distress-syndrome hooks
+        # are configured and how many hook
+        # deliveries were invoked, failed,
+        # retried, and delivered — so a run's
         # acute_respiratory_distress_syndrome and its
         # clinical cost are visible without
         # replaying every tick.
@@ -3593,6 +3599,23 @@ def summarize(path):
                     ]
                     if b["drifting"]
                 },
+                "event_count": (
+                    last_acute_respiratory_distress_syndrome.get(
+                        "event_count", 0
+                    )
+                ),
+                "acute_respiratory_distress_syndrome_hooks": (
+                    last_acute_respiratory_distress_syndrome.get(
+                        "acute_respiratory_distress_syndrome_hooks",
+                        {
+                            "configured": False,
+                            "invoked": 0,
+                            "failed": 0,
+                            "retries": 0,
+                            "delivered": 0,
+                        },
+                    )
+                ),
             }
             if last_acute_respiratory_distress_syndrome is not None
             else None

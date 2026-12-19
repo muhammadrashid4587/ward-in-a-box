@@ -239,14 +239,22 @@ levothyroxine, hydrocortisone, passive
 rewarming, and ventilatory support settling
 it again — myxedema coma starting or ending
 — fires the ward's
-``myxedema_coma_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+``myxedema_coma_hooks``; inflamed,
+fluid-filled alveoli impair gas exchange in
+acute respiratory distress syndrome or
+lung-protective ventilation, PEEP, prone
+positioning, and treating the underlying
+cause settling it again — acute respiratory
+distress syndrome starting or ending —
+fires the ward's
+``acute_respiratory_distress_syndrome_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All sixty-five share
+All sixty-six share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -1254,6 +1262,25 @@ def validate_myxedema_coma_hooks(value):
     return _validate_hooks(
         value, "myxedema_coma",
         "myxedema_coma_hooks",
+    )
+
+
+def validate_acute_respiratory_distress_syndrome_hooks(value):
+    """Normalize an acute-respiratory-distress-syndrome
+    hook config (see :func:`_validate_hooks`).
+
+    Fires when acute respiratory distress
+    syndrome starts or ends — when inflamed,
+    fluid-filled alveoli impair gas exchange
+    and when lung-protective ventilation,
+    PEEP, prone positioning, and treating
+    the underlying cause settle the acute
+    respiratory distress syndrome again —
+    rather than when a NEWS2 event fires.
+    """
+    return _validate_hooks(
+        value, "acute_respiratory_distress_syndrome",
+        "acute_respiratory_distress_syndrome_hooks",
     )
 
 
