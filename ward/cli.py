@@ -64,6 +64,7 @@ from .alert_hooks import (
     validate_toxic_shock_syndrome_hooks,
     validate_myxedema_coma_hooks,
     validate_acute_respiratory_distress_syndrome_hooks,
+    validate_hypertensive_emergency_hooks,
     validate_staff_shortage_hooks,
     validate_stale_hooks,
     validate_trend_alert_hooks,
@@ -1368,6 +1369,24 @@ def load_scenario(path):
             raise ValueError(
                 "acute_respiratory_distress_syndrome_hooks: %s" % e
             )
+    hypertensive_emergency_hooks = None
+    if "hypertensive_emergency_hooks" in data:
+        if not isinstance(
+            data["hypertensive_emergency_hooks"], dict
+        ):
+            raise ValueError(
+                "hypertensive_emergency_hooks must be an object"
+            )
+        try:
+            hypertensive_emergency_hooks = (
+                validate_hypertensive_emergency_hooks(
+                    data["hypertensive_emergency_hooks"]
+                )
+            )
+        except ValueError as e:
+            raise ValueError(
+                "hypertensive_emergency_hooks: %s" % e
+            )
     staff_shortage_hooks = None
     if "staff_shortage_hooks" in data:
         if not isinstance(data["staff_shortage_hooks"], dict):
@@ -1506,6 +1525,7 @@ def load_scenario(path):
         "toxic_shock_syndrome_hooks": toxic_shock_syndrome_hooks,
         "myxedema_coma_hooks": myxedema_coma_hooks,
         "acute_respiratory_distress_syndrome_hooks": acute_respiratory_distress_syndrome_hooks,
+        "hypertensive_emergency_hooks": hypertensive_emergency_hooks,
         "staff_shortage_hooks": staff_shortage_hooks,
         "partition_hooks": partition_hooks,
         "dropout_hooks": dropout_hooks,
@@ -1680,6 +1700,9 @@ def build_ward(cfg, seed=None, recorder=None):
         ),
         acute_respiratory_distress_syndrome_hooks=cfg.get(
             "acute_respiratory_distress_syndrome_hooks"
+        ),
+        hypertensive_emergency_hooks=cfg.get(
+            "hypertensive_emergency_hooks"
         ),
         staff_shortage_hooks=cfg.get(
             "staff_shortage_hooks"

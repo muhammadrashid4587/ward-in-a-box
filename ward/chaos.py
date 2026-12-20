@@ -4526,6 +4526,15 @@ class ChaosEngine:
         # beds is a new event, so it fires again.
         self._acute_respiratory_distress_syndrome_started = set()
         self._acute_respiratory_distress_syndrome_ended = set()
+        # Hypertensive-emergency events fire
+        # their start hook once, on the first
+        # tick inside the window, and their end
+        # hook once, on the first tick after it
+        # — a second hypertensive emergency
+        # window on the same beds is a new
+        # event, so it fires again.
+        self._hypertensive_emergency_started = set()
+        self._hypertensive_emergency_ended = set()
 
     def stockouts(self, ward, now):
         """Active pharmacy stockouts: ``{bed_id: {med, ...}}``.
@@ -5819,6 +5828,36 @@ class ChaosEngine:
                 ):
                     self._acute_respiratory_distress_syndrome_ended.add(id(ev))
                     ward._acute_respiratory_distress_syndrome_ended(ev, now)
+            # Hypertensive emergency: the start
+            # hook fires once, on the first tick
+            # inside the window, and the end hook
+            # once, on the first tick after it —
+            # so scenario code hears the
+            # hypertensive emergency start and a
+            # controlled IV antihypertensive
+            # infusion, arterial-line monitoring,
+            # and treating the underlying cause
+            # settling the hypertensive emergency
+            # exactly once per event, even across
+            # a run that ticks past the end. The
+            # check runs before the active gate
+            # below, so an end is caught on the
+            # tick the window closes. A
+            # hypertensive-emergency window is
+            # per-bed, so the payload names the
+            # beds the event covers, not the
+            # whole ward.
+            if ev.type == "hypertensive_emergency":
+                if ev.active(now):
+                    if id(ev) not in self._hypertensive_emergency_started:
+                        self._hypertensive_emergency_started.add(id(ev))
+                        ward._hypertensive_emergency_started(ev, now)
+                elif (
+                    id(ev) in self._hypertensive_emergency_started
+                    and id(ev) not in self._hypertensive_emergency_ended
+                ):
+                    self._hypertensive_emergency_ended.add(id(ev))
+                    ward._hypertensive_emergency_ended(ev, now)
             # Staff shortage: the start hook fires once, on the
             # first tick inside the window, and the end hook
             # once, on the first tick after it — so scenario

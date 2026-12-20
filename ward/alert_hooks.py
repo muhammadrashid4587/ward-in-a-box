@@ -247,14 +247,21 @@ positioning, and treating the underlying
 cause settling it again — acute respiratory
 distress syndrome starting or ending —
 fires the ward's
-``acute_respiratory_distress_syndrome_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+``acute_respiratory_distress_syndrome_hooks``; blood pressure
+surges past autoregulation in hypertensive
+emergency or a controlled IV
+antihypertensive infusion, arterial-line
+monitoring, and treating the underlying
+cause settling it again — hypertensive
+emergency starting or ending — fires the
+ward's ``hypertensive_emergency_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All sixty-six share
+All sixty-seven share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -1281,6 +1288,25 @@ def validate_acute_respiratory_distress_syndrome_hooks(value):
     return _validate_hooks(
         value, "acute_respiratory_distress_syndrome",
         "acute_respiratory_distress_syndrome_hooks",
+    )
+
+
+def validate_hypertensive_emergency_hooks(value):
+    """Normalize a hypertensive-emergency hook
+    config (see :func:`_validate_hooks`).
+
+    Fires when hypertensive emergency starts
+    or ends — when blood pressure surges past
+    autoregulation and when a controlled IV
+    antihypertensive infusion, arterial-line
+    monitoring, and treating the underlying
+    cause settle the hypertensive emergency
+    again — rather than when a NEWS2 event
+    fires.
+    """
+    return _validate_hooks(
+        value, "hypertensive_emergency",
+        "hypertensive_emergency_hooks",
     )
 
 
