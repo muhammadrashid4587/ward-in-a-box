@@ -495,6 +495,14 @@ def make_handler(ward):
                     200,
                     ward.hypertensive_emergency_summary(),
                 )
+            elif path == "/neuroleptic-malignant-syndrome":
+                if ward.partitioned:
+                    self._send_json(503, {"error": "partitioned"})
+                    return
+                self._send_json(
+                    200,
+                    ward.neuroleptic_malignant_syndrome_summary(),
+                )
             elif path == "/rhabdomyolysis":
                 if ward.partitioned:
                     self._send_json(503, {"error": "partitioned"})
@@ -797,6 +805,9 @@ def make_handler(ward):
                         ),
                         "hypertensive_emergency": (
                             ward.hypertensive_emergency_summary()
+                        ),
+                        "neuroleptic_malignant_syndrome": (
+                            ward.neuroleptic_malignant_syndrome_summary()
                         ),
                         "rhabdomyolysis": (
                             ward.rhabdomyolysis_summary()

@@ -162,6 +162,11 @@ patient's blood pressure until their
 systolic and diastolic pressures, heart
 rate, breathing, and temperature climb
 and their saturation falls,
+neuroleptic malignant syndrome that locks
+a patient's muscles rigid until their
+temperature, heart rate, breathing, and
+blood pressure climb and their saturation
+falls,
 rhabdomyolysis that breaks down muscle until
 a patient's heart rate, breathing, and
 temperature climb and their blood pressure
@@ -1602,6 +1607,37 @@ python3 -m ward.cli scenarios/acute-respiratory-distress-syndrome.json --seed 42
 # untouched
 python3 -m ward.cli scenarios/hypertensive-emergency.json --seed 42
 
+# Neuroleptic malignant syndrome: bed
+# 0's patient has
+# neuroleptic_malignant_syndrome from
+# 5 s to 60 s — a
+# neuroleptic_malignant_syndrome alarm
+# raises at 5 s and clears at 60 s, the
+# heart rate climbs 0.6 bpm a tick to 33.0
+# by 59 s — reading 108.36 — the
+# respiratory rate climbs 0.25 a tick to
+# 13.75 — reading 27.09, tachypnea from
+# 42 s — the systolic climbs 1.1 a tick
+# to 60.5 — reading 170.8, hypertension
+# from 44 s — the diastolic climbs 0.65 a
+# tick to 35.75 — reading 110.27 — the
+# temperature climbs 0.035 a tick to
+# 1.925 — reading 38.79, fever from 53 s
+# — and the saturation falls 0.07 a tick
+# to -3.85 — reading 92.32, score 7
+# (high) — then all six recover 0.85 a
+# tick once stopping the dopamine
+# antagonist, benzodiazepines, active
+# cooling, and supportive care settle it,
+# the temperature drift gone at 62 s, the
+# saturation drift at 64 s, the
+# respiratory-rate drift at 76 s, the
+# heart rate at 98 s, the diastolic at
+# 102 s, and the systolic back to zero at
+# 131 s, while bed 1, not targeted, is
+# untouched
+python3 -m ward.cli scenarios/neuroleptic-malignant-syndrome.json --seed 42
+
 # Myxedema-coma hooks: the same ward, with the
 # myxedema coma starting at 5 s and
 # levothyroxine, hydrocortisone, passive
@@ -2368,6 +2404,21 @@ python3 -m ward.cli scenarios/example.json --seed 42
   many beds are drifting, and the largest
   drift per vital — as JSON (503 while
   partitioned)
+- `GET /neuroleptic-malignant-syndrome` —
+  per-bed neuroleptic_malignant_syndrome
+  state: whether the patient has
+  neuroleptic_malignant_syndrome, when
+  stopping the dopamine antagonist,
+  benzodiazepines, active cooling, and
+  supportive care end the window, and how
+  far each vital has drifted from the
+  neuroleptic_malignant_syndrome, plus
+  ward totals — how many beds have a
+  patient with
+  neuroleptic_malignant_syndrome, how
+  many beds are drifting, and the largest
+  drift per vital — as JSON (503 while
+  partitioned)
 - `GET /rhabdomyolysis` — per-bed
   rhabdomyolysis state: whether the patient
   has rhabdomyolysis, when aggressive IV fluids,
@@ -2640,6 +2691,9 @@ summary from
 the hypertensive-emergency
 summary from
 `/hypertensive-emergency`,
+the neuroleptic-malignant-syndrome
+summary from
+`/neuroleptic-malignant-syndrome`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -3852,6 +3906,43 @@ Chaos types:
   second, the patient stabilising on
   treatment. See Hypertensive emergency
   below.
+
+- `neuroleptic_malignant_syndrome` — a
+  patient has
+  neuroleptic_malignant_syndrome for
+  `duration` seconds; needs
+  `"neuroleptic_malignant_syndrome"`, a
+  map with `"drift"` (a map of vital to
+  drift rate per second, required — for
+  example `{"heart_rate": 0.6,
+  "resp_rate": 0.25, "spo2": -0.07,
+  "systolic": 1.1, "diastolic": 0.65,
+  "temperature": 0.035}`), and
+  `"recovery_rate"` (how fast each
+  vital's drift shrinks back per second
+  once stopping the dopamine antagonist,
+  benzodiazepines, active cooling, and
+  supportive care settle it, default the
+  largest absolute drift rate). While
+  the neuroleptic_malignant_syndrome
+  lasts the patient drifts: their true
+  vitals move by the configured rates
+  per second, the alarms, the NEWS2
+  score, trend alerts, and escalations
+  all respond, and a
+  `neuroleptic_malignant_syndrome` alarm
+  raises until the
+  neuroleptic_malignant_syndrome
+  settles. Any patient can develop it —
+  there is no device to be on, so no bed
+  is exempt — and which patient is
+  affected is the event's target beds.
+  Once the
+  neuroleptic_malignant_syndrome settles
+  the drift recovers at `recovery_rate`
+  per second, the patient stabilising on
+  treatment. See Neuroleptic malignant
+  syndrome below.
 
 - `rhabdomyolysis` — a patient has rhabdomyolysis for `duration` seconds; needs
   `"rhabdomyolysis"`, a map with `"drift"`
@@ -10810,6 +10901,147 @@ heart rate at 93 s, the diastolic at
 169 s, while bed 1, not targeted, never
 drifts.
 
+## Neuroleptic malignant syndrome
+
+A `neuroleptic_malignant_syndrome` chaos
+event puts a patient with
+neuroleptic_malignant_syndrome for a
+window, so the patient deteriorates off
+a stable baseline:
+
+```json
+{"type": "neuroleptic_malignant_syndrome",
+ "at": 5, "duration": 55,
+ "neuroleptic_malignant_syndrome":
+   {"drift": {"heart_rate": 0.6,
+              "resp_rate": 0.25,
+              "spo2": -0.07,
+              "systolic": 1.1,
+              "diastolic": 0.65,
+              "temperature": 0.035},
+    "recovery_rate": 0.85}}
+```
+
+Any patient can develop it: there is no
+device to be on, so no patient flag
+gates the event — which patient is
+affected is the event's target beds, and
+a bed the event does not target is
+untouched. While the
+neuroleptic_malignant_syndrome lasts,
+the patient's true vitals move by the
+configured `drift` rates per second —
+dopamine blockade, from an antipsychotic
+or a dopamine-antagonist antiemetic,
+sets off lead-pipe rigidity and
+autonomic instability, so the
+temperature climbs sharply as rigid
+muscle generates heat, the heart and
+respiratory rates and the systolic and
+diastolic pressures climb with the
+autonomic storm, and the saturation
+falls as chest-wall rigidity splints
+breathing — so the fever, hypertension,
+and tachypnea alarms, the NEWS2 score,
+trend alerts, and escalations all
+respond exactly as they would to a
+patient genuinely with
+neuroleptic_malignant_syndrome, and a
+`neuroleptic_malignant_syndrome` alarm
+raises the tick it starts and clears
+the tick stopping the dopamine
+antagonist, benzodiazepines, active
+cooling, and supportive care settle the
+neuroleptic_malignant_syndrome. It is a
+real change, not a sensor error: the
+drift is added to the patient's walked
+vitals, like the hypertensive-emergency
+drift, and the reported reading is
+still clamped inside the plausible
+envelope. Once the
+neuroleptic_malignant_syndrome settles
+the drift shrinks back toward zero at
+`recovery_rate` per second, the patient
+stabilising on treatment. The drift is
+cleared on a new admission, like the
+oxygen deficit — and a
+neuroleptic_malignant_syndrome window
+still running starts drifting the new
+patient again from zero. Every reading
+carries its drift
+(`"neuroleptic_malignant_syndrome_drift"`),
+every snapshot carries a
+`"neuroleptic_malignant_syndrome"`
+object with the per-bed state — whether
+the patient has
+neuroleptic_malignant_syndrome, when
+stopping the dopamine antagonist,
+benzodiazepines, active cooling, and
+supportive care end the window, and how
+far each vital has drifted — and ward
+totals (how many beds have a patient
+with neuroleptic_malignant_syndrome,
+how many beds are drifting, and the
+largest drift per vital), served on its
+own by
+`GET /neuroleptic-malignant-syndrome`
+and carried in every WebSocket frame,
+and the run summary (`--summary`)
+reports the same totals from the last
+tick. Two honest limitations, shared
+with hypertensive emergency: the drift
+has no cap of its own — a very long
+neuroleptic_malignant_syndrome window
+keeps deteriorating the patient until
+it ends, and only the
+plausible-envelope clamp on the
+reported reading bounds it, so a
+scenario with a long window should use
+a modest rate — and there is no
+rigidity or muscle-injury measure of
+its own — no lead-pipe rigidity score,
+creatine kinase, white-cell count, or
+mental-status change — so the
+neuroleptic_malignant_syndrome is
+visible only through the drift and the
+`neuroleptic_malignant_syndrome` alarm.
+See
+`scenarios/neuroleptic-malignant-syndrome.json`
+for a runnable example: over a seeded
+220-tick run bed 0's patient has
+neuroleptic_malignant_syndrome from 5 s
+to 60 s, the
+`neuroleptic_malignant_syndrome` alarm
+raises at 5 s and clears at 60 s, the
+heart rate climbs 0.6 bpm a tick to
+33.0 at 59 s — reading 108.36, NEWS2
+heart-rate component 1 — the
+respiratory rate climbs 0.25 a tick to
+13.75 — reading 27.09, tachypnea from
+42 s, NEWS2 respiratory component 3 —
+the systolic climbs 1.1 a tick to 60.5
+— reading 170.8, hypertension from
+44 s, NEWS2 systolic component 0 — the
+diastolic climbs 0.65 a tick to 35.75 —
+reading 110.27 — the temperature
+climbs 0.035 a tick to 1.925 — reading
+38.79, fever from 53 s, NEWS2
+temperature component 1 — and the
+saturation falls 0.07 a tick to -3.85 —
+reading 92.32, NEWS2 saturation
+component 2, score 7 (high) — then all
+six recover 0.85 a tick once stopping
+the dopamine antagonist,
+benzodiazepines, active cooling, and
+supportive care settle it, the
+temperature drift gone at 62 s, the
+saturation drift at 64 s, the
+respiratory-rate drift at 76 s, the
+heart rate at 98 s, the diastolic at
+102 s, and the systolic back to zero at
+131 s, while bed 1, not targeted, never
+drifts.
+
 ## Rhabdomyolysis
 
 A `rhabdomyolysis` chaos event puts a
@@ -16545,3 +16777,29 @@ the hook totals.
   snapshot, WebSocket frame, and the run
   summary)
   — done in v0.183.0
+- Neuroleptic malignant syndrome (a
+  chaos event that puts a patient with
+  neuroleptic_malignant_syndrome for a
+  window — the temperature, heart rate,
+  respiratory rate, and systolic and
+  diastolic pressures climb and the
+  saturation falls, by configured rates
+  per second, as dopamine blockade sets
+  off lead-pipe rigidity and autonomic
+  instability, so the fever,
+  hypertension, and tachypnea alarms,
+  the NEWS2 score, trend alerts, and
+  escalations all respond, and a
+  `neuroleptic_malignant_syndrome` alarm
+  raises until stopping the dopamine
+  antagonist, benzodiazepines, active
+  cooling, and supportive care settle
+  it, with the drift recovering at a
+  configured rate once it is over; any
+  patient can develop it, so the event
+  targets beds directly with no device
+  flag to gate on; in every snapshot,
+  WebSocket frame, a
+  `GET /neuroleptic-malignant-syndrome`
+  endpoint, and the run summary)
+  — done in v0.184.0

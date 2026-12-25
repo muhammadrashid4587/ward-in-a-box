@@ -123,6 +123,7 @@ from ward.chaos import (
     validate_myxedema_coma,
     validate_acute_respiratory_distress_syndrome,
     validate_hypertensive_emergency,
+    validate_neuroleptic_malignant_syndrome,
     validate_rhabdomyolysis,
     validate_acute_pancreatitis,
     validate_acute_cholecystitis,
@@ -57126,6 +57127,546 @@ class TestHypertensiveEmergency(unittest.TestCase):
               "raised_t": 5.0, "cleared_t": 60.0}],
         )
 
+
+
+class TestNeurolepticMalignantSyndrome(unittest.TestCase):
+    # Neuroleptic malignant syndrome:
+    # bed 0's patient has
+    # neuroleptic_malignant_syndrome
+    # from t=5 for 55 s — dopamine
+    # blockade sets off lead-pipe rigidity
+    # and autonomic instability, so their
+    # heart rate climbs 0.6 bpm a tick,
+    # their respiratory rate climbs 0.25 a
+    # tick, their saturation falls 0.07 a
+    # tick, their systolic climbs 1.1 a
+    # tick, their diastolic climbs 0.65 a
+    # tick, and their temperature climbs
+    # 0.035 a tick. Then all six recover
+    # 0.85 a tick once stopping the
+    # dopamine antagonist,
+    # benzodiazepines, active cooling, and
+    # supportive care settle it — and a
+    # neuroleptic_malignant_syndrome
+    # alarm raises until they do. Bed 1,
+    # not targeted, is untouched.
+    NEUROLEPTIC_MALIGNANT_SYNDROME = {
+        "drift": {"heart_rate": 0.6, "resp_rate": 0.25,
+                  "spo2": -0.07, "systolic": 1.1,
+                  "diastolic": 0.65,
+                  "temperature": 0.035},
+        "recovery_rate": 0.85,
+    }
+
+    def _neuroleptic_malignant_syndrome_ward(self):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "neuroleptic_malignant_syndrome",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    neuroleptic_malignant_syndrome=(
+                        self.NEUROLEPTIC_MALIGNANT_SYNDROME
+                    ),
+                )
+            ],
+            seed=42,
+        )
+
+    def test_neuroleptic_malignant_syndrome_config_validation(self):
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "neuroleptic_malignant_syndrome", at=0,
+                duration=10, bed=0,
+            )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "neuroleptic_malignant_syndrome", at=0,
+                duration=10, bed=0,
+                neuroleptic_malignant_syndrome=(
+                    "neuroleptic_malignant_syndrome"
+                ),
+            )
+        with self.assertRaises(ValueError):
+            validate_neuroleptic_malignant_syndrome(None)
+        for bad_drift in (None, {}, {"spo2": 0},
+                          {"creatine_kinase": 1.0}):
+            with self.assertRaises(ValueError):
+                ChaosEvent(
+                    "neuroleptic_malignant_syndrome", at=0,
+                    duration=10, bed=0,
+                    neuroleptic_malignant_syndrome={
+                        "drift": bad_drift
+                    },
+                )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "neuroleptic_malignant_syndrome", at=0,
+                duration=10, bed=0,
+                neuroleptic_malignant_syndrome={
+                    "drift": {"temperature": 0.035},
+                    "recovery_rate": 0,
+                },
+            )
+        ev = ChaosEvent(
+            "neuroleptic_malignant_syndrome", at=0,
+            duration=10, bed=0,
+            neuroleptic_malignant_syndrome={
+                "drift": {"heart_rate": 0.6,
+                          "spo2": -0.07}
+            },
+        )
+        self.assertEqual(
+            ev.neuroleptic_malignant_syndrome,
+            {
+                "drift": {"heart_rate": 0.6,
+                          "spo2": -0.07},
+                "recovery_rate": 0.6,
+            },
+        )
+        ev = ChaosEvent(
+            "neuroleptic_malignant_syndrome", at=0,
+            duration=10, bed=0,
+            neuroleptic_malignant_syndrome=(
+                self.NEUROLEPTIC_MALIGNANT_SYNDROME
+            ),
+        )
+        self.assertEqual(
+            ev.neuroleptic_malignant_syndrome,
+            self.NEUROLEPTIC_MALIGNANT_SYNDROME,
+        )
+
+    def test_vitals_drift_while_neuroleptic_malignant_syndrome(self):
+        ward = self._neuroleptic_malignant_syndrome_ward()
+        snaps = [ward.tick() for _ in range(60)]
+        self.assertEqual(
+            snaps[3]["beds"][0][
+                "neuroleptic_malignant_syndrome_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            snaps[4]["beds"][0][
+                "neuroleptic_malignant_syndrome_drift"
+            ],
+            {"heart_rate": 0.6, "resp_rate": 0.25,
+             "spo2": -0.07, "systolic": 1.1,
+             "diastolic": 0.65, "temperature": 0.035},
+        )
+        # 55 ticks of drift by t=59.
+        self.assertEqual(
+            snaps[58]["beds"][0][
+                "neuroleptic_malignant_syndrome_drift"
+            ],
+            {"heart_rate": 33.0, "resp_rate": 13.75,
+             "spo2": -3.85, "systolic": 60.5,
+             "diastolic": 35.75, "temperature": 1.925},
+        )
+        self.assertEqual(snaps[58]["beds"][0]["heart_rate"],
+                         108.36)
+        self.assertEqual(snaps[58]["beds"][0]["resp_rate"],
+                         27.09)
+        self.assertEqual(snaps[58]["beds"][0]["spo2"], 92.32)
+        self.assertEqual(snaps[58]["beds"][0]["systolic"],
+                         170.8)
+        self.assertEqual(snaps[58]["beds"][0]["diastolic"],
+                         110.27)
+        self.assertEqual(
+            snaps[58]["beds"][0]["temperature"], 38.79
+        )
+        self.assertTrue(
+            all(
+                s["beds"][1][
+                    "neuroleptic_malignant_syndrome_drift"
+                ] == {}
+                for s in snaps
+            )
+        )
+        # NEWS2 at t=59: resp 3, spo2 2,
+        # systolic 0, heart rate 1,
+        # temperature 1 — score 7, high, red
+        # on the respiratory rate.
+        news2 = snaps[58]["beds"][0]["news2"]
+        self.assertEqual(news2["components"]["resp_rate"], 3)
+        self.assertEqual(news2["components"]["spo2"], 2)
+        self.assertEqual(news2["components"]["systolic"], 0)
+        self.assertEqual(news2["components"]["heart_rate"], 1)
+        self.assertEqual(
+            news2["components"]["temperature"], 1
+        )
+        self.assertEqual(news2["score"], 7)
+        self.assertEqual(news2["risk"], "high")
+        self.assertTrue(news2["red_score"])
+        detail = snaps[29][
+            "neuroleptic_malignant_syndrome"
+        ]["beds"][0]
+        self.assertTrue(
+            detail["neuroleptic_malignant_syndrome_active"]
+        )
+        self.assertEqual(
+            detail["neuroleptic_malignant_syndrome_until"],
+            60.0,
+        )
+        self.assertEqual(
+            detail["drift"],
+            {"heart_rate": 15.6, "resp_rate": 6.5,
+             "spo2": -1.82, "systolic": 28.6,
+             "diastolic": 16.9, "temperature": 0.91},
+        )
+        self.assertTrue(detail["drifting"])
+        summary = snaps[29]["neuroleptic_malignant_syndrome"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(summary["max_drift"], detail["drift"])
+
+    def test_neuroleptic_malignant_syndrome_alarm(self):
+        ward = self._neuroleptic_malignant_syndrome_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertNotIn(
+            "neuroleptic_malignant_syndrome",
+            snaps[3]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "neuroleptic_malignant_syndrome",
+            snaps[4]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "neuroleptic_malignant_syndrome",
+            snaps[58]["beds"][0]["alarms"],
+        )
+        self.assertNotIn(
+            "neuroleptic_malignant_syndrome",
+            snaps[59]["beds"][0]["alarms"],
+        )
+        self.assertTrue(
+            all(
+                "neuroleptic_malignant_syndrome"
+                not in s["beds"][1]["alarms"]
+                for s in snaps
+            )
+        )
+        history = list(ward.monitors[0].alarm_history)
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"]
+             == "neuroleptic_malignant_syndrome"],
+            [{"alarm": "neuroleptic_malignant_syndrome",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
+        # The climbing respiratory rate trips
+        # tachypnea, the climbing systolic
+        # trips hypertension — briefly again
+        # at 83 s and 86-89 s while the
+        # pressure drift recovers — and the
+        # climbing temperature trips fever.
+        # The heart rate never reaches
+        # tachycardia and the falling
+        # saturation never reaches low_spo2.
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "tachypnea"],
+            [{"alarm": "tachypnea", "raised_t": 38.0,
+              "cleared_t": 40.0},
+             {"alarm": "tachypnea", "raised_t": 42.0,
+              "cleared_t": 63.0}],
+        )
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "hypertension"],
+            [{"alarm": "hypertension", "raised_t": 44.0,
+              "cleared_t": 79.0},
+             {"alarm": "hypertension", "raised_t": 83.0,
+              "cleared_t": 84.0},
+             {"alarm": "hypertension", "raised_t": 86.0,
+              "cleared_t": 89.0}],
+        )
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "fever"],
+            [{"alarm": "fever", "raised_t": 51.0,
+              "cleared_t": 52.0},
+             {"alarm": "fever", "raised_t": 53.0,
+              "cleared_t": 60.0}],
+        )
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "tachycardia"],
+            [],
+        )
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "low_spo2"],
+            [],
+        )
+
+    def test_drift_recovers_after_neuroleptic_malignant_syndrome_settles(self):
+        ward = self._neuroleptic_malignant_syndrome_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        # The neuroleptic_malignant_syndrome
+        # settles at t=60: all six shrink
+        # 0.85 a tick; temperature gone at
+        # t=62, spo2 at t=64, resp_rate at
+        # t=76, heart_rate at t=98,
+        # diastolic at t=102, and systolic
+        # — the largest — at t=131.
+        self.assertEqual(
+            snaps[59]["beds"][0][
+                "neuroleptic_malignant_syndrome_drift"
+            ],
+            {"heart_rate": 32.15, "resp_rate": 12.9,
+             "spo2": -3.0, "systolic": 59.65,
+             "diastolic": 34.9, "temperature": 1.075},
+        )
+        self.assertEqual(
+            snaps[60]["beds"][0][
+                "neuroleptic_malignant_syndrome_drift"
+            ],
+            {"heart_rate": 31.3, "resp_rate": 12.05,
+             "spo2": -2.15, "systolic": 58.8,
+             "diastolic": 34.05, "temperature": 0.225},
+        )
+        self.assertEqual(
+            snaps[63]["beds"][0][
+                "neuroleptic_malignant_syndrome_drift"
+            ],
+            {"heart_rate": 28.75, "resp_rate": 9.5,
+             "systolic": 56.25, "diastolic": 31.5},
+        )
+        self.assertEqual(
+            snaps[75]["beds"][0][
+                "neuroleptic_malignant_syndrome_drift"
+            ],
+            {"heart_rate": 18.55, "systolic": 46.05,
+             "diastolic": 21.3},
+        )
+        self.assertEqual(
+            snaps[97]["beds"][0][
+                "neuroleptic_malignant_syndrome_drift"
+            ],
+            {"systolic": 27.35, "diastolic": 2.6},
+        )
+        self.assertEqual(
+            snaps[101]["beds"][0][
+                "neuroleptic_malignant_syndrome_drift"
+            ],
+            {"systolic": 23.95},
+        )
+        self.assertEqual(
+            snaps[130]["beds"][0][
+                "neuroleptic_malignant_syndrome_drift"
+            ],
+            {},
+        )
+        self.assertFalse(
+            snaps[130]["neuroleptic_malignant_syndrome"][
+                "beds"
+            ][0]["drifting"]
+        )
+        self.assertEqual(
+            snaps[130]["neuroleptic_malignant_syndrome"][
+                "beds_drifting"
+            ],
+            0,
+        )
+        self.assertEqual(
+            snaps[180]["neuroleptic_malignant_syndrome"][
+                "max_drift"
+            ],
+            {},
+        )
+
+    def test_drift_clears_on_new_admission(self):
+        ward = Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "neuroleptic_malignant_syndrome", at=5,
+                    duration=55, bed=0,
+                    neuroleptic_malignant_syndrome=(
+                        self.NEUROLEPTIC_MALIGNANT_SYNDROME
+                    ),
+                )
+            ],
+            seed=42,
+            cleaning_s=1.0,
+        )
+        for _ in range(30):
+            ward.tick()
+        m = ward.monitors[0]
+        self.assertEqual(
+            m.neuroleptic_malignant_syndrome_drift,
+            {"heart_rate": 15.6, "resp_rate": 6.5,
+             "spo2": -1.82, "systolic": 28.6,
+             "diastolic": 16.9, "temperature": 0.91},
+        )
+        ward.discharge(0)
+        ward.tick()
+        ward.admit(0, profile="stable")
+        self.assertEqual(
+            m.neuroleptic_malignant_syndrome_drift, {}
+        )
+
+    def test_neuroleptic_malignant_syndrome_summary_and_endpoint(self):
+        ward = self._neuroleptic_malignant_syndrome_ward()
+        snaps = [ward.tick() for _ in range(40)]
+        summary = snaps[39]["neuroleptic_malignant_syndrome"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"heart_rate": 21.6, "resp_rate": 9.0,
+             "spo2": -2.52, "systolic": 39.6,
+             "diastolic": 23.4, "temperature": 1.26},
+        )
+        server, port = serve_in_thread(ward)
+        try:
+            status, body = get(
+                port, "/neuroleptic-malignant-syndrome"
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                json.loads(body)["beds"][0]["drift"],
+                summary["max_drift"],
+            )
+            self.assertEqual(
+                json.loads(body)["beds_affected"], 1
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        partitioned = Ward(
+            beds=2,
+            chaos=[ChaosEvent("partition", at=1, duration=5)],
+            seed=4,
+        )
+        partitioned.tick()
+        server, port = serve_in_thread(partitioned)
+        try:
+            status, body = get(
+                port, "/neuroleptic-malignant-syndrome"
+            )
+            self.assertEqual(status, 503)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_websocket_carries_neuroleptic_malignant_syndrome(self):
+        ward = self._neuroleptic_malignant_syndrome_ward()
+        for _ in range(10):
+            ward.tick()  # t=10
+        server, port = serve_in_thread(ward)
+        try:
+            ws = WsClient(port)
+            try:
+                msg = json.loads(ws.read_until_opcode(1))
+                # Next tick t=11: one more drift step.
+                self.assertEqual(
+                    msg["neuroleptic_malignant_syndrome"][
+                        "beds_affected"
+                    ],
+                    1,
+                )
+                expected = {"heart_rate": 4.2,
+                            "resp_rate": 1.75,
+                            "spo2": -0.49,
+                            "systolic": 7.7,
+                            "diastolic": 4.55,
+                            "temperature": 0.245}
+                self.assertEqual(
+                    msg["neuroleptic_malignant_syndrome"][
+                        "beds"
+                    ][0]["drift"],
+                    expected,
+                )
+                self.assertEqual(
+                    msg["beds"][0][
+                        "neuroleptic_malignant_syndrome_drift"
+                    ],
+                    expected,
+                )
+            finally:
+                ws.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_summary_reports_neuroleptic_malignant_syndrome(self):
+        ward = self._neuroleptic_malignant_syndrome_ward()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        with Recorder(path, ward.beds, ward.rate_hz,
+                      seed=42) as rec:
+            ward.recorder = rec
+            for _ in range(40):
+                ward.tick()
+        summary = summarize(path)
+        drift = {"heart_rate": 21.6, "resp_rate": 9.0,
+                 "spo2": -2.52, "systolic": 39.6,
+                 "diastolic": 23.4, "temperature": 1.26}
+        self.assertEqual(
+            summary["neuroleptic_malignant_syndrome"],
+            {
+                "beds_affected": 1,
+                "beds_drifting": 1,
+                "max_drift": drift,
+                "beds": {"0": drift},
+            },
+        )
+
+    def test_scenario_file_loads_and_runs(self):
+        cfg = load_scenario(
+            "scenarios/neuroleptic-malignant-syndrome.json"
+        )
+        self.assertEqual(len(cfg["chaos"]), 1)
+        self.assertEqual(
+            cfg["chaos"][0].type,
+            "neuroleptic_malignant_syndrome",
+        )
+        self.assertEqual(
+            cfg["chaos"][0].neuroleptic_malignant_syndrome,
+            self.NEUROLEPTIC_MALIGNANT_SYNDROME,
+        )
+        ward = build_ward(cfg, seed=42)
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertEqual(
+            snaps[58]["neuroleptic_malignant_syndrome"][
+                "beds_affected"
+            ],
+            1,
+        )
+        self.assertEqual(
+            snaps[58]["neuroleptic_malignant_syndrome"][
+                "beds_drifting"
+            ],
+            1,
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0][
+                "neuroleptic_malignant_syndrome_drift"
+            ],
+            {"heart_rate": 33.0, "resp_rate": 13.75,
+             "spo2": -3.85, "systolic": 60.5,
+             "diastolic": 35.75, "temperature": 1.925},
+        )
+        self.assertEqual(
+            snaps[58]["beds"][1][
+                "neuroleptic_malignant_syndrome_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            snaps[130]["beds"][0][
+                "neuroleptic_malignant_syndrome_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            [a for a in ward.monitors[0].alarm_history
+             if a["alarm"]
+             == "neuroleptic_malignant_syndrome"],
+            [{"alarm": "neuroleptic_malignant_syndrome",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
 
 
 class TestRhabdomyolysis(unittest.TestCase):

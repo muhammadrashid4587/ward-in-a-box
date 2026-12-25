@@ -202,6 +202,7 @@ def summarize(path):
     last_myxedema_coma = None
     last_acute_respiratory_distress_syndrome = None
     last_hypertensive_emergency = None
+    last_neuroleptic_malignant_syndrome = None
     last_rhabdomyolysis = None
     last_acute_cholecystitis = None
     last_serotonin_syndrome = None
@@ -497,6 +498,12 @@ def summarize(path):
             ):
                 last_hypertensive_emergency = obj[
                     "hypertensive_emergency"
+                ]
+            if isinstance(
+                obj.get("neuroleptic_malignant_syndrome"), dict
+            ):
+                last_neuroleptic_malignant_syndrome = obj[
+                    "neuroleptic_malignant_syndrome"
                 ]
             if isinstance(
                 obj.get("rhabdomyolysis"), dict
@@ -3684,6 +3691,42 @@ def summarize(path):
                 ),
             }
             if last_hypertensive_emergency is not None
+            else None
+        ),
+        # neuroleptic_malignant_syndrome
+        # totals from the last tick: how many
+        # beds have a patient with
+        # neuroleptic_malignant_syndrome, how
+        # many are drifting, the largest drift
+        # per vital, and each drifting bed's
+        # drift — so a run's
+        # neuroleptic_malignant_syndrome and
+        # its clinical cost are visible
+        # without replaying every tick.
+        "neuroleptic_malignant_syndrome": (
+            {
+                "beds_affected": (
+                    last_neuroleptic_malignant_syndrome[
+                        "beds_affected"
+                    ]
+                ),
+                "beds_drifting": (
+                    last_neuroleptic_malignant_syndrome[
+                        "beds_drifting"
+                    ]
+                ),
+                "max_drift": last_neuroleptic_malignant_syndrome[
+                    "max_drift"
+                ],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_neuroleptic_malignant_syndrome[
+                        "beds"
+                    ]
+                    if b["drifting"]
+                },
+            }
+            if last_neuroleptic_malignant_syndrome is not None
             else None
         ),
         # rhabdomyolysis totals from the last

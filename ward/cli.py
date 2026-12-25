@@ -322,6 +322,9 @@ def load_scenario(path):
                     hypertensive_emergency=ev.get(
                         "hypertensive_emergency"
                     ),
+                    neuroleptic_malignant_syndrome=ev.get(
+                        "neuroleptic_malignant_syndrome"
+                    ),
                     rhabdomyolysis=ev.get(
                         "rhabdomyolysis"
                     ),
