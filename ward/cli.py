@@ -65,6 +65,7 @@ from .alert_hooks import (
     validate_myxedema_coma_hooks,
     validate_acute_respiratory_distress_syndrome_hooks,
     validate_hypertensive_emergency_hooks,
+    validate_neuroleptic_malignant_syndrome_hooks,
     validate_staff_shortage_hooks,
     validate_stale_hooks,
     validate_trend_alert_hooks,
@@ -1390,6 +1391,24 @@ def load_scenario(path):
             raise ValueError(
                 "hypertensive_emergency_hooks: %s" % e
             )
+    neuroleptic_malignant_syndrome_hooks = None
+    if "neuroleptic_malignant_syndrome_hooks" in data:
+        if not isinstance(
+            data["neuroleptic_malignant_syndrome_hooks"], dict
+        ):
+            raise ValueError(
+                "neuroleptic_malignant_syndrome_hooks must be an object"
+            )
+        try:
+            neuroleptic_malignant_syndrome_hooks = (
+                validate_neuroleptic_malignant_syndrome_hooks(
+                    data["neuroleptic_malignant_syndrome_hooks"]
+                )
+            )
+        except ValueError as e:
+            raise ValueError(
+                "neuroleptic_malignant_syndrome_hooks: %s" % e
+            )
     staff_shortage_hooks = None
     if "staff_shortage_hooks" in data:
         if not isinstance(data["staff_shortage_hooks"], dict):
@@ -1529,6 +1548,7 @@ def load_scenario(path):
         "myxedema_coma_hooks": myxedema_coma_hooks,
         "acute_respiratory_distress_syndrome_hooks": acute_respiratory_distress_syndrome_hooks,
         "hypertensive_emergency_hooks": hypertensive_emergency_hooks,
+        "neuroleptic_malignant_syndrome_hooks": neuroleptic_malignant_syndrome_hooks,
         "staff_shortage_hooks": staff_shortage_hooks,
         "partition_hooks": partition_hooks,
         "dropout_hooks": dropout_hooks,
@@ -1706,6 +1726,9 @@ def build_ward(cfg, seed=None, recorder=None):
         ),
         hypertensive_emergency_hooks=cfg.get(
             "hypertensive_emergency_hooks"
+        ),
+        neuroleptic_malignant_syndrome_hooks=cfg.get(
+            "neuroleptic_malignant_syndrome_hooks"
         ),
         staff_shortage_hooks=cfg.get(
             "staff_shortage_hooks"

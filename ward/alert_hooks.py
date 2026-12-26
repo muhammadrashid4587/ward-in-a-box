@@ -254,14 +254,22 @@ antihypertensive infusion, arterial-line
 monitoring, and treating the underlying
 cause settling it again — hypertensive
 emergency starting or ending — fires the
-ward's ``hypertensive_emergency_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+ward's ``hypertensive_emergency_hooks``; dopamine
+blockade sets off lead-pipe rigidity and
+autonomic instability in neuroleptic
+malignant syndrome or stopping the
+dopamine antagonist, benzodiazepines,
+active cooling, and supportive care
+settling it again — neuroleptic malignant
+syndrome starting or ending — fires the
+ward's ``neuroleptic_malignant_syndrome_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All sixty-seven share
+All sixty-eight share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -1307,6 +1315,25 @@ def validate_hypertensive_emergency_hooks(value):
     return _validate_hooks(
         value, "hypertensive_emergency",
         "hypertensive_emergency_hooks",
+    )
+
+
+def validate_neuroleptic_malignant_syndrome_hooks(value):
+    """Normalize a neuroleptic-malignant-syndrome
+    hook config (see :func:`_validate_hooks`).
+
+    Fires when neuroleptic malignant syndrome
+    starts or ends — when dopamine blockade
+    sets off lead-pipe rigidity and autonomic
+    instability and when stopping the dopamine
+    antagonist, benzodiazepines, active
+    cooling, and supportive care settle the
+    neuroleptic malignant syndrome again —
+    rather than when a NEWS2 event fires.
+    """
+    return _validate_hooks(
+        value, "neuroleptic_malignant_syndrome",
+        "neuroleptic_malignant_syndrome_hooks",
     )
 
 

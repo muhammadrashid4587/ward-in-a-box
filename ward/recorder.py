@@ -3699,7 +3699,14 @@ def summarize(path):
         # neuroleptic_malignant_syndrome, how
         # many are drifting, the largest drift
         # per vital, and each drifting bed's
-        # drift — so a run's
+        # drift — plus how many
+        # neuroleptic-malignant-syndrome hook
+        # events fired this run, and whether
+        # the neuroleptic-malignant-syndrome
+        # hooks are configured and how many
+        # hook deliveries were invoked,
+        # failed, retried, and delivered — so
+        # a run's
         # neuroleptic_malignant_syndrome and
         # its clinical cost are visible
         # without replaying every tick.
@@ -3725,6 +3732,23 @@ def summarize(path):
                     ]
                     if b["drifting"]
                 },
+                "event_count": (
+                    last_neuroleptic_malignant_syndrome.get(
+                        "event_count", 0
+                    )
+                ),
+                "neuroleptic_malignant_syndrome_hooks": (
+                    last_neuroleptic_malignant_syndrome.get(
+                        "neuroleptic_malignant_syndrome_hooks",
+                        {
+                            "configured": False,
+                            "invoked": 0,
+                            "failed": 0,
+                            "retries": 0,
+                            "delivered": 0,
+                        },
+                    )
+                ),
             }
             if last_neuroleptic_malignant_syndrome is not None
             else None

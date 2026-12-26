@@ -1670,6 +1670,17 @@ python3 -m ward.cli scenarios/acute-respiratory-distress-syndrome-hooks.json --s
 # is logged, never fatal)
 python3 -m ward.cli scenarios/hypertensive-emergency-hooks.json --seed 42
 
+# Neuroleptic-malignant-syndrome hooks:
+# the same ward, with the neuroleptic
+# malignant syndrome starting at 5 s and
+# stopping the dopamine antagonist,
+# benzodiazepines, active cooling, and
+# supportive care settling it at 60 s also
+# POSTed to a webhook (here a placeholder
+# URL — point it at your own endpoint; a
+# dead endpoint is logged, never fatal)
+python3 -m ward.cli scenarios/neuroleptic-malignant-syndrome-hooks.json --seed 42
+
 # Toxic-shock-syndrome hooks: the same ward, with
 # the toxic shock syndrome starting at 5 s and
 # source control and clindamycin, antibiotics,
@@ -11688,6 +11699,107 @@ to the configured webhook, with 2 hook
 deliveries invoked and 0 failed against a
 stub server.
 
+## Neuroleptic-malignant-syndrome hooks
+
+A patient with neuroleptic malignant
+syndrome is the moment a ward most needs
+the outside world to hear about it — and
+the moment someone needs to stop the
+dopamine antagonist and start
+benzodiazepines, active cooling, and
+supportive care, because the patient is
+deteriorating now and will keep drifting
+until the neuroleptic malignant syndrome
+settles, as dopamine blockade sets off
+lead-pipe rigidity and autonomic
+instability. A ward that wants the
+outside world to hear about that moment —
+a dashboard, a pager, the team treating
+the neuroleptic malignant syndrome —
+configures neuroleptic-malignant-syndrome
+hooks, the same channels as the NEWS2
+hooks (webhook and/or in-process
+callback), on the same best-effort,
+never-fatal terms:
+
+```json
+{"neuroleptic_malignant_syndrome_hooks": {"webhook_url": "http://127.0.0.1:18099/hooks"}}
+```
+
+Two events fire.
+`neuroleptic_malignant_syndrome_started`
+fires once, in the tick a patient
+develops neuroleptic malignant syndrome,
+with the neuroleptic-malignant-syndrome
+window (`"at"`, `"ends"`, `"duration"`),
+the beds it covers — a
+neuroleptic-malignant-syndrome window is
+per-bed, so only the beds the event
+targets — and the
+neuroleptic-malignant-syndrome config, its
+drift rates and its recovery rate, so a
+hook knows how fast the patient will
+drift and recover.
+`neuroleptic_malignant_syndrome_ended`
+fires once, in the tick stopping the
+dopamine antagonist, benzodiazepines,
+active cooling, and supportive care
+settle the neuroleptic malignant
+syndrome, with the same window and
+config. A patient with neuroleptic
+malignant syndrome for fifty-five ticks
+fires once, not fifty-five times, and a
+second neuroleptic-malignant-syndrome
+window fires again — the start and end
+are per event, not per run. An
+in-process callback gets the same
+payloads in the tick the event fires
+(Python API only — a scenario file cannot
+hold a callable), so scenario code can
+page the team directly. Each event
+records whether the hook was invoked
+(`"hook_invoked"`, False with no hooks)
+and any synchronous error
+(`"hook_errors"`), and the
+neuroleptic-malignant-syndrome summary
+carries the current state
+(`"beds_affected"`, `"beds_drifting"`,
+`"max_drift"`, per-bed
+`"neuroleptic_malignant_syndrome_active"`,
+`"neuroleptic_malignant_syndrome_until"`,
+and `"drift"`), the event totals
+(`"event_count"`, the full `"events"`
+history) and the ward
+neuroleptic-malignant-syndrome hook
+totals
+(`"neuroleptic_malignant_syndrome_hooks"`:
+whether any hook is configured, how many
+deliveries were invoked, how many failed,
+how many retries were spent, and how many
+deliveries eventually landed) — in
+`GET /neuroleptic-malignant-syndrome`,
+every snapshot and WebSocket frame, and
+the run summary (`--summary`). The same
+retry rules as the NEWS2 hooks apply — a
+failed webhook POST is retried with
+backoff up to `"max_retries"` times, and
+the event records `"hook_retries"` and
+`"hook_final_status"` alongside
+`"hook_invoked"`. Hooks are off by
+default, so a ward with none configured
+behaves exactly as before. See
+`scenarios/neuroleptic-malignant-syndrome-hooks.json`
+for a runnable example: over a seeded
+65-tick run bed 0's patient has
+neuroleptic malignant syndrome from 5 s
+and stopping the dopamine antagonist,
+benzodiazepines, active cooling, and
+supportive care settle the neuroleptic
+malignant syndrome at 60 s — POSTed to
+the configured webhook, with 2 hook
+deliveries invoked and 0 failed against a
+stub server.
+
 ## Acute-kidney-injury hooks
 
 A patient with acute kidney injury is the moment a
@@ -16803,3 +16915,25 @@ the hook totals.
   `GET /neuroleptic-malignant-syndrome`
   endpoint, and the run summary)
   — done in v0.184.0
+- Neuroleptic-malignant-syndrome hooks
+  (when a patient develops neuroleptic
+  malignant syndrome or stopping the
+  dopamine antagonist, benzodiazepines,
+  active cooling, and supportive care
+  settle the neuroleptic malignant
+  syndrome, the ward POSTs a
+  `neuroleptic_malignant_syndrome_started` /
+  `neuroleptic_malignant_syndrome_ended`
+  event to a configured webhook and/or
+  in-process callback, on the same
+  best-effort, never-fatal terms as the
+  other chaos hooks — with the
+  neuroleptic-malignant-syndrome window,
+  the beds it covers, and the
+  neuroleptic-malignant-syndrome drift and
+  recovery config; the event history and
+  hook totals in
+  `GET /neuroleptic-malignant-syndrome`,
+  every snapshot, WebSocket frame, and the
+  run summary)
+  — done in v0.185.0
