@@ -125,6 +125,7 @@ from ward.chaos import (
     validate_acute_respiratory_distress_syndrome,
     validate_hypertensive_emergency,
     validate_neuroleptic_malignant_syndrome,
+    validate_acute_mesenteric_ischemia,
     validate_rhabdomyolysis,
     validate_acute_pancreatitis,
     validate_acute_cholecystitis,
@@ -57674,6 +57675,527 @@ class TestNeurolepticMalignantSyndrome(unittest.TestCase):
              if a["alarm"]
              == "neuroleptic_malignant_syndrome"],
             [{"alarm": "neuroleptic_malignant_syndrome",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
+
+
+
+class TestAcuteMesentericIschemia(unittest.TestCase):
+    # Acute mesenteric ischemia: bed 0's
+    # patient has
+    # acute_mesenteric_ischemia
+    # from t=5 for 55 s — a mesenteric
+    # arterial occlusion starves the bowel
+    # of blood, so their heart rate climbs
+    # 0.65 bpm a tick, their respiratory
+    # rate climbs 0.22 a tick, their
+    # saturation falls 0.06 a tick, their
+    # systolic falls 0.85 a tick, their
+    # diastolic falls 0.5 a tick, and their
+    # temperature climbs 0.02 a tick. Then
+    # all six recover 0.7 a tick once
+    # anticoagulation, IV fluids,
+    # broad-spectrum antibiotics, and urgent
+    # revascularisation restore perfusion —
+    # and an acute_mesenteric_ischemia
+    # alarm raises until they do. Bed 1,
+    # not targeted, is untouched.
+    ACUTE_MESENTERIC_ISCHEMIA = {
+        "drift": {"heart_rate": 0.65, "resp_rate": 0.22,
+                  "spo2": -0.06, "systolic": -0.85,
+                  "diastolic": -0.5,
+                  "temperature": 0.02},
+        "recovery_rate": 0.7,
+    }
+
+    def _acute_mesenteric_ischemia_ward(self):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "acute_mesenteric_ischemia",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    acute_mesenteric_ischemia=(
+                        self.ACUTE_MESENTERIC_ISCHEMIA
+                    ),
+                )
+            ],
+            seed=42,
+        )
+
+    def test_acute_mesenteric_ischemia_config_validation(self):
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "acute_mesenteric_ischemia", at=0,
+                duration=10, bed=0,
+            )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "acute_mesenteric_ischemia", at=0,
+                duration=10, bed=0,
+                acute_mesenteric_ischemia=(
+                    "acute_mesenteric_ischemia"
+                ),
+            )
+        with self.assertRaises(ValueError):
+            validate_acute_mesenteric_ischemia(None)
+        for bad_drift in (None, {}, {"spo2": 0},
+                          {"lactate": 1.0}):
+            with self.assertRaises(ValueError):
+                ChaosEvent(
+                    "acute_mesenteric_ischemia", at=0,
+                    duration=10, bed=0,
+                    acute_mesenteric_ischemia={
+                        "drift": bad_drift
+                    },
+                )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "acute_mesenteric_ischemia", at=0,
+                duration=10, bed=0,
+                acute_mesenteric_ischemia={
+                    "drift": {"temperature": 0.02},
+                    "recovery_rate": 0,
+                },
+            )
+        ev = ChaosEvent(
+            "acute_mesenteric_ischemia", at=0,
+            duration=10, bed=0,
+            acute_mesenteric_ischemia={
+                "drift": {"heart_rate": 0.65,
+                          "spo2": -0.06}
+            },
+        )
+        self.assertEqual(
+            ev.acute_mesenteric_ischemia,
+            {
+                "drift": {"heart_rate": 0.65,
+                          "spo2": -0.06},
+                "recovery_rate": 0.65,
+            },
+        )
+        ev = ChaosEvent(
+            "acute_mesenteric_ischemia", at=0,
+            duration=10, bed=0,
+            acute_mesenteric_ischemia=(
+                self.ACUTE_MESENTERIC_ISCHEMIA
+            ),
+        )
+        self.assertEqual(
+            ev.acute_mesenteric_ischemia,
+            self.ACUTE_MESENTERIC_ISCHEMIA,
+        )
+
+    def test_vitals_drift_while_acute_mesenteric_ischemia(self):
+        ward = self._acute_mesenteric_ischemia_ward()
+        snaps = [ward.tick() for _ in range(60)]
+        self.assertEqual(
+            snaps[3]["beds"][0][
+                "acute_mesenteric_ischemia_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            snaps[4]["beds"][0][
+                "acute_mesenteric_ischemia_drift"
+            ],
+            {"heart_rate": 0.65, "resp_rate": 0.22,
+             "spo2": -0.06, "systolic": -0.85,
+             "diastolic": -0.5, "temperature": 0.02},
+        )
+        # 55 ticks of drift by t=59.
+        self.assertEqual(
+            snaps[58]["beds"][0][
+                "acute_mesenteric_ischemia_drift"
+            ],
+            {"heart_rate": 35.75, "resp_rate": 12.1,
+             "spo2": -3.3, "systolic": -46.75,
+             "diastolic": -27.5, "temperature": 1.1},
+        )
+        self.assertEqual(snaps[58]["beds"][0]["heart_rate"],
+                         111.11)
+        self.assertEqual(snaps[58]["beds"][0]["resp_rate"],
+                         25.44)
+        self.assertEqual(snaps[58]["beds"][0]["spo2"], 92.87)
+        self.assertEqual(snaps[58]["beds"][0]["systolic"],
+                         63.55)
+        self.assertEqual(snaps[58]["beds"][0]["diastolic"],
+                         47.02)
+        self.assertEqual(
+            snaps[58]["beds"][0]["temperature"], 37.97
+        )
+        self.assertTrue(
+            all(
+                s["beds"][1][
+                    "acute_mesenteric_ischemia_drift"
+                ] == {}
+                for s in snaps
+            )
+        )
+        # NEWS2 at t=59: resp 3, spo2 2,
+        # systolic 3, heart rate 2,
+        # temperature 0 — score 10, high, red
+        # on the respiratory rate and systolic.
+        news2 = snaps[58]["beds"][0]["news2"]
+        self.assertEqual(news2["components"]["resp_rate"], 3)
+        self.assertEqual(news2["components"]["spo2"], 2)
+        self.assertEqual(news2["components"]["systolic"], 3)
+        self.assertEqual(news2["components"]["heart_rate"], 2)
+        self.assertEqual(
+            news2["components"]["temperature"], 0
+        )
+        self.assertEqual(news2["score"], 10)
+        self.assertEqual(news2["risk"], "high")
+        self.assertTrue(news2["red_score"])
+        detail = snaps[29][
+            "acute_mesenteric_ischemia"
+        ]["beds"][0]
+        self.assertTrue(
+            detail["acute_mesenteric_ischemia_active"]
+        )
+        self.assertEqual(
+            detail["acute_mesenteric_ischemia_until"],
+            60.0,
+        )
+        self.assertEqual(
+            detail["drift"],
+            {"heart_rate": 16.9, "resp_rate": 5.72,
+             "spo2": -1.56, "systolic": -22.1,
+             "diastolic": -13.0, "temperature": 0.52},
+        )
+        self.assertTrue(detail["drifting"])
+        summary = snaps[29]["acute_mesenteric_ischemia"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(summary["max_drift"], detail["drift"])
+
+    def test_acute_mesenteric_ischemia_alarm(self):
+        ward = self._acute_mesenteric_ischemia_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertNotIn(
+            "acute_mesenteric_ischemia",
+            snaps[3]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "acute_mesenteric_ischemia",
+            snaps[4]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "acute_mesenteric_ischemia",
+            snaps[58]["beds"][0]["alarms"],
+        )
+        self.assertNotIn(
+            "acute_mesenteric_ischemia",
+            snaps[59]["beds"][0]["alarms"],
+        )
+        self.assertTrue(
+            all(
+                "acute_mesenteric_ischemia"
+                not in s["beds"][1]["alarms"]
+                for s in snaps
+            )
+        )
+        history = list(ward.monitors[0].alarm_history)
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"]
+             == "acute_mesenteric_ischemia"],
+            [{"alarm": "acute_mesenteric_ischemia",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
+        # The falling systolic trips
+        # hypotension and the climbing
+        # respiratory rate trips tachypnea.
+        # The heart rate never reaches
+        # tachycardia, the temperature never
+        # reaches fever, and the falling
+        # saturation never reaches low_spo2.
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "hypotension"],
+            [{"alarm": "hypotension", "raised_t": 38.0,
+              "cleared_t": 83.0}],
+        )
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "tachypnea"],
+            [{"alarm": "tachypnea", "raised_t": 45.0,
+              "cleared_t": 61.0}],
+        )
+        for alarm in ("tachycardia", "fever", "low_spo2"):
+            self.assertEqual(
+                [a for a in history if a["alarm"] == alarm],
+                [],
+            )
+
+    def test_drift_recovers_after_acute_mesenteric_ischemia_settles(self):
+        ward = self._acute_mesenteric_ischemia_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        # The acute_mesenteric_ischemia
+        # settles at t=60: all six shrink
+        # 0.7 a tick; temperature gone at
+        # t=61, spo2 at t=64, resp_rate at
+        # t=77, diastolic at t=99,
+        # heart_rate at t=111, and systolic
+        # — the largest — at t=126.
+        self.assertEqual(
+            snaps[59]["beds"][0][
+                "acute_mesenteric_ischemia_drift"
+            ],
+            {"heart_rate": 35.05, "resp_rate": 11.4,
+             "spo2": -2.6, "systolic": -46.05,
+             "diastolic": -26.8, "temperature": 0.4},
+        )
+        self.assertEqual(
+            snaps[60]["beds"][0][
+                "acute_mesenteric_ischemia_drift"
+            ],
+            {"heart_rate": 34.35, "resp_rate": 10.7,
+             "spo2": -1.9, "systolic": -45.35,
+             "diastolic": -26.1},
+        )
+        self.assertEqual(
+            snaps[63]["beds"][0][
+                "acute_mesenteric_ischemia_drift"
+            ],
+            {"heart_rate": 32.25, "resp_rate": 8.6,
+             "systolic": -43.25, "diastolic": -24.0},
+        )
+        self.assertEqual(
+            snaps[76]["beds"][0][
+                "acute_mesenteric_ischemia_drift"
+            ],
+            {"heart_rate": 23.15, "systolic": -34.15,
+             "diastolic": -14.9},
+        )
+        self.assertEqual(
+            snaps[98]["beds"][0][
+                "acute_mesenteric_ischemia_drift"
+            ],
+            {"heart_rate": 7.75, "systolic": -18.75},
+        )
+        self.assertEqual(
+            snaps[110]["beds"][0][
+                "acute_mesenteric_ischemia_drift"
+            ],
+            {"systolic": -10.35},
+        )
+        self.assertEqual(
+            snaps[125]["beds"][0][
+                "acute_mesenteric_ischemia_drift"
+            ],
+            {},
+        )
+        self.assertFalse(
+            snaps[125]["acute_mesenteric_ischemia"][
+                "beds"
+            ][0]["drifting"]
+        )
+        self.assertEqual(
+            snaps[125]["acute_mesenteric_ischemia"][
+                "beds_drifting"
+            ],
+            0,
+        )
+        self.assertEqual(
+            snaps[180]["acute_mesenteric_ischemia"][
+                "max_drift"
+            ],
+            {},
+        )
+
+    def test_drift_clears_on_new_admission(self):
+        ward = Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "acute_mesenteric_ischemia", at=5,
+                    duration=55, bed=0,
+                    acute_mesenteric_ischemia=(
+                        self.ACUTE_MESENTERIC_ISCHEMIA
+                    ),
+                )
+            ],
+            seed=42,
+            cleaning_s=1.0,
+        )
+        for _ in range(30):
+            ward.tick()
+        m = ward.monitors[0]
+        self.assertEqual(
+            m.acute_mesenteric_ischemia_drift,
+            {"heart_rate": 16.9, "resp_rate": 5.72,
+             "spo2": -1.56, "systolic": -22.1,
+             "diastolic": -13.0, "temperature": 0.52},
+        )
+        ward.discharge(0)
+        ward.tick()
+        ward.admit(0, profile="stable")
+        self.assertEqual(
+            m.acute_mesenteric_ischemia_drift, {}
+        )
+
+    def test_acute_mesenteric_ischemia_summary_and_endpoint(self):
+        ward = self._acute_mesenteric_ischemia_ward()
+        snaps = [ward.tick() for _ in range(40)]
+        summary = snaps[39]["acute_mesenteric_ischemia"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"heart_rate": 23.4, "resp_rate": 7.92,
+             "spo2": -2.16, "systolic": -30.6,
+             "diastolic": -18.0, "temperature": 0.72},
+        )
+        server, port = serve_in_thread(ward)
+        try:
+            status, body = get(
+                port, "/acute-mesenteric-ischemia"
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                json.loads(body)["beds"][0]["drift"],
+                summary["max_drift"],
+            )
+            self.assertEqual(
+                json.loads(body)["beds_affected"], 1
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        partitioned = Ward(
+            beds=2,
+            chaos=[ChaosEvent("partition", at=1, duration=5)],
+            seed=4,
+        )
+        partitioned.tick()
+        server, port = serve_in_thread(partitioned)
+        try:
+            status, body = get(
+                port, "/acute-mesenteric-ischemia"
+            )
+            self.assertEqual(status, 503)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_websocket_carries_acute_mesenteric_ischemia(self):
+        ward = self._acute_mesenteric_ischemia_ward()
+        for _ in range(10):
+            ward.tick()  # t=10
+        server, port = serve_in_thread(ward)
+        try:
+            ws = WsClient(port)
+            try:
+                msg = json.loads(ws.read_until_opcode(1))
+                # Next tick t=11: one more drift step.
+                self.assertEqual(
+                    msg["acute_mesenteric_ischemia"][
+                        "beds_affected"
+                    ],
+                    1,
+                )
+                expected = {"heart_rate": 4.55,
+                            "resp_rate": 1.54,
+                            "spo2": -0.42,
+                            "systolic": -5.95,
+                            "diastolic": -3.5,
+                            "temperature": 0.14}
+                self.assertEqual(
+                    msg["acute_mesenteric_ischemia"][
+                        "beds"
+                    ][0]["drift"],
+                    expected,
+                )
+                self.assertEqual(
+                    msg["beds"][0][
+                        "acute_mesenteric_ischemia_drift"
+                    ],
+                    expected,
+                )
+            finally:
+                ws.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_summary_reports_acute_mesenteric_ischemia(self):
+        ward = self._acute_mesenteric_ischemia_ward()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        with Recorder(path, ward.beds, ward.rate_hz,
+                      seed=42) as rec:
+            ward.recorder = rec
+            for _ in range(40):
+                ward.tick()
+        summary = summarize(path)
+        drift = {"heart_rate": 23.4, "resp_rate": 7.92,
+                 "spo2": -2.16, "systolic": -30.6,
+                 "diastolic": -18.0, "temperature": 0.72}
+        self.assertEqual(
+            summary["acute_mesenteric_ischemia"],
+            {
+                "beds_affected": 1,
+                "beds_drifting": 1,
+                "max_drift": drift,
+                "beds": {"0": drift},
+            },
+        )
+
+    def test_scenario_file_loads_and_runs(self):
+        cfg = load_scenario(
+            "scenarios/acute-mesenteric-ischemia.json"
+        )
+        self.assertEqual(len(cfg["chaos"]), 1)
+        self.assertEqual(
+            cfg["chaos"][0].type,
+            "acute_mesenteric_ischemia",
+        )
+        self.assertEqual(
+            cfg["chaos"][0].acute_mesenteric_ischemia,
+            self.ACUTE_MESENTERIC_ISCHEMIA,
+        )
+        ward = build_ward(cfg, seed=42)
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertEqual(
+            snaps[58]["acute_mesenteric_ischemia"][
+                "beds_affected"
+            ],
+            1,
+        )
+        self.assertEqual(
+            snaps[58]["acute_mesenteric_ischemia"][
+                "beds_drifting"
+            ],
+            1,
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0][
+                "acute_mesenteric_ischemia_drift"
+            ],
+            {"heart_rate": 35.75, "resp_rate": 12.1,
+             "spo2": -3.3, "systolic": -46.75,
+             "diastolic": -27.5, "temperature": 1.1},
+        )
+        self.assertEqual(
+            snaps[58]["beds"][1][
+                "acute_mesenteric_ischemia_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            snaps[125]["beds"][0][
+                "acute_mesenteric_ischemia_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            [a for a in ward.monitors[0].alarm_history
+             if a["alarm"]
+             == "acute_mesenteric_ischemia"],
+            [{"alarm": "acute_mesenteric_ischemia",
               "raised_t": 5.0, "cleared_t": 60.0}],
         )
 

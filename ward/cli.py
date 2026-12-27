@@ -326,6 +326,9 @@ def load_scenario(path):
                     neuroleptic_malignant_syndrome=ev.get(
                         "neuroleptic_malignant_syndrome"
                     ),
+                    acute_mesenteric_ischemia=ev.get(
+                        "acute_mesenteric_ischemia"
+                    ),
                     rhabdomyolysis=ev.get(
                         "rhabdomyolysis"
                     ),

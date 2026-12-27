@@ -503,6 +503,14 @@ def make_handler(ward):
                     200,
                     ward.neuroleptic_malignant_syndrome_summary(),
                 )
+            elif path == "/acute-mesenteric-ischemia":
+                if ward.partitioned:
+                    self._send_json(503, {"error": "partitioned"})
+                    return
+                self._send_json(
+                    200,
+                    ward.acute_mesenteric_ischemia_summary(),
+                )
             elif path == "/rhabdomyolysis":
                 if ward.partitioned:
                     self._send_json(503, {"error": "partitioned"})
@@ -808,6 +816,9 @@ def make_handler(ward):
                         ),
                         "neuroleptic_malignant_syndrome": (
                             ward.neuroleptic_malignant_syndrome_summary()
+                        ),
+                        "acute_mesenteric_ischemia": (
+                            ward.acute_mesenteric_ischemia_summary()
                         ),
                         "rhabdomyolysis": (
                             ward.rhabdomyolysis_summary()

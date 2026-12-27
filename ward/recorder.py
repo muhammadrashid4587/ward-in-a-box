@@ -203,6 +203,7 @@ def summarize(path):
     last_acute_respiratory_distress_syndrome = None
     last_hypertensive_emergency = None
     last_neuroleptic_malignant_syndrome = None
+    last_acute_mesenteric_ischemia = None
     last_rhabdomyolysis = None
     last_acute_cholecystitis = None
     last_serotonin_syndrome = None
@@ -504,6 +505,12 @@ def summarize(path):
             ):
                 last_neuroleptic_malignant_syndrome = obj[
                     "neuroleptic_malignant_syndrome"
+                ]
+            if isinstance(
+                obj.get("acute_mesenteric_ischemia"), dict
+            ):
+                last_acute_mesenteric_ischemia = obj[
+                    "acute_mesenteric_ischemia"
                 ]
             if isinstance(
                 obj.get("rhabdomyolysis"), dict
@@ -3751,6 +3758,42 @@ def summarize(path):
                 ),
             }
             if last_neuroleptic_malignant_syndrome is not None
+            else None
+        ),
+        # acute_mesenteric_ischemia
+        # totals from the last tick: how
+        # many beds have a patient with
+        # acute_mesenteric_ischemia, how
+        # many are drifting, the largest
+        # drift per vital, and each
+        # drifting bed's drift — so a run's
+        # acute_mesenteric_ischemia and
+        # its clinical cost are visible
+        # without replaying every tick.
+        "acute_mesenteric_ischemia": (
+            {
+                "beds_affected": (
+                    last_acute_mesenteric_ischemia[
+                        "beds_affected"
+                    ]
+                ),
+                "beds_drifting": (
+                    last_acute_mesenteric_ischemia[
+                        "beds_drifting"
+                    ]
+                ),
+                "max_drift": last_acute_mesenteric_ischemia[
+                    "max_drift"
+                ],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_acute_mesenteric_ischemia[
+                        "beds"
+                    ]
+                    if b["drifting"]
+                },
+            }
+            if last_acute_mesenteric_ischemia is not None
             else None
         ),
         # rhabdomyolysis totals from the last
