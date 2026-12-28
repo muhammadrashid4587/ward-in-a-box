@@ -3766,7 +3766,13 @@ def summarize(path):
         # acute_mesenteric_ischemia, how
         # many are drifting, the largest
         # drift per vital, and each
-        # drifting bed's drift — so a run's
+        # drifting bed's drift — plus how many
+        # acute-mesenteric-ischemia hook
+        # events fired this run, and whether
+        # the acute-mesenteric-ischemia hooks
+        # are configured and how many hook
+        # deliveries were invoked, failed,
+        # retried, and delivered — so a run's
         # acute_mesenteric_ischemia and
         # its clinical cost are visible
         # without replaying every tick.
@@ -3792,6 +3798,23 @@ def summarize(path):
                     ]
                     if b["drifting"]
                 },
+                "event_count": (
+                    last_acute_mesenteric_ischemia.get(
+                        "event_count", 0
+                    )
+                ),
+                "acute_mesenteric_ischemia_hooks": (
+                    last_acute_mesenteric_ischemia.get(
+                        "acute_mesenteric_ischemia_hooks",
+                        {
+                            "configured": False,
+                            "invoked": 0,
+                            "failed": 0,
+                            "retries": 0,
+                            "delivered": 0,
+                        },
+                    )
+                ),
             }
             if last_acute_mesenteric_ischemia is not None
             else None

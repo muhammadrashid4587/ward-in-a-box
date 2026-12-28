@@ -66,6 +66,7 @@ from .alert_hooks import (
     validate_acute_respiratory_distress_syndrome_hooks,
     validate_hypertensive_emergency_hooks,
     validate_neuroleptic_malignant_syndrome_hooks,
+    validate_acute_mesenteric_ischemia_hooks,
     validate_staff_shortage_hooks,
     validate_stale_hooks,
     validate_trend_alert_hooks,
@@ -1412,6 +1413,24 @@ def load_scenario(path):
             raise ValueError(
                 "neuroleptic_malignant_syndrome_hooks: %s" % e
             )
+    acute_mesenteric_ischemia_hooks = None
+    if "acute_mesenteric_ischemia_hooks" in data:
+        if not isinstance(
+            data["acute_mesenteric_ischemia_hooks"], dict
+        ):
+            raise ValueError(
+                "acute_mesenteric_ischemia_hooks must be an object"
+            )
+        try:
+            acute_mesenteric_ischemia_hooks = (
+                validate_acute_mesenteric_ischemia_hooks(
+                    data["acute_mesenteric_ischemia_hooks"]
+                )
+            )
+        except ValueError as e:
+            raise ValueError(
+                "acute_mesenteric_ischemia_hooks: %s" % e
+            )
     staff_shortage_hooks = None
     if "staff_shortage_hooks" in data:
         if not isinstance(data["staff_shortage_hooks"], dict):
@@ -1552,6 +1571,7 @@ def load_scenario(path):
         "acute_respiratory_distress_syndrome_hooks": acute_respiratory_distress_syndrome_hooks,
         "hypertensive_emergency_hooks": hypertensive_emergency_hooks,
         "neuroleptic_malignant_syndrome_hooks": neuroleptic_malignant_syndrome_hooks,
+        "acute_mesenteric_ischemia_hooks": acute_mesenteric_ischemia_hooks,
         "staff_shortage_hooks": staff_shortage_hooks,
         "partition_hooks": partition_hooks,
         "dropout_hooks": dropout_hooks,
@@ -1732,6 +1752,9 @@ def build_ward(cfg, seed=None, recorder=None):
         ),
         neuroleptic_malignant_syndrome_hooks=cfg.get(
             "neuroleptic_malignant_syndrome_hooks"
+        ),
+        acute_mesenteric_ischemia_hooks=cfg.get(
+            "acute_mesenteric_ischemia_hooks"
         ),
         staff_shortage_hooks=cfg.get(
             "staff_shortage_hooks"
