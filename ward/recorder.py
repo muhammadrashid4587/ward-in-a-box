@@ -204,6 +204,7 @@ def summarize(path):
     last_hypertensive_emergency = None
     last_neuroleptic_malignant_syndrome = None
     last_acute_mesenteric_ischemia = None
+    last_acute_cholangitis = None
     last_rhabdomyolysis = None
     last_acute_cholecystitis = None
     last_serotonin_syndrome = None
@@ -511,6 +512,12 @@ def summarize(path):
             ):
                 last_acute_mesenteric_ischemia = obj[
                     "acute_mesenteric_ischemia"
+                ]
+            if isinstance(
+                obj.get("acute_cholangitis"), dict
+            ):
+                last_acute_cholangitis = obj[
+                    "acute_cholangitis"
                 ]
             if isinstance(
                 obj.get("rhabdomyolysis"), dict
@@ -3817,6 +3824,42 @@ def summarize(path):
                 ),
             }
             if last_acute_mesenteric_ischemia is not None
+            else None
+        ),
+        # acute_cholangitis
+        # totals from the last tick: how
+        # many beds have a patient with
+        # acute_cholangitis, how
+        # many are drifting, the largest
+        # drift per vital, and each
+        # drifting bed's drift — so a run's
+        # acute_cholangitis and
+        # its clinical cost are visible
+        # without replaying every tick.
+        "acute_cholangitis": (
+            {
+                "beds_affected": (
+                    last_acute_cholangitis[
+                        "beds_affected"
+                    ]
+                ),
+                "beds_drifting": (
+                    last_acute_cholangitis[
+                        "beds_drifting"
+                    ]
+                ),
+                "max_drift": last_acute_cholangitis[
+                    "max_drift"
+                ],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_acute_cholangitis[
+                        "beds"
+                    ]
+                    if b["drifting"]
+                },
+            }
+            if last_acute_cholangitis is not None
             else None
         ),
         # rhabdomyolysis totals from the last

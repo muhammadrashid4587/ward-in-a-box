@@ -330,6 +330,9 @@ def load_scenario(path):
                     acute_mesenteric_ischemia=ev.get(
                         "acute_mesenteric_ischemia"
                     ),
+                    acute_cholangitis=ev.get(
+                        "acute_cholangitis"
+                    ),
                     rhabdomyolysis=ev.get(
                         "rhabdomyolysis"
                     ),

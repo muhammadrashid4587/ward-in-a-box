@@ -171,6 +171,10 @@ acute mesenteric ischemia that starves a
 patient's bowel of blood until their heart
 rate, breathing, and temperature climb and
 their blood pressure and saturation fall,
+acute cholangitis that blocks a
+patient's bile duct with infected bile until their heart
+rate, breathing, and temperature climb and
+their blood pressure and saturation fall,
 rhabdomyolysis that breaks down muscle until
 a patient's heart rate, breathing, and
 temperature climb and their blood pressure
@@ -1672,6 +1676,36 @@ python3 -m ward.cli scenarios/neuroleptic-malignant-syndrome.json --seed 42
 # untouched
 python3 -m ward.cli scenarios/acute-mesenteric-ischemia.json --seed 42
 
+# Acute cholangitis: bed 0's
+# patient has acute_cholangitis
+# from 5 s to 60 s — an
+# acute_cholangitis alarm raises
+# at 5 s and clears at 60 s, the heart
+# rate climbs 0.65 bpm a tick to 35.75 by
+# 59 s — reading 111.11 — the respiratory
+# rate climbs 0.22 a tick to 12.1 —
+# reading 25.44, tachypnea from 45 s —
+# the systolic falls 0.85 a tick to
+# -46.75 — reading 63.55, hypotension
+# from 38 s — the diastolic falls 0.5 a
+# tick to -27.5 — reading 47.02 — the
+# temperature climbs 0.02 a tick to 1.1 —
+# reading 37.97 — and the saturation
+# falls 0.06 a tick to -3.3 — reading
+# 92.87, score 10 (high) — then all six
+# recover 0.7 a tick once
+# IV fluids,
+# broad-spectrum antibiotics, and
+# urgent biliary drainage relieve the obstruction,
+# the temperature drift gone at 61 s, the
+# saturation drift at 64 s, the
+# respiratory-rate drift at 77 s, the
+# diastolic at 99 s, the heart rate at
+# 111 s, and the systolic back to zero at
+# 126 s, while bed 1, not targeted, is
+# untouched
+python3 -m ward.cli scenarios/acute-cholangitis.json --seed 42
+
 # Myxedema-coma hooks: the same ward, with the
 # myxedema coma starting at 5 s and
 # levothyroxine, hydrocortisone, passive
@@ -2491,6 +2525,21 @@ python3 -m ward.cli scenarios/example.json --seed 42
   beds are drifting, and the largest
   drift per vital — as JSON (503 while
   partitioned)
+- `GET /acute-cholangitis` —
+  per-bed acute_cholangitis
+  state: whether the patient has
+  acute_cholangitis, when
+  IV fluids,
+  broad-spectrum antibiotics, and
+  urgent biliary drainage end the window, and
+  how far each vital has drifted from
+  the acute_cholangitis, plus
+  ward totals — how many beds have a
+  patient with
+  acute_cholangitis, how many
+  beds are drifting, and the largest
+  drift per vital — as JSON (503 while
+  partitioned)
 - `GET /rhabdomyolysis` — per-bed
   rhabdomyolysis state: whether the patient
   has rhabdomyolysis, when aggressive IV fluids,
@@ -2769,6 +2818,9 @@ summary from
 the acute-mesenteric-ischemia
 summary from
 `/acute-mesenteric-ischemia`,
+the acute-cholangitis
+summary from
+`/acute-cholangitis`,
 and the partition summary from `/partition`,
 and the stale summary from `/stale`,
 and the alarm-storm summary from `/alarm-storm`,
@@ -4056,6 +4108,44 @@ Chaos types:
   per second, the patient stabilising on
   treatment. See Acute mesenteric
   ischemia below.
+
+- `acute_cholangitis` — a
+  patient has
+  acute_cholangitis for
+  `duration` seconds; needs
+  `"acute_cholangitis"`, a
+  map with `"drift"` (a map of vital to
+  drift rate per second, required — for
+  example `{"heart_rate": 0.65,
+  "resp_rate": 0.22, "spo2": -0.06,
+  "systolic": -0.85, "diastolic": -0.5,
+  "temperature": 0.02}`), and
+  `"recovery_rate"` (how fast each
+  vital's drift shrinks back per second
+  once IV fluids,
+  broad-spectrum antibiotics, and
+  urgent biliary drainage relieve the obstruction,
+  default the largest absolute drift
+  rate). While the
+  acute_cholangitis
+  lasts the patient drifts: their true
+  vitals move by the configured rates
+  per second, the alarms, the NEWS2
+  score, trend alerts, and escalations
+  all respond, and an
+  `acute_cholangitis` alarm
+  raises until the
+  acute_cholangitis
+  settles. Any patient can develop it —
+  there is no device to be on, so no bed
+  is exempt — and which patient is
+  affected is the event's target beds.
+  Once the
+  acute_cholangitis settles
+  the drift recovers at `recovery_rate`
+  per second, the patient stabilising on
+  treatment. See Acute
+  cholangitis below.
 
 - `rhabdomyolysis` — a patient has rhabdomyolysis for `duration` seconds; needs
   `"rhabdomyolysis"`, a map with `"drift"`
@@ -11296,6 +11386,147 @@ diastolic at 99 s, the heart rate at
 126 s, while bed 1, not targeted, never
 drifts.
 
+## Acute cholangitis
+
+An `acute_cholangitis` chaos
+event puts a patient with
+acute_cholangitis for a
+window, so the patient deteriorates off
+a stable baseline:
+
+```json
+{"type": "acute_cholangitis",
+ "at": 5, "duration": 55,
+ "acute_cholangitis":
+   {"drift": {"heart_rate": 0.65,
+              "resp_rate": 0.22,
+              "spo2": -0.06,
+              "systolic": -0.85,
+              "diastolic": -0.5,
+              "temperature": 0.02},
+    "recovery_rate": 0.7}}
+```
+
+Any patient can develop it: there is no
+device to be on, so no patient flag
+gates the event — which patient is
+affected is the event's target beds, and
+a bed the event does not target is
+untouched. While the
+acute_cholangitis lasts,
+the patient's true vitals move by the
+configured `drift` rates per second — a
+blocked bile duct traps infected
+bile under pressure, so the heart and
+respiratory rates climb with severe
+right-upper-quadrant pain and sepsis,
+the temperature climbs as bacteria enter
+the bloodstream, and the systolic and
+diastolic pressures and the saturation
+fall as infection spreads from the obstructed
+biliary tree and septic shock develops — so the
+hypotension and tachypnea alarms, the
+NEWS2 score, trend alerts, and
+escalations all respond exactly as they
+would to a patient genuinely with
+acute_cholangitis, and an
+`acute_cholangitis` alarm
+raises the tick it starts and clears
+the tick IV fluids,
+broad-spectrum antibiotics, and
+urgent biliary drainage relieve the obstruction and
+settle the
+acute_cholangitis. It is a
+real change, not a sensor error: the
+drift is added to the patient's walked
+vitals, like the
+neuroleptic-malignant-syndrome drift,
+and the reported reading is still
+clamped inside the plausible envelope.
+Once the
+acute_cholangitis settles
+the drift shrinks back toward zero at
+`recovery_rate` per second, the patient
+stabilising on treatment. The drift is
+cleared on a new admission, like the
+oxygen deficit — and an
+acute_cholangitis window
+still running starts drifting the new
+patient again from zero. Every reading
+carries its drift
+(`"acute_cholangitis_drift"`),
+every snapshot carries an
+`"acute_cholangitis"`
+object with the per-bed state — whether
+the patient has
+acute_cholangitis, when
+IV fluids,
+broad-spectrum antibiotics, and
+urgent biliary drainage end the window, and
+how far each vital has drifted — and
+ward totals (how many beds have a
+patient with
+acute_cholangitis, how many
+beds are drifting, and the largest
+drift per vital), served on its own by
+`GET /acute-cholangitis`
+and carried in every WebSocket frame,
+and the run summary (`--summary`)
+reports the same totals from the last
+tick. Two honest limitations, shared
+with neuroleptic malignant syndrome:
+the drift has no cap of its own — a
+very long
+acute_cholangitis window
+keeps deteriorating the patient until
+it ends, and only the
+plausible-envelope clamp on the
+reported reading bounds it, so a
+scenario with a long window should use
+a modest rate — and there is no
+biliary measure of its own — no
+bilirubin level, bile-duct diameter,
+white-cell count, or imaging finding —
+so the
+acute_cholangitis is
+visible only through the drift and the
+`acute_cholangitis` alarm.
+See
+`scenarios/acute-cholangitis.json`
+for a runnable example: over a seeded
+220-tick run bed 0's patient has
+acute_cholangitis from 5 s
+to 60 s, the
+`acute_cholangitis` alarm
+raises at 5 s and clears at 60 s, the
+heart rate climbs 0.65 bpm a tick to
+35.75 at 59 s — reading 111.11, NEWS2
+heart-rate component 2 — the
+respiratory rate climbs 0.22 a tick to
+12.1 — reading 25.44, tachypnea from
+45 s, NEWS2 respiratory component 3 —
+the systolic falls 0.85 a tick to
+-46.75 — reading 63.55, hypotension
+from 38 s, NEWS2 systolic component 3
+— the diastolic falls 0.5 a tick to
+-27.5 — reading 47.02 — the
+temperature climbs 0.02 a tick to 1.1
+— reading 37.97, NEWS2 temperature
+component 0 — and the saturation falls
+0.06 a tick to -3.3 — reading 92.87,
+NEWS2 saturation component 2, score 10
+(high) — then all six recover 0.7 a
+tick once IV fluids,
+broad-spectrum antibiotics, and
+urgent biliary drainage relieve the obstruction,
+the temperature drift gone at 61 s, the
+saturation drift at 64 s, the
+respiratory-rate drift at 77 s, the
+diastolic at 99 s, the heart rate at
+111 s, and the systolic back to zero at
+126 s, while bed 1, not targeted, never
+drifts.
+
 ## Rhabdomyolysis
 
 A `rhabdomyolysis` chaos event puts a
@@ -17331,3 +17562,30 @@ the hook totals.
   snapshot, WebSocket frame, and the run
   summary)
   — done in v0.187.0
+- Acute cholangitis (a chaos
+  event that puts a patient with
+  acute_cholangitis for a
+  window — the heart rate, respiratory
+  rate, and temperature climb and the
+  systolic and diastolic pressures and
+  the saturation fall, by configured
+  rates per second, as a blocked
+  bile duct traps infected bile
+  under pressure, so the hypotension and
+  tachypnea alarms, the NEWS2 score,
+  trend alerts, and escalations all
+  respond, and an
+  `acute_cholangitis` alarm
+  raises until IV fluids,
+  broad-spectrum antibiotics,
+  and urgent biliary drainage relieve
+  the obstruction and settle it, with the
+  drift recovering at a configured rate
+  once it is over; any patient can
+  develop it, so the event targets beds
+  directly with no device flag to gate
+  on; in every snapshot, WebSocket
+  frame, a
+  `GET /acute-cholangitis`
+  endpoint, and the run summary)
+  — done in v0.188.0
