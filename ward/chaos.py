@@ -4841,6 +4841,16 @@ class ChaosEngine:
         # fires again.
         self._acute_mesenteric_ischemia_started = set()
         self._acute_mesenteric_ischemia_ended = set()
+        # Acute-cholangitis events
+        # fire their start hook once, on the
+        # first tick inside the window, and
+        # their end hook once, on the first
+        # tick after it — a second acute
+        # cholangitis window on the
+        # same beds is a new event, so it
+        # fires again.
+        self._acute_cholangitis_started = set()
+        self._acute_cholangitis_ended = set()
 
     def stockouts(self, ward, now):
         """Active pharmacy stockouts: ``{bed_id: {med, ...}}``.
@@ -6229,6 +6239,39 @@ class ChaosEngine:
                 ):
                     self._acute_mesenteric_ischemia_ended.add(id(ev))
                     ward._acute_mesenteric_ischemia_ended(ev, now)
+            # Acute cholangitis:
+            # the start hook fires once, on the
+            # first tick inside the window, and
+            # the end hook once, on the first
+            # tick after it — so scenario code
+            # hears the acute cholangitis
+            # start and
+            # IV fluids,
+            # broad-spectrum antibiotics, and
+            # urgent biliary drainage
+            # relieving the obstruction and settling
+            # the acute cholangitis
+            # exactly once per event, even
+            # across a run that ticks past the
+            # end. The check runs before the
+            # active gate below, so an end is
+            # caught on the tick the window
+            # closes. An
+            # acute-cholangitis window
+            # is per-bed, so the payload names
+            # the beds the event covers, not
+            # the whole ward.
+            if ev.type == "acute_cholangitis":
+                if ev.active(now):
+                    if id(ev) not in self._acute_cholangitis_started:
+                        self._acute_cholangitis_started.add(id(ev))
+                        ward._acute_cholangitis_started(ev, now)
+                elif (
+                    id(ev) in self._acute_cholangitis_started
+                    and id(ev) not in self._acute_cholangitis_ended
+                ):
+                    self._acute_cholangitis_ended.add(id(ev))
+                    ward._acute_cholangitis_ended(ev, now)
             # Staff shortage: the start hook fires once, on the
             # first tick inside the window, and the end hook
             # once, on the first tick after it — so scenario

@@ -270,14 +270,21 @@ broad-spectrum antibiotics, and urgent
 revascularisation restoring perfusion
 and settling it again — acute mesenteric
 ischemia starting or ending — fires the
-ward's ``acute_mesenteric_ischemia_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+ward's ``acute_mesenteric_ischemia_hooks``; a blocked
+bile duct traps infected bile under
+pressure in acute cholangitis or IV
+fluids, broad-spectrum antibiotics, and
+urgent biliary drainage relieving the
+obstruction and settling it again — acute
+cholangitis starting or ending — fires the
+ward's ``acute_cholangitis_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All sixty-nine share
+All seventy share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -1362,6 +1369,26 @@ def validate_acute_mesenteric_ischemia_hooks(value):
     return _validate_hooks(
         value, "acute_mesenteric_ischemia",
         "acute_mesenteric_ischemia_hooks",
+    )
+
+
+def validate_acute_cholangitis_hooks(value):
+    """Normalize an acute-cholangitis
+    hook config (see :func:`_validate_hooks`).
+
+    Fires when acute cholangitis
+    starts or ends — when a blocked bile
+    duct traps infected bile under
+    pressure and when IV fluids,
+    broad-spectrum antibiotics, and
+    urgent biliary drainage relieve
+    the obstruction and settle the acute
+    cholangitis again — rather than
+    when a NEWS2 event fires.
+    """
+    return _validate_hooks(
+        value, "acute_cholangitis",
+        "acute_cholangitis_hooks",
     )
 
 

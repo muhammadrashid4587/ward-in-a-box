@@ -67,6 +67,7 @@ from .alert_hooks import (
     validate_hypertensive_emergency_hooks,
     validate_neuroleptic_malignant_syndrome_hooks,
     validate_acute_mesenteric_ischemia_hooks,
+    validate_acute_cholangitis_hooks,
     validate_staff_shortage_hooks,
     validate_stale_hooks,
     validate_trend_alert_hooks,
@@ -1434,6 +1435,24 @@ def load_scenario(path):
             raise ValueError(
                 "acute_mesenteric_ischemia_hooks: %s" % e
             )
+    acute_cholangitis_hooks = None
+    if "acute_cholangitis_hooks" in data:
+        if not isinstance(
+            data["acute_cholangitis_hooks"], dict
+        ):
+            raise ValueError(
+                "acute_cholangitis_hooks must be an object"
+            )
+        try:
+            acute_cholangitis_hooks = (
+                validate_acute_cholangitis_hooks(
+                    data["acute_cholangitis_hooks"]
+                )
+            )
+        except ValueError as e:
+            raise ValueError(
+                "acute_cholangitis_hooks: %s" % e
+            )
     staff_shortage_hooks = None
     if "staff_shortage_hooks" in data:
         if not isinstance(data["staff_shortage_hooks"], dict):
@@ -1575,6 +1594,7 @@ def load_scenario(path):
         "hypertensive_emergency_hooks": hypertensive_emergency_hooks,
         "neuroleptic_malignant_syndrome_hooks": neuroleptic_malignant_syndrome_hooks,
         "acute_mesenteric_ischemia_hooks": acute_mesenteric_ischemia_hooks,
+        "acute_cholangitis_hooks": acute_cholangitis_hooks,
         "staff_shortage_hooks": staff_shortage_hooks,
         "partition_hooks": partition_hooks,
         "dropout_hooks": dropout_hooks,
@@ -1758,6 +1778,9 @@ def build_ward(cfg, seed=None, recorder=None):
         ),
         acute_mesenteric_ischemia_hooks=cfg.get(
             "acute_mesenteric_ischemia_hooks"
+        ),
+        acute_cholangitis_hooks=cfg.get(
+            "acute_cholangitis_hooks"
         ),
         staff_shortage_hooks=cfg.get(
             "staff_shortage_hooks"

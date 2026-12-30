@@ -1761,6 +1761,17 @@ python3 -m ward.cli scenarios/neuroleptic-malignant-syndrome-hooks.json --seed 4
 # endpoint is logged, never fatal)
 python3 -m ward.cli scenarios/acute-mesenteric-ischemia-hooks.json --seed 42
 
+# Acute-cholangitis hooks:
+# the same ward, with the acute cholangitis
+# starting at 5 s and IV fluids,
+# broad-spectrum antibiotics, and urgent
+# biliary drainage relieving the
+# obstruction and settling it at 60 s also
+# POSTed to a webhook (here a placeholder
+# URL — point it at your own endpoint; a
+# dead endpoint is logged, never fatal)
+python3 -m ward.cli scenarios/acute-cholangitis-hooks.json --seed 42
+
 # Toxic-shock-syndrome hooks: the same ward, with
 # the toxic shock syndrome starting at 5 s and
 # source control and clindamycin, antibiotics,
@@ -12375,6 +12386,108 @@ settle the acute mesenteric ischemia at
 webhook, with 2 hook deliveries invoked
 and 0 failed against a stub server.
 
+## Acute-cholangitis hooks
+
+A patient with acute cholangitis
+is the moment a ward most
+needs the outside world to hear about
+it — and the moment someone needs to
+start IV fluids, broad-spectrum
+antibiotics, and urgent biliary
+drainage, because the patient
+is deteriorating now and will keep
+drifting until the acute cholangitis
+settles, as a blocked bile duct traps
+infected bile under pressure. A ward
+that wants the outside
+world to hear about that moment — a
+dashboard, a pager, the team treating
+the acute cholangitis —
+configures acute-cholangitis
+hooks, the same channels as the NEWS2
+hooks (webhook and/or in-process
+callback), on the same best-effort,
+never-fatal terms:
+
+```json
+{"acute_cholangitis_hooks": {"webhook_url": "http://127.0.0.1:18099/hooks"}}
+```
+
+Two events fire.
+`acute_cholangitis_started`
+fires once, in the tick a patient
+develops acute cholangitis,
+with the acute-cholangitis
+window (`"at"`, `"ends"`, `"duration"`),
+the beds it covers — an
+acute-cholangitis window is
+per-bed, so only the beds the event
+targets — and the
+acute-cholangitis config, its
+drift rates and its recovery rate, so a
+hook knows how fast the patient will
+drift and recover.
+`acute_cholangitis_ended`
+fires once, in the tick
+IV fluids,
+broad-spectrum antibiotics, and urgent
+biliary drainage relieve the
+obstruction and
+settle the acute cholangitis,
+with the same window and config. A
+patient with acute cholangitis
+for fifty-five ticks fires once, not
+fifty-five times, and a second
+acute-cholangitis window fires
+again — the start and end are per
+event, not per run. An in-process
+callback gets the same payloads in the
+tick the event fires (Python API only —
+a scenario file cannot hold a callable),
+so scenario code can page the team
+directly. Each event records whether
+the hook was invoked (`"hook_invoked"`,
+False with no hooks) and any
+synchronous error (`"hook_errors"`), and
+the acute-cholangitis summary
+carries the current state
+(`"beds_affected"`, `"beds_drifting"`,
+`"max_drift"`, per-bed
+`"acute_cholangitis_active"`,
+`"acute_cholangitis_until"`,
+and `"drift"`), the event totals
+(`"event_count"`, the full `"events"`
+history) and the ward
+acute-cholangitis hook totals
+(`"acute_cholangitis_hooks"`:
+whether any hook is configured, how
+many deliveries were invoked, how many
+failed, how many retries were spent,
+and how many deliveries eventually
+landed) — in
+`GET /acute-cholangitis`, every
+snapshot and WebSocket frame, and the
+run summary (`--summary`). The same
+retry rules as the NEWS2 hooks apply — a
+failed webhook POST is retried with
+backoff up to `"max_retries"` times, and
+the event records `"hook_retries"` and
+`"hook_final_status"` alongside
+`"hook_invoked"`. Hooks are off by
+default, so a ward with none configured
+behaves exactly as before. See
+`scenarios/acute-cholangitis-hooks.json`
+for a runnable example: over a seeded
+65-tick run bed 0's patient has acute
+cholangitis from 5 s and IV fluids,
+broad-spectrum antibiotics, and urgent
+biliary drainage relieve the
+obstruction and settle the acute
+cholangitis at
+60 s — POSTed to the configured
+webhook, with 2 hook deliveries invoked
+and 0 failed against a stub server.
+
 ## Acute-kidney-injury hooks
 
 A patient with acute kidney injury is the moment a
@@ -17589,3 +17702,25 @@ the hook totals.
   `GET /acute-cholangitis`
   endpoint, and the run summary)
   — done in v0.188.0
+- Acute-cholangitis hooks
+  (when a patient develops acute
+  cholangitis or IV fluids,
+  broad-spectrum antibiotics, and urgent
+  biliary drainage relieve the
+  obstruction and settle the acute
+  cholangitis, the ward POSTs an
+  `acute_cholangitis_started` /
+  `acute_cholangitis_ended`
+  event to a configured webhook and/or
+  in-process callback, on the same
+  best-effort, never-fatal terms as the
+  other chaos hooks — with the
+  acute-cholangitis window, the
+  beds it covers, and the
+  acute-cholangitis drift and
+  recovery config; the event history and
+  hook totals in
+  `GET /acute-cholangitis`, every
+  snapshot, WebSocket frame, and the run
+  summary)
+  — done in v0.189.0

@@ -3832,7 +3832,13 @@ def summarize(path):
         # acute_cholangitis, how
         # many are drifting, the largest
         # drift per vital, and each
-        # drifting bed's drift — so a run's
+        # drifting bed's drift — plus how many
+        # acute-cholangitis hook
+        # events fired this run, and whether
+        # the acute-cholangitis hooks
+        # are configured and how many hook
+        # deliveries were invoked, failed,
+        # retried, and delivered — so a run's
         # acute_cholangitis and
         # its clinical cost are visible
         # without replaying every tick.
@@ -3858,6 +3864,23 @@ def summarize(path):
                     ]
                     if b["drifting"]
                 },
+                "event_count": (
+                    last_acute_cholangitis.get(
+                        "event_count", 0
+                    )
+                ),
+                "acute_cholangitis_hooks": (
+                    last_acute_cholangitis.get(
+                        "acute_cholangitis_hooks",
+                        {
+                            "configured": False,
+                            "invoked": 0,
+                            "failed": 0,
+                            "retries": 0,
+                            "delivered": 0,
+                        },
+                    )
+                ),
             }
             if last_acute_cholangitis is not None
             else None
