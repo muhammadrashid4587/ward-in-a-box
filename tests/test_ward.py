@@ -121,6 +121,7 @@ from ward.chaos import (
     validate_bowel_obstruction,
     validate_acute_kidney_injury,
     validate_acute_liver_failure,
+    validate_hemolytic_transfusion_reaction,
     validate_necrotizing_fasciitis,
     validate_toxic_shock_syndrome,
     validate_myxedema_coma,
@@ -58736,6 +58737,529 @@ class TestAcuteCholangitis(unittest.TestCase):
              if a["alarm"]
              == "acute_cholangitis"],
             [{"alarm": "acute_cholangitis",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
+
+
+
+class TestHemolyticTransfusionReaction(unittest.TestCase):
+    # Hemolytic transfusion reaction: bed 0's
+    # patient has
+    # hemolytic_transfusion_reaction
+    # from t=5 for 55 s — an incompatible
+    # transfusion destroys red cells
+    # under pressure, so their heart rate climbs
+    # 0.6 bpm a tick, their respiratory
+    # rate climbs 0.2 a tick, their
+    # saturation falls 0.06 a tick, their
+    # systolic falls 0.8 a tick, their
+    # diastolic falls 0.45 a tick, and their
+    # temperature climbs 0.025 a tick. Then
+    # all six recover 0.65 a tick once
+    # stopping the transfusion,
+    # IV fluids, and
+    # supportive care halt the hemolysis —
+    # and an hemolytic_transfusion_reaction
+    # alarm raises until they do. Bed 1,
+    # not targeted, is untouched.
+    HEMOLYTIC_TRANSFUSION_REACTION = {
+        "drift": {"heart_rate": 0.6, "resp_rate": 0.2,
+                  "spo2": -0.05, "systolic": -0.8,
+                  "diastolic": -0.45,
+                  "temperature": 0.025},
+        "recovery_rate": 0.65,
+    }
+
+    def _hemolytic_transfusion_reaction_ward(self):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "hemolytic_transfusion_reaction",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    hemolytic_transfusion_reaction=(
+                        self.HEMOLYTIC_TRANSFUSION_REACTION
+                    ),
+                )
+            ],
+            seed=42,
+        )
+
+    def test_hemolytic_transfusion_reaction_config_validation(self):
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "hemolytic_transfusion_reaction", at=0,
+                duration=10, bed=0,
+            )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "hemolytic_transfusion_reaction", at=0,
+                duration=10, bed=0,
+                hemolytic_transfusion_reaction=(
+                    "hemolytic_transfusion_reaction"
+                ),
+            )
+        with self.assertRaises(ValueError):
+            validate_hemolytic_transfusion_reaction(None)
+        for bad_drift in (None, {}, {"spo2": 0},
+                          {"lactate": 1.0}):
+            with self.assertRaises(ValueError):
+                ChaosEvent(
+                    "hemolytic_transfusion_reaction", at=0,
+                    duration=10, bed=0,
+                    hemolytic_transfusion_reaction={
+                        "drift": bad_drift
+                    },
+                )
+        with self.assertRaises(ValueError):
+            ChaosEvent(
+                "hemolytic_transfusion_reaction", at=0,
+                duration=10, bed=0,
+                hemolytic_transfusion_reaction={
+                    "drift": {"temperature": 0.025},
+                    "recovery_rate": 0,
+                },
+            )
+        ev = ChaosEvent(
+            "hemolytic_transfusion_reaction", at=0,
+            duration=10, bed=0,
+            hemolytic_transfusion_reaction={
+                "drift": {"heart_rate": 0.6,
+                          "spo2": -0.05}
+            },
+        )
+        self.assertEqual(
+            ev.hemolytic_transfusion_reaction,
+            {
+                "drift": {"heart_rate": 0.6,
+                          "spo2": -0.05},
+                "recovery_rate": 0.6,
+            },
+        )
+        ev = ChaosEvent(
+            "hemolytic_transfusion_reaction", at=0,
+            duration=10, bed=0,
+            hemolytic_transfusion_reaction=(
+                self.HEMOLYTIC_TRANSFUSION_REACTION
+            ),
+        )
+        self.assertEqual(
+            ev.hemolytic_transfusion_reaction,
+            self.HEMOLYTIC_TRANSFUSION_REACTION,
+        )
+
+    def test_vitals_drift_while_hemolytic_transfusion_reaction(self):
+        ward = self._hemolytic_transfusion_reaction_ward()
+        snaps = [ward.tick() for _ in range(60)]
+        self.assertEqual(
+            snaps[3]["beds"][0][
+                "hemolytic_transfusion_reaction_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            snaps[4]["beds"][0][
+                "hemolytic_transfusion_reaction_drift"
+            ],
+            {"heart_rate": 0.6, "resp_rate": 0.2,
+             "spo2": -0.05, "systolic": -0.8,
+             "diastolic": -0.45, "temperature": 0.025},
+        )
+        # 55 ticks of drift by t=59.
+        self.assertEqual(
+            snaps[58]["beds"][0][
+                "hemolytic_transfusion_reaction_drift"
+            ],
+            {"heart_rate": 33.0, "resp_rate": 11.0,
+             "spo2": -2.75, "systolic": -44.0,
+             "diastolic": -24.75, "temperature": 1.375},
+        )
+        self.assertEqual(snaps[58]["beds"][0]["heart_rate"],
+                         108.36)
+        self.assertEqual(snaps[58]["beds"][0]["resp_rate"],
+                         24.34)
+        self.assertEqual(snaps[58]["beds"][0]["spo2"], 93.42)
+        self.assertEqual(snaps[58]["beds"][0]["systolic"],
+                         66.3)
+        self.assertEqual(snaps[58]["beds"][0]["diastolic"],
+                         49.77)
+        self.assertEqual(
+            snaps[58]["beds"][0]["temperature"], 38.24
+        )
+        self.assertTrue(
+            all(
+                s["beds"][1][
+                    "hemolytic_transfusion_reaction_drift"
+                ] == {}
+                for s in snaps
+            )
+        )
+        # NEWS2 at t=59: resp 3, spo2 1,
+        # systolic 3, heart rate 1,
+        # temperature 1 — score 9, high, red
+        # on the respiratory rate and systolic.
+        news2 = snaps[58]["beds"][0]["news2"]
+        self.assertEqual(news2["components"]["resp_rate"], 3)
+        self.assertEqual(news2["components"]["spo2"], 1)
+        self.assertEqual(news2["components"]["systolic"], 3)
+        self.assertEqual(news2["components"]["heart_rate"], 1)
+        self.assertEqual(
+            news2["components"]["temperature"], 1
+        )
+        self.assertEqual(news2["score"], 9)
+        self.assertEqual(news2["risk"], "high")
+        self.assertTrue(news2["red_score"])
+        detail = snaps[29][
+            "hemolytic_transfusion_reaction"
+        ]["beds"][0]
+        self.assertTrue(
+            detail["hemolytic_transfusion_reaction_active"]
+        )
+        self.assertEqual(
+            detail["hemolytic_transfusion_reaction_until"],
+            60.0,
+        )
+        self.assertEqual(
+            detail["drift"],
+            {"heart_rate": 15.6, "resp_rate": 5.2,
+             "spo2": -1.3, "systolic": -20.8,
+             "diastolic": -11.7, "temperature": 0.65},
+        )
+        self.assertTrue(detail["drifting"])
+        summary = snaps[29]["hemolytic_transfusion_reaction"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(summary["max_drift"], detail["drift"])
+
+    def test_hemolytic_transfusion_reaction_alarm(self):
+        ward = self._hemolytic_transfusion_reaction_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertNotIn(
+            "hemolytic_transfusion_reaction",
+            snaps[3]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "hemolytic_transfusion_reaction",
+            snaps[4]["beds"][0]["alarms"],
+        )
+        self.assertIn(
+            "hemolytic_transfusion_reaction",
+            snaps[58]["beds"][0]["alarms"],
+        )
+        self.assertNotIn(
+            "hemolytic_transfusion_reaction",
+            snaps[59]["beds"][0]["alarms"],
+        )
+        self.assertTrue(
+            all(
+                "hemolytic_transfusion_reaction"
+                not in s["beds"][1]["alarms"]
+                for s in snaps
+            )
+        )
+        history = list(ward.monitors[0].alarm_history)
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"]
+             == "hemolytic_transfusion_reaction"],
+            [{"alarm": "hemolytic_transfusion_reaction",
+              "raised_t": 5.0, "cleared_t": 60.0}],
+        )
+        # The falling systolic trips
+        # hypotension and the climbing
+        # respiratory rate trips tachypnea.
+        # The heart rate never reaches
+        # tachycardia, the temperature never
+        # reaches fever, and the falling
+        # saturation never reaches low_spo2.
+        self.assertEqual(
+            [a for a in history
+             if a["alarm"] == "hypotension"],
+            [{"alarm": "hypotension", "raised_t": 38.0,
+              "cleared_t": 83.0}],
+        )
+        self.assertEqual(
+            [a for a in history if a["alarm"] == "tachypnea"],
+            [{"alarm": "tachypnea", "raised_t": 46.0,
+              "cleared_t": 56.0},
+             {"alarm": "tachypnea", "raised_t": 57.0,
+              "cleared_t": 60.0}],
+        )
+        for alarm in ("tachycardia", "fever", "low_spo2"):
+            self.assertEqual(
+                [a for a in history if a["alarm"] == alarm],
+                [],
+            )
+
+    def test_drift_recovers_after_hemolytic_transfusion_reaction_settles(self):
+        ward = self._hemolytic_transfusion_reaction_ward()
+        snaps = [ward.tick() for _ in range(220)]
+        # The hemolytic_transfusion_reaction
+        # settles at t=60: all six shrink
+        # 0.65 a tick; temperature gone at
+        # t=62, spo2 at t=64, resp_rate at
+        # t=76, diastolic at t=98,
+        # heart_rate at t=110, and systolic
+        # — the largest — at t=127.
+        self.assertEqual(
+            snaps[59]["beds"][0][
+                "hemolytic_transfusion_reaction_drift"
+            ],
+            {"heart_rate": 32.35, "resp_rate": 10.35,
+             "spo2": -2.1, "systolic": -43.35,
+             "diastolic": -24.1, "temperature": 0.725},
+        )
+        self.assertEqual(
+            snaps[61]["beds"][0][
+                "hemolytic_transfusion_reaction_drift"
+            ],
+            {"heart_rate": 31.05, "resp_rate": 9.05,
+             "spo2": -0.8, "systolic": -42.05,
+             "diastolic": -22.8},
+        )
+        self.assertEqual(
+            snaps[63]["beds"][0][
+                "hemolytic_transfusion_reaction_drift"
+            ],
+            {"heart_rate": 29.75, "resp_rate": 7.75,
+             "systolic": -40.75, "diastolic": -21.5},
+        )
+        self.assertEqual(
+            snaps[75]["beds"][0][
+                "hemolytic_transfusion_reaction_drift"
+            ],
+            {"heart_rate": 21.95, "systolic": -32.95,
+             "diastolic": -13.7},
+        )
+        self.assertEqual(
+            snaps[97]["beds"][0][
+                "hemolytic_transfusion_reaction_drift"
+            ],
+            {"heart_rate": 7.65, "systolic": -18.65},
+        )
+        self.assertEqual(
+            snaps[109]["beds"][0][
+                "hemolytic_transfusion_reaction_drift"
+            ],
+            {"systolic": -10.85},
+        )
+        self.assertEqual(
+            snaps[126]["beds"][0][
+                "hemolytic_transfusion_reaction_drift"
+            ],
+            {},
+        )
+        self.assertFalse(
+            snaps[126]["hemolytic_transfusion_reaction"][
+                "beds"
+            ][0]["drifting"]
+        )
+        self.assertEqual(
+            snaps[126]["hemolytic_transfusion_reaction"][
+                "beds_drifting"
+            ],
+            0,
+        )
+        self.assertEqual(
+            snaps[180]["hemolytic_transfusion_reaction"][
+                "max_drift"
+            ],
+            {},
+        )
+
+    def test_drift_clears_on_new_admission(self):
+        ward = Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "hemolytic_transfusion_reaction", at=5,
+                    duration=55, bed=0,
+                    hemolytic_transfusion_reaction=(
+                        self.HEMOLYTIC_TRANSFUSION_REACTION
+                    ),
+                )
+            ],
+            seed=42,
+            cleaning_s=1.0,
+        )
+        for _ in range(30):
+            ward.tick()
+        m = ward.monitors[0]
+        self.assertEqual(
+            m.hemolytic_transfusion_reaction_drift,
+            {"heart_rate": 15.6, "resp_rate": 5.2,
+             "spo2": -1.3, "systolic": -20.8,
+             "diastolic": -11.7, "temperature": 0.65},
+        )
+        ward.discharge(0)
+        ward.tick()
+        ward.admit(0, profile="stable")
+        self.assertEqual(
+            m.hemolytic_transfusion_reaction_drift, {}
+        )
+
+    def test_hemolytic_transfusion_reaction_summary_and_endpoint(self):
+        ward = self._hemolytic_transfusion_reaction_ward()
+        snaps = [ward.tick() for _ in range(40)]
+        summary = snaps[39]["hemolytic_transfusion_reaction"]
+        self.assertEqual(summary["beds_affected"], 1)
+        self.assertEqual(summary["beds_drifting"], 1)
+        self.assertEqual(
+            summary["max_drift"],
+            {"heart_rate": 21.6, "resp_rate": 7.2,
+             "spo2": -1.8, "systolic": -28.8,
+             "diastolic": -16.2, "temperature": 0.9},
+        )
+        server, port = serve_in_thread(ward)
+        try:
+            status, body = get(
+                port, "/hemolytic-transfusion-reaction"
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                json.loads(body)["beds"][0]["drift"],
+                summary["max_drift"],
+            )
+            self.assertEqual(
+                json.loads(body)["beds_affected"], 1
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        partitioned = Ward(
+            beds=2,
+            chaos=[ChaosEvent("partition", at=1, duration=5)],
+            seed=4,
+        )
+        partitioned.tick()
+        server, port = serve_in_thread(partitioned)
+        try:
+            status, body = get(
+                port, "/hemolytic-transfusion-reaction"
+            )
+            self.assertEqual(status, 503)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_websocket_carries_hemolytic_transfusion_reaction(self):
+        ward = self._hemolytic_transfusion_reaction_ward()
+        for _ in range(10):
+            ward.tick()  # t=10
+        server, port = serve_in_thread(ward)
+        try:
+            ws = WsClient(port)
+            try:
+                msg = json.loads(ws.read_until_opcode(1))
+                # Next tick t=11: one more drift step.
+                self.assertEqual(
+                    msg["hemolytic_transfusion_reaction"][
+                        "beds_affected"
+                    ],
+                    1,
+                )
+                expected = {"heart_rate": 4.2,
+                            "resp_rate": 1.4,
+                            "spo2": -0.35,
+                            "systolic": -5.6,
+                            "diastolic": -3.15,
+                            "temperature": 0.175}
+                self.assertEqual(
+                    msg["hemolytic_transfusion_reaction"][
+                        "beds"
+                    ][0]["drift"],
+                    expected,
+                )
+                self.assertEqual(
+                    msg["beds"][0][
+                        "hemolytic_transfusion_reaction_drift"
+                    ],
+                    expected,
+                )
+            finally:
+                ws.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_summary_reports_hemolytic_transfusion_reaction(self):
+        ward = self._hemolytic_transfusion_reaction_ward()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        with Recorder(path, ward.beds, ward.rate_hz,
+                      seed=42) as rec:
+            ward.recorder = rec
+            for _ in range(40):
+                ward.tick()
+        summary = summarize(path)
+        drift = {"heart_rate": 21.6, "resp_rate": 7.2,
+                 "spo2": -1.8, "systolic": -28.8,
+                 "diastolic": -16.2, "temperature": 0.9}
+        self.assertEqual(
+            summary["hemolytic_transfusion_reaction"],
+            {
+                "beds_affected": 1,
+                "beds_drifting": 1,
+                "max_drift": drift,
+                "beds": {"0": drift},
+            },
+        )
+
+    def test_scenario_file_loads_and_runs(self):
+        cfg = load_scenario(
+            "scenarios/hemolytic-transfusion-reaction.json"
+        )
+        self.assertEqual(len(cfg["chaos"]), 1)
+        self.assertEqual(
+            cfg["chaos"][0].type,
+            "hemolytic_transfusion_reaction",
+        )
+        self.assertEqual(
+            cfg["chaos"][0].hemolytic_transfusion_reaction,
+            self.HEMOLYTIC_TRANSFUSION_REACTION,
+        )
+        ward = build_ward(cfg, seed=42)
+        snaps = [ward.tick() for _ in range(220)]
+        self.assertEqual(
+            snaps[58]["hemolytic_transfusion_reaction"][
+                "beds_affected"
+            ],
+            1,
+        )
+        self.assertEqual(
+            snaps[58]["hemolytic_transfusion_reaction"][
+                "beds_drifting"
+            ],
+            1,
+        )
+        self.assertEqual(
+            snaps[58]["beds"][0][
+                "hemolytic_transfusion_reaction_drift"
+            ],
+            {"heart_rate": 33.0, "resp_rate": 11.0,
+             "spo2": -2.75, "systolic": -44.0,
+             "diastolic": -24.75, "temperature": 1.375},
+        )
+        self.assertEqual(
+            snaps[58]["beds"][1][
+                "hemolytic_transfusion_reaction_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            snaps[126]["beds"][0][
+                "hemolytic_transfusion_reaction_drift"
+            ],
+            {},
+        )
+        self.assertEqual(
+            [a for a in ward.monitors[0].alarm_history
+             if a["alarm"]
+             == "hemolytic_transfusion_reaction"],
+            [{"alarm": "hemolytic_transfusion_reaction",
               "raised_t": 5.0, "cleared_t": 60.0}],
         )
 

@@ -334,6 +334,9 @@ def load_scenario(path):
                     acute_cholangitis=ev.get(
                         "acute_cholangitis"
                     ),
+                    hemolytic_transfusion_reaction=ev.get(
+                        "hemolytic_transfusion_reaction"
+                    ),
                     rhabdomyolysis=ev.get(
                         "rhabdomyolysis"
                     ),

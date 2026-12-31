@@ -198,6 +198,7 @@ def summarize(path):
     last_acute_kidney_injury = None
     last_acute_liver_failure = None
     last_necrotizing_fasciitis = None
+    last_hemolytic_transfusion_reaction = None
     last_toxic_shock_syndrome = None
     last_myxedema_coma = None
     last_acute_respiratory_distress_syndrome = None
@@ -506,6 +507,12 @@ def summarize(path):
             ):
                 last_neuroleptic_malignant_syndrome = obj[
                     "neuroleptic_malignant_syndrome"
+                ]
+            if isinstance(
+                obj.get("hemolytic_transfusion_reaction"), dict
+            ):
+                last_hemolytic_transfusion_reaction = obj[
+                    "hemolytic_transfusion_reaction"
                 ]
             if isinstance(
                 obj.get("acute_mesenteric_ischemia"), dict
@@ -3883,6 +3890,42 @@ def summarize(path):
                 ),
             }
             if last_acute_cholangitis is not None
+            else None
+        ),
+        # hemolytic_transfusion_reaction
+        # totals from the last tick: how
+        # many beds have a patient with
+        # hemolytic_transfusion_reaction, how
+        # many are drifting, the largest
+        # drift per vital, and each
+        # drifting bed's drift — so a run's
+        # hemolytic_transfusion_reaction and
+        # its clinical cost are visible
+        # without replaying every tick.
+        "hemolytic_transfusion_reaction": (
+            {
+                "beds_affected": (
+                    last_hemolytic_transfusion_reaction[
+                        "beds_affected"
+                    ]
+                ),
+                "beds_drifting": (
+                    last_hemolytic_transfusion_reaction[
+                        "beds_drifting"
+                    ]
+                ),
+                "max_drift": last_hemolytic_transfusion_reaction[
+                    "max_drift"
+                ],
+                "beds": {
+                    str(b["bed"]): b["drift"]
+                    for b in last_hemolytic_transfusion_reaction[
+                        "beds"
+                    ]
+                    if b["drifting"]
+                },
+            }
+            if last_hemolytic_transfusion_reaction is not None
             else None
         ),
         # rhabdomyolysis totals from the last

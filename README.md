@@ -175,6 +175,10 @@ acute cholangitis that blocks a
 patient's bile duct with infected bile until their heart
 rate, breathing, and temperature climb and
 their blood pressure and saturation fall,
+hemolytic transfusion reaction that destroys
+transfused red blood cells until their heart
+rate, breathing, and temperature climb and
+their blood pressure and saturation fall,
 rhabdomyolysis that breaks down muscle until
 a patient's heart rate, breathing, and
 temperature climb and their blood pressure
@@ -1706,6 +1710,36 @@ python3 -m ward.cli scenarios/acute-mesenteric-ischemia.json --seed 42
 # untouched
 python3 -m ward.cli scenarios/acute-cholangitis.json --seed 42
 
+# Hemolytic transfusion reaction: bed 0's
+# patient has hemolytic_transfusion_reaction
+# from 5 s to 60 s — an
+# hemolytic_transfusion_reaction alarm raises
+# at 5 s and clears at 60 s, the heart
+# rate climbs 0.6 bpm a tick to 33.0 by
+# 59 s — reading 108.36 — the respiratory
+# rate climbs 0.2 a tick to 11.0 —
+# reading 24.34, tachypnea from 46 s —
+# the systolic falls 0.8 a tick to
+# -44.0 — reading 66.3, hypotension
+# from 38 s — the diastolic falls 0.45 a
+# tick to -24.75 — reading 49.77 — the
+# temperature climbs 0.025 a tick to 1.375 —
+# reading 38.24 — and the saturation
+# falls 0.05 a tick to -2.75 — reading
+# 93.42, score 9 (high) — then all six
+# recover 0.65 a tick once
+# stopping the transfusion,
+# IV fluids, and
+# supportive care halt the hemolysis,
+# the temperature drift gone at 62 s, the
+# saturation drift at 64 s, the
+# respiratory-rate drift at 76 s, the
+# diastolic at 98 s, the heart rate at
+# 110 s, and the systolic back to zero at
+# 127 s, while bed 1, not targeted, is
+# untouched
+python3 -m ward.cli scenarios/hemolytic-transfusion-reaction.json --seed 42
+
 # Myxedema-coma hooks: the same ward, with the
 # myxedema coma starting at 5 s and
 # levothyroxine, hydrocortisone, passive
@@ -2551,6 +2585,21 @@ python3 -m ward.cli scenarios/example.json --seed 42
   beds are drifting, and the largest
   drift per vital — as JSON (503 while
   partitioned)
+- `GET /hemolytic-transfusion-reaction` —
+  per-bed hemolytic_transfusion_reaction
+  state: whether the patient has
+  hemolytic_transfusion_reaction, when
+  stopping the transfusion,
+  IV fluids, and
+  supportive care end the window, and
+  how far each vital has drifted from
+  the hemolytic_transfusion_reaction, plus
+  ward totals — how many beds have a
+  patient with
+  hemolytic_transfusion_reaction, how many
+  beds are drifting, and the largest
+  drift per vital — as JSON (503 while
+  partitioned)
 - `GET /rhabdomyolysis` — per-bed
   rhabdomyolysis state: whether the patient
   has rhabdomyolysis, when aggressive IV fluids,
@@ -2764,6 +2813,9 @@ from `/status-epilepticus`, and the
 diabetic-ketoacidosis summary from
 `/diabetic-ketoacidosis`, the thyroid-storm
 summary from `/thyroid-storm`, and the
+hemolytic-transfusion-reaction
+summary from
+`/hemolytic-transfusion-reaction`, and the
 malignant-hyperthermia summary from
 `/malignant-hyperthermia`, the tension-pneumothorax
 summary from `/tension-pneumothorax`, the
@@ -4157,6 +4209,44 @@ Chaos types:
   per second, the patient stabilising on
   treatment. See Acute
   cholangitis below.
+
+- `hemolytic_transfusion_reaction` — a
+  patient has
+  hemolytic_transfusion_reaction for
+  `duration` seconds; needs
+  `"hemolytic_transfusion_reaction"`, a
+  map with `"drift"` (a map of vital to
+  drift rate per second, required — for
+  example `{"heart_rate": 0.6,
+  "resp_rate": 0.2, "spo2": -0.05,
+  "systolic": -0.8, "diastolic": -0.45,
+  "temperature": 0.025}`), and
+  `"recovery_rate"` (how fast each
+  vital's drift shrinks back per second
+  once stopping the transfusion,
+  IV fluids, and
+  supportive care halt the hemolysis,
+  default the largest absolute drift
+  rate). While the
+  hemolytic_transfusion_reaction
+  lasts the patient drifts: their true
+  vitals move by the configured rates
+  per second, the alarms, the NEWS2
+  score, trend alerts, and escalations
+  all respond, and an
+  `hemolytic_transfusion_reaction` alarm
+  raises until the
+  hemolytic_transfusion_reaction
+  settles. Any patient can develop it —
+  there is no device to be on, so no bed
+  is exempt — and which patient is
+  affected is the event's target beds.
+  Once the
+  hemolytic_transfusion_reaction settles
+  the drift recovers at `recovery_rate`
+  per second, the patient stabilising on
+  treatment. See Hemolytic
+  transfusion reaction below.
 
 - `rhabdomyolysis` — a patient has rhabdomyolysis for `duration` seconds; needs
   `"rhabdomyolysis"`, a map with `"drift"`
@@ -11538,6 +11628,147 @@ diastolic at 99 s, the heart rate at
 126 s, while bed 1, not targeted, never
 drifts.
 
+## Hemolytic transfusion reaction
+
+An `hemolytic_transfusion_reaction` chaos
+event puts a patient with
+hemolytic_transfusion_reaction for a
+window, so the patient deteriorates off
+a stable baseline:
+
+```json
+{"type": "hemolytic_transfusion_reaction",
+ "at": 5, "duration": 55,
+ "hemolytic_transfusion_reaction":
+   {"drift": {"heart_rate": 0.6,
+              "resp_rate": 0.2,
+              "spo2": -0.05,
+              "systolic": -0.8,
+              "diastolic": -0.45,
+              "temperature": 0.025},
+    "recovery_rate": 0.65}}
+```
+
+Any patient can develop it: there is no
+device to be on, so no patient flag
+gates the event — which patient is
+affected is the event's target beds, and
+a bed the event does not target is
+untouched. While the
+hemolytic_transfusion_reaction lasts,
+the patient's true vitals move by the
+configured `drift` rates per second — a
+incompatible transfusion destroys
+red cells, so the heart and
+respiratory rates climb with severe
+flank pain and rigors,
+the temperature climbs as cytokines are
+released, and the systolic and
+diastolic pressures and the saturation
+fall as hemolysis triggers
+vasodilation and shock develops — so the
+hypotension and tachypnea alarms, the
+NEWS2 score, trend alerts, and
+escalations all respond exactly as they
+would to a patient genuinely with
+hemolytic_transfusion_reaction, and an
+`hemolytic_transfusion_reaction` alarm
+raises the tick it starts and clears
+the tick stopping the transfusion,
+IV fluids, and
+supportive care halt the hemolysis and
+settle the
+hemolytic_transfusion_reaction. It is a
+real change, not a sensor error: the
+drift is added to the patient's walked
+vitals, like the
+neuroleptic-malignant-syndrome drift,
+and the reported reading is still
+clamped inside the plausible envelope.
+Once the
+hemolytic_transfusion_reaction settles
+the drift shrinks back toward zero at
+`recovery_rate` per second, the patient
+stabilising on treatment. The drift is
+cleared on a new admission, like the
+oxygen deficit — and an
+hemolytic_transfusion_reaction window
+still running starts drifting the new
+patient again from zero. Every reading
+carries its drift
+(`"hemolytic_transfusion_reaction_drift"`),
+every snapshot carries an
+`"hemolytic_transfusion_reaction"`
+object with the per-bed state — whether
+the patient has
+hemolytic_transfusion_reaction, when
+stopping the transfusion,
+IV fluids, and
+supportive care end the window, and
+how far each vital has drifted — and
+ward totals (how many beds have a
+patient with
+hemolytic_transfusion_reaction, how many
+beds are drifting, and the largest
+drift per vital), served on its own by
+`GET /hemolytic-transfusion-reaction`
+and carried in every WebSocket frame,
+and the run summary (`--summary`)
+reports the same totals from the last
+tick. Two honest limitations, shared
+with neuroleptic malignant syndrome:
+the drift has no cap of its own — a
+very long
+hemolytic_transfusion_reaction window
+keeps deteriorating the patient until
+it ends, and only the
+plausible-envelope clamp on the
+reported reading bounds it, so a
+scenario with a long window should use
+a modest rate — and there is no
+hemolysis measure of its own — no
+free hemoglobin or haptoglobin level,
+LDH level, or antiglobulin test —
+so the
+hemolytic_transfusion_reaction is
+visible only through the drift and the
+`hemolytic_transfusion_reaction` alarm.
+See
+`scenarios/hemolytic-transfusion-reaction.json`
+for a runnable example: over a seeded
+220-tick run bed 0's patient has
+hemolytic_transfusion_reaction from 5 s
+to 60 s, the
+`hemolytic_transfusion_reaction` alarm
+raises at 5 s and clears at 60 s, the
+heart rate climbs 0.6 bpm a tick to
+33.0 at 59 s — reading 108.36, NEWS2
+heart-rate component 1 — the
+respiratory rate climbs 0.2 a tick to
+11.0 — reading 24.34, tachypnea from
+46 s, NEWS2 respiratory component 3 —
+the systolic falls 0.8 a tick to
+-44.0 — reading 66.3, hypotension
+from 38 s, NEWS2 systolic component 3
+— the diastolic falls 0.45 a tick to
+-24.75 — reading 49.77 — the
+temperature climbs 0.025 a tick to 1.375
+— reading 38.24, NEWS2 temperature
+component 1 — and the saturation falls
+0.05 a tick to -2.75 — reading 93.42,
+NEWS2 saturation component 1, score 9
+(high) — then all six recover 0.65 a
+tick once stopping the transfusion,
+IV fluids, and
+supportive care halt the hemolysis,
+the temperature drift gone at 62 s, the
+saturation drift at 64 s, the
+respiratory-rate drift at 76 s, the
+diastolic at 98 s, the heart rate at
+110 s, and the systolic back to zero at
+127 s, while bed 1, not targeted, never
+drifts.
+
 ## Rhabdomyolysis
 
 A `rhabdomyolysis` chaos event puts a
@@ -17724,3 +17955,30 @@ the hook totals.
   snapshot, WebSocket frame, and the run
   summary)
   — done in v0.189.0
+- Hemolytic transfusion reaction (a chaos
+  event that puts a patient with
+  hemolytic_transfusion_reaction for a
+  window — the heart rate, respiratory
+  rate, and temperature climb and the
+  systolic and diastolic pressures and
+  the saturation fall, by configured
+  rates per second, as an incompatible
+  transfusion destroys transfused
+  red cells, so the hypotension and
+  tachypnea alarms, the NEWS2 score,
+  trend alerts, and escalations all
+  respond, and an
+  `hemolytic_transfusion_reaction` alarm
+  raises until stopping the transfusion,
+  IV fluids,
+  and supportive care halt
+  the hemolysis and settle it, with the
+  drift recovering at a configured rate
+  once it is over; any patient can
+  develop it, so the event targets beds
+  directly with no device flag to gate
+  on; in every snapshot, WebSocket
+  frame, a
+  `GET /hemolytic-transfusion-reaction`
+  endpoint, and the run summary)
+  — done in v0.190.0

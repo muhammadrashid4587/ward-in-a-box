@@ -1359,6 +1359,36 @@ class Monitor:
         # neuroleptic-malignant-syndrome
         # drift, and it is cleared on a new
         # admission. No device gates it.
+        # hemolytic_transfusion_reaction:
+        # an incompatible transfusion
+        # destroys transfused red cells until
+        # ``hemolytic_transfusion_reaction_until``
+        # (elapsed seconds), with
+        # ``hemolytic_transfusion_reaction_cfg``
+        # carrying the drift rates and the
+        # recovery rate. While it lasts the
+        # patient's true vitals drift by the
+        # configured rates — heart and
+        # respiratory rates and temperature
+        # climbing, systolic and diastolic
+        # pressures and saturation falling —
+        # a real decompensation, not a
+        # sensor error. Held in
+        # ``hemolytic_transfusion_reaction_drift``
+        # per vital. Once stopping the transfusion,
+        # IV fluids, and
+        # supportive care halt the hemolysis
+        # the drift shrinks back toward zero
+        # at the recovery rate. Only vitals
+        # with a non-zero drift are listed.
+        # The drift feeds the alarms and the
+        # NEWS2 score like the
+        # neuroleptic-malignant-syndrome
+        # drift, and it is cleared on a new
+        # admission. No device gates it.
+        self.hemolytic_transfusion_reaction_until = None
+        self.hemolytic_transfusion_reaction_cfg = None
+        self.hemolytic_transfusion_reaction_drift = {}
         self.acute_mesenteric_ischemia_until = None
         self.acute_mesenteric_ischemia_cfg = None
         self.acute_mesenteric_ischemia_drift = {}
@@ -3405,6 +3435,45 @@ class Monitor:
             ),
         }
 
+    def hemolytic_transfusion_reaction_detail(self, now):
+        """Per-bed hemolytic_transfusion_reaction state as plain JSON data.
+
+        ``hemolytic_transfusion_reaction_active``
+        is True while a patient has
+        hemolytic_transfusion_reaction, with when
+        stopping the transfusion,
+        IV fluids, and
+        supportive care end the
+        window; ``drift`` is how far each
+        vital has moved from the patient's
+        walked vitals from the
+        hemolytic_transfusion_reaction, and
+        ``drifting`` is True while any
+        vital is off — including after the
+        hemolytic_transfusion_reaction settles,
+        while the patient is still
+        stabilising.
+        """
+        active = (
+            self.hemolytic_transfusion_reaction_until is not None
+            and now < self.hemolytic_transfusion_reaction_until
+        )
+        return {
+            "bed": self.bed_id,
+            "admitted": self.admitted,
+            "hemolytic_transfusion_reaction_active": active,
+            "hemolytic_transfusion_reaction_until": (
+                self.hemolytic_transfusion_reaction_until
+                if active else None
+            ),
+            "drift": dict(
+                self.hemolytic_transfusion_reaction_drift
+            ),
+            "drifting": bool(
+                self.hemolytic_transfusion_reaction_drift
+            ),
+        }
+
     def rhabdomyolysis_detail(self, now):
         """Per-bed rhabdomyolysis state as plain JSON data.
 
@@ -3696,6 +3765,7 @@ class Monitor:
         # deficit goes the same way: the new patient starts
         # fully saturated, and an outage still running starts
         # desaturating them again from zero on the next tick.
+        self.hemolytic_transfusion_reaction_drift = {}
         # The medication-stockout drift goes the same way: the
         # new patient starts on their own drug levels, and a
         # stockout still running starts drifting them again
@@ -6558,6 +6628,70 @@ class Monitor:
                         vital
                     ] = round(drift + step, 3)
 
+    def _step_hemolytic_transfusion_reaction(self, now, dt=1.0):
+        """Grow or recover the hemolytic_transfusion_reaction drift.
+
+        Any patient can develop
+        hemolytic_transfusion_reaction when a
+        incompatible transfusion
+        destroys transfused red cells, so no
+        device gates on: while it lasts,
+        each configured vital drifts by its
+        rate per second — a real
+        decompensation, not a sensor error,
+        so the alarms and the NEWS2 score
+        see it exactly like a patient
+        genuinely with
+        hemolytic_transfusion_reaction. Once
+        stopping the transfusion,
+        IV fluids, and
+        supportive care halt
+        hemolysis, the drift shrinks by the
+        event's ``recovery_rate`` per second
+        until the patient is back to their
+        walked vitals. The drift is pure
+        arithmetic on dt — no RNG — so a
+        seeded run reproduces it exactly.
+        """
+        if self.hemolytic_transfusion_reaction_cfg is None:
+            return
+        cfg = self.hemolytic_transfusion_reaction_cfg
+        active = (
+            self.hemolytic_transfusion_reaction_until is not None
+            and now < self.hemolytic_transfusion_reaction_until
+        )
+        if active:
+            for vital, rate in cfg["drift"].items():
+                self.hemolytic_transfusion_reaction_drift[vital] = (
+                    round(
+                        self.hemolytic_transfusion_reaction_drift.get(
+                            vital, 0.0
+                        )
+                        + rate * dt,
+                        3,
+                    )
+                )
+        elif self.hemolytic_transfusion_reaction_drift:
+            step = cfg["recovery_rate"] * dt
+            for vital in list(
+                self.hemolytic_transfusion_reaction_drift
+            ):
+                drift = self.hemolytic_transfusion_reaction_drift[
+                    vital
+                ]
+                if abs(drift) <= step:
+                    self.hemolytic_transfusion_reaction_drift.pop(
+                        vital, None
+                    )
+                elif drift > 0:
+                    self.hemolytic_transfusion_reaction_drift[
+                        vital
+                    ] = round(drift - step, 3)
+                else:
+                    self.hemolytic_transfusion_reaction_drift[
+                        vital
+                    ] = round(drift + step, 3)
+
     def _step_rhabdomyolysis(self, now, dt=1.0):
         """Grow or recover the rhabdomyolysis drift.
 
@@ -6814,6 +6948,9 @@ class Monitor:
                 key, 0.0
             )
             v += self.acute_cholangitis_drift.get(
+                key, 0.0
+            )
+            v += self.hemolytic_transfusion_reaction_drift.get(
                 key, 0.0
             )
             v += self.rhabdomyolysis_drift.get(
@@ -7404,6 +7541,19 @@ class Monitor:
         # fast. Any patient can develop it.
         self._step_acute_cholangitis(now, dt)
 
+        # Hemolytic transfusion reaction takes
+        # hold before the reading is built,
+        # so this tick's reading, alarms,
+        # and NEWS2 score already carry the
+        # drift — and a patient whose acute
+        # hemolytic transfusion reaction settles once
+        # stopping the transfusion,
+        # IV fluids, and
+        # supportive care halt
+        # hemolysis stops and pressure climbs back just as
+        # fast. Any patient can develop it.
+        self._step_hemolytic_transfusion_reaction(now, dt)
+
         # Rhabdomyolysis takes hold before the
         # reading is built, so this tick's reading,
         # alarms, and NEWS2 score already carry the
@@ -7582,6 +7732,9 @@ class Monitor:
             ),
             "acute_cholangitis_drift": dict(
                 self.acute_cholangitis_drift
+            ),
+            "hemolytic_transfusion_reaction_drift": dict(
+                self.hemolytic_transfusion_reaction_drift
             ),
             "rhabdomyolysis_drift": dict(
                 self.rhabdomyolysis_drift
@@ -8116,6 +8269,24 @@ class Monitor:
             # tachypnea alarms on their own).
             reading["alarms"] = reading["alarms"] + [
                 "alcohol_withdrawal"
+            ]
+        if (
+            self.hemolytic_transfusion_reaction_until is not None
+            and now < self.hemolytic_transfusion_reaction_until
+        ):
+            # Hemolytic transfusion reaction
+            # raises an alarm until
+            # stopping the transfusion,
+            # IV fluids, and
+            # supportive care
+            # halt the hemolysis — the
+            # hemolytic_transfusion_reaction
+            # itself, not the drift it causes
+            # (the falling systolic trips the
+            # separate hypotension alarm on
+            # its own).
+            reading["alarms"] = reading["alarms"] + [
+                "hemolytic_transfusion_reaction"
             ]
         if (
             self.bowel_obstruction_until is not None
