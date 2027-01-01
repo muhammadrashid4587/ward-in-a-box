@@ -68,6 +68,7 @@ from .alert_hooks import (
     validate_neuroleptic_malignant_syndrome_hooks,
     validate_acute_mesenteric_ischemia_hooks,
     validate_acute_cholangitis_hooks,
+    validate_hemolytic_transfusion_reaction_hooks,
     validate_staff_shortage_hooks,
     validate_stale_hooks,
     validate_trend_alert_hooks,
@@ -1456,6 +1457,24 @@ def load_scenario(path):
             raise ValueError(
                 "acute_cholangitis_hooks: %s" % e
             )
+    hemolytic_transfusion_reaction_hooks = None
+    if "hemolytic_transfusion_reaction_hooks" in data:
+        if not isinstance(
+            data["hemolytic_transfusion_reaction_hooks"], dict
+        ):
+            raise ValueError(
+                "hemolytic_transfusion_reaction_hooks must be an object"
+            )
+        try:
+            hemolytic_transfusion_reaction_hooks = (
+                validate_hemolytic_transfusion_reaction_hooks(
+                    data["hemolytic_transfusion_reaction_hooks"]
+                )
+            )
+        except ValueError as e:
+            raise ValueError(
+                "hemolytic_transfusion_reaction_hooks: %s" % e
+            )
     staff_shortage_hooks = None
     if "staff_shortage_hooks" in data:
         if not isinstance(data["staff_shortage_hooks"], dict):
@@ -1598,6 +1617,7 @@ def load_scenario(path):
         "neuroleptic_malignant_syndrome_hooks": neuroleptic_malignant_syndrome_hooks,
         "acute_mesenteric_ischemia_hooks": acute_mesenteric_ischemia_hooks,
         "acute_cholangitis_hooks": acute_cholangitis_hooks,
+        "hemolytic_transfusion_reaction_hooks": hemolytic_transfusion_reaction_hooks,
         "staff_shortage_hooks": staff_shortage_hooks,
         "partition_hooks": partition_hooks,
         "dropout_hooks": dropout_hooks,
@@ -1784,6 +1804,9 @@ def build_ward(cfg, seed=None, recorder=None):
         ),
         acute_cholangitis_hooks=cfg.get(
             "acute_cholangitis_hooks"
+        ),
+        hemolytic_transfusion_reaction_hooks=cfg.get(
+            "hemolytic_transfusion_reaction_hooks"
         ),
         staff_shortage_hooks=cfg.get(
             "staff_shortage_hooks"

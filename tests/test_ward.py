@@ -84,6 +84,7 @@ from ward.alert_hooks import (
     validate_neuroleptic_malignant_syndrome_hooks,
     validate_acute_mesenteric_ischemia_hooks,
     validate_acute_cholangitis_hooks,
+    validate_hemolytic_transfusion_reaction_hooks,
     validate_staff_shortage_hooks,
     validate_stale_hooks,
     validate_trend_alert_hooks,
@@ -59205,6 +59206,14 @@ class TestHemolyticTransfusionReaction(unittest.TestCase):
                 "beds_drifting": 1,
                 "max_drift": drift,
                 "beds": {"0": drift},
+                "event_count": 1,
+                "hemolytic_transfusion_reaction_hooks": {
+                    "configured": False,
+                    "invoked": 0,
+                    "failed": 0,
+                    "retries": 0,
+                    "delivered": 0,
+                },
             },
         )
 
@@ -63765,6 +63774,405 @@ class TestAcuteCholangitisHooks(unittest.TestCase):
             self.assertEqual(
                 run["acute_cholangitis"][
                     "acute_cholangitis_hooks"
+                ]["invoked"],
+                2,
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+
+class TestHemolyticTransfusionReactionHooks(unittest.TestCase):
+    # Hemolytic transfusion reaction hooks: a
+    # patient with
+    # hemolytic_transfusion_reaction or
+    # stopping the transfusion, IV fluids,
+    # and supportive care halting the
+    # hemolysis and settling it fires
+    # the ward's hemolytic_transfusion_reaction_hooks, the same
+    # webhook/callback machinery as the NEWS2 hooks, so
+    # something outside the ward hears a patient
+    # with hemolytic_transfusion_reaction and stabilise once it
+    # settles. A callback can use the start to page
+    # the team: the patient has hemolytic_transfusion_reaction now,
+    # and they will
+    # keep drifting until it settles.
+    HEMOLYTIC_TRANSFUSION_REACTION = {
+        "drift": {"heart_rate": 0.6, "resp_rate": 0.2,
+                  "spo2": -0.05, "systolic": -0.8,
+                  "diastolic": -0.45,
+                  "temperature": 0.025},
+        "recovery_rate": 0.65,
+    }
+
+    def _hemolytic_transfusion_reaction_hook_ward(self, hooks=None):
+        return Ward(
+            beds=2,
+            profiles=["stable", "stable"],
+            chaos=[
+                ChaosEvent(
+                    "hemolytic_transfusion_reaction",
+                    at=5,
+                    duration=55,
+                    bed=0,
+                    hemolytic_transfusion_reaction=(
+                        self.HEMOLYTIC_TRANSFUSION_REACTION
+                    ),
+                )
+            ],
+            seed=42,
+            hemolytic_transfusion_reaction_hooks=hooks,
+        )
+
+    def test_validate_hemolytic_transfusion_reaction_hooks(self):
+        hooks = validate_hemolytic_transfusion_reaction_hooks(None)
+        self.assertIsInstance(hooks, TrendAlertHooks)
+        self.assertFalse(hooks.configured)
+        self.assertEqual(hooks.kind, "hemolytic_transfusion_reaction")
+        custom = validate_hemolytic_transfusion_reaction_hooks(
+            {"webhook_url": "https://example.invalid/hooks",
+             "timeout_s": 2}
+        )
+        self.assertTrue(custom.configured)
+        self.assertEqual(custom.kind, "hemolytic_transfusion_reaction")
+        self.assertEqual(custom.timeout_s, 2.0)
+        seen = []
+        append = seen.append
+        cb = validate_hemolytic_transfusion_reaction_hooks(
+            {"callback": append}
+        )
+        self.assertTrue(cb.configured)
+        self.assertIs(cb.callback, append)
+        with self.assertRaises(ValueError):
+            validate_hemolytic_transfusion_reaction_hooks(
+                {"webhook_url": "ftp://x/hooks"}
+            )
+        with self.assertRaises(ValueError):
+            validate_hemolytic_transfusion_reaction_hooks(
+                {"callback": "not callable"}
+            )
+        with self.assertRaises(ValueError):
+            validate_hemolytic_transfusion_reaction_hooks(
+                {"timeout_s": 0}
+            )
+        with self.assertRaises(ValueError):
+            validate_hemolytic_transfusion_reaction_hooks(
+                {"url": "http://x/hooks"}
+            )
+        with self.assertRaises(ValueError):
+            validate_hemolytic_transfusion_reaction_hooks(
+                "http://x/hooks"
+            )
+
+    def test_hooks_off_by_default(self):
+        # No hooks configured: the patient still has
+        # hemolytic_transfusion_reaction and the hemolytic_transfusion_reaction still
+        # settles, and each event is recorded with no hook
+        # invoked.
+        ward = self._hemolytic_transfusion_reaction_hook_ward()
+        self.assertFalse(
+            ward.hemolytic_transfusion_reaction_hooks.configured
+        )
+        for _ in range(65):
+            ward.tick()
+        summary = ward.hemolytic_transfusion_reaction_summary()
+        self.assertEqual(summary["event_count"], 2)
+        self.assertEqual(
+            [(e["event"], e["t"]) for e in summary["events"]],
+            [
+                ("hemolytic_transfusion_reaction_started", 5.0),
+                ("hemolytic_transfusion_reaction_ended", 60.0),
+            ],
+        )
+        for event in summary["events"]:
+            self.assertFalse(event["hook_invoked"])
+            self.assertEqual(event["hook_errors"], [])
+            self.assertEqual(event["hook_retries"], 0)
+            self.assertEqual(
+                event["hook_final_status"], "not_invoked"
+            )
+        self.assertEqual(
+            summary["hemolytic_transfusion_reaction_hooks"],
+            {"configured": False, "invoked": 0, "failed": 0,
+             "retries": 0, "delivered": 0},
+        )
+        self.assertEqual(
+            ward.snapshot()["hemolytic_transfusion_reaction"][
+                "event_count"
+            ],
+            2,
+        )
+
+    def test_callback_hook_fires_for_start_and_end(self):
+        seen = []
+        ward = self._hemolytic_transfusion_reaction_hook_ward(
+            {"callback": seen.append}
+        )
+        self.assertTrue(
+            ward.hemolytic_transfusion_reaction_hooks.configured
+        )
+        snap = None
+        for _ in range(65):
+            snap = ward.tick()
+        # Two events over the run: the
+        # hemolytic_transfusion_reaction starts at 5 s and settles
+        # at 60 s. The vitals
+        # drift every tick in between, but the event fires
+        # once on start and once on end, not once a tick.
+        self.assertEqual(
+            [(p["event"], p["t"]) for p in seen],
+            [
+                ("hemolytic_transfusion_reaction_started", 5.0),
+                ("hemolytic_transfusion_reaction_ended", 60.0),
+            ],
+        )
+        start, end = seen
+        self.assertEqual(
+            {k: v for k, v in start.items()
+             if k not in ("hook_retries", "hook_final_status")},
+            {
+                "event": "hemolytic_transfusion_reaction_started",
+                "t": 5.0,
+                "at": 5.0,
+                "ends": 60.0,
+                "duration": 55,
+                "beds": [0],
+                "hemolytic_transfusion_reaction": (
+                    self.HEMOLYTIC_TRANSFUSION_REACTION
+                ),
+            },
+        )
+        self.assertEqual(
+            end["event"], "hemolytic_transfusion_reaction_ended"
+        )
+        self.assertEqual(end["t"], 60.0)
+        self.assertEqual(end["beds"], [0])
+        self.assertEqual(
+            end["hemolytic_transfusion_reaction"],
+            self.HEMOLYTIC_TRANSFUSION_REACTION,
+        )
+        summary = ward.hemolytic_transfusion_reaction_summary()
+        self.assertEqual(summary["event_count"], 2)
+        for event in summary["events"]:
+            self.assertTrue(event["hook_invoked"])
+            self.assertEqual(event["hook_errors"], [])
+            self.assertEqual(
+                event["hook_final_status"], "delivered"
+            )
+        self.assertEqual(
+            summary["hemolytic_transfusion_reaction_hooks"],
+            {"configured": True, "invoked": 2, "failed": 0,
+             "retries": 0, "delivered": 2},
+        )
+        # The hemolytic_transfusion_reaction really ran: at the end
+        # of the run the patient is stabilising and
+        # no bed still has hemolytic_transfusion_reaction.
+        self.assertEqual(summary["beds_affected"], 0)
+        self.assertFalse(
+            snap["hemolytic_transfusion_reaction"]["beds"][0][
+                "hemolytic_transfusion_reaction_active"
+            ]
+        )
+
+    def test_start_and_end_fire_again_for_a_second_window(self):
+        seen = []
+        ward = Ward(
+            beds=1,
+            profiles=["stable"],
+            chaos=[
+                ChaosEvent(
+                    "hemolytic_transfusion_reaction", at=5,
+                    duration=10, bed=0,
+                    hemolytic_transfusion_reaction=(
+                        self.HEMOLYTIC_TRANSFUSION_REACTION
+                    ),
+                ),
+                ChaosEvent(
+                    "hemolytic_transfusion_reaction", at=30,
+                    duration=10, bed=0,
+                    hemolytic_transfusion_reaction=(
+                        self.HEMOLYTIC_TRANSFUSION_REACTION
+                    ),
+                ),
+            ],
+            seed=42,
+            hemolytic_transfusion_reaction_hooks={
+                "callback": seen.append
+            },
+        )
+        for _ in range(45):
+            ward.tick()
+        self.assertEqual(
+            [(p["event"], p["t"]) for p in seen],
+            [
+                ("hemolytic_transfusion_reaction_started", 5.0),
+                ("hemolytic_transfusion_reaction_ended", 15.0),
+                ("hemolytic_transfusion_reaction_started", 30.0),
+                ("hemolytic_transfusion_reaction_ended", 40.0),
+            ],
+        )
+        self.assertEqual(
+            ward.hemolytic_transfusion_reaction_summary()[
+                "hemolytic_transfusion_reaction_hooks"
+            ],
+            {"configured": True, "invoked": 4, "failed": 0,
+             "retries": 0, "delivered": 4},
+        )
+
+    def test_callback_failure_is_not_fatal(self):
+        def boom(payload):
+            raise ValueError("hemolytic_transfusion_reaction team is down")
+
+        ward = self._hemolytic_transfusion_reaction_hook_ward(
+            {"callback": boom}
+        )
+        for _ in range(5):
+            ward.tick()  # t=5: window opens, hook raises
+        snap = ward.tick()  # t=6: tick still completes
+        self.assertIn(
+            "hemolytic_transfusion_reaction", snap["beds"][0]["alarms"]
+        )
+        event = ward.hemolytic_transfusion_reaction_summary()[
+            "events"
+        ][0]
+        self.assertEqual(
+            event["event"], "hemolytic_transfusion_reaction_started"
+        )
+        self.assertTrue(event["hook_invoked"])
+        self.assertEqual(
+            event["hook_errors"], ["hemolytic_transfusion_reaction team is down"]
+        )
+        self.assertEqual(event["hook_final_status"], "failed")
+        summary = ward.hemolytic_transfusion_reaction_summary()[
+            "hemolytic_transfusion_reaction_hooks"
+        ]
+        self.assertEqual(summary["invoked"], 1)
+        self.assertEqual(summary["failed"], 1)
+
+    def test_webhook_posts_to_stub_server(self):
+        server, port, received = capture_server()
+        try:
+            ward = self._hemolytic_transfusion_reaction_hook_ward(
+                {"webhook_url":
+                 "http://127.0.0.1:%d/hooks" % port}
+            )
+            for _ in range(65):
+                ward.tick()
+            self.assertTrue(
+                ward.hemolytic_transfusion_reaction_hooks.wait(timeout=5)
+            )
+            self.assertEqual(len(received), 2)
+            payloads = sorted(
+                (json.loads(r[2]) for r in received),
+                key=lambda p: p["t"],
+            )
+            self.assertEqual(
+                [(p["event"], p["t"]) for p in payloads],
+                [
+                    ("hemolytic_transfusion_reaction_started", 5.0),
+                    ("hemolytic_transfusion_reaction_ended", 60.0),
+                ],
+            )
+            path, content_type, body = received[0]
+            self.assertEqual(path, "/hooks")
+            self.assertEqual(content_type, "application/json")
+            start = payloads[0]
+            self.assertEqual(start["beds"], [0])
+            self.assertEqual(
+                start["hemolytic_transfusion_reaction"],
+                self.HEMOLYTIC_TRANSFUSION_REACTION,
+            )
+            summary = ward.hemolytic_transfusion_reaction_summary()
+            self.assertEqual(
+                summary["hemolytic_transfusion_reaction_hooks"],
+                {"configured": True, "invoked": 2,
+                 "failed": 0, "retries": 0, "delivered": 2},
+            )
+            # GET endpoint carries the same totals.
+            http_server, http_port = serve_in_thread(ward)
+            try:
+                status, body = get(
+                    http_port,
+                    "/hemolytic-transfusion-reaction",
+                )
+                self.assertEqual(status, 200)
+                payload = json.loads(body)
+                self.assertEqual(payload["event_count"], 2)
+                self.assertEqual(
+                    payload["hemolytic_transfusion_reaction_hooks"],
+                    summary["hemolytic_transfusion_reaction_hooks"],
+                )
+            finally:
+                http_server.shutdown()
+                http_server.server_close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_scenario_hemolytic_transfusion_reaction_hooks(self):
+        cfg = load_scenario(
+            os.path.join(
+                HERE, "..", "scenarios",
+                "hemolytic-transfusion-reaction-hooks.json",
+            )
+        )
+        self.assertTrue(
+            cfg["hemolytic_transfusion_reaction_hooks"].configured
+        )
+        server, port, received = capture_server()
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        try:
+            cfg["hemolytic_transfusion_reaction_hooks"] = (
+                validate_hemolytic_transfusion_reaction_hooks(
+                    {"webhook_url":
+                     "http://127.0.0.1:%d/hooks" % port}
+                )
+            )
+            ward = build_ward(cfg, seed=42)
+            with Recorder(
+                path, ward.beds, ward.rate_hz, seed=42
+            ) as rec:
+                ward.recorder = rec
+                for _ in range(65):
+                    snap = ward.tick()
+            self.assertTrue(
+                ward.hemolytic_transfusion_reaction_hooks.wait(timeout=5)
+            )
+            self.assertEqual(len(received), 2)
+            payloads = sorted(
+                (json.loads(r[2]) for r in received),
+                key=lambda p: p["t"],
+            )
+            self.assertEqual(
+                [(p["event"], p["t"], p.get("bed"))
+                 for p in payloads],
+                [
+                    ("hemolytic_transfusion_reaction_started", 5.0, None),
+                    ("hemolytic_transfusion_reaction_ended", 60.0, None),
+                ],
+            )
+            for event in snap["hemolytic_transfusion_reaction"][
+                "events"
+            ]:
+                self.assertTrue(event["hook_invoked"])
+            summary = ward.hemolytic_transfusion_reaction_summary()
+            self.assertEqual(summary["event_count"], 2)
+            self.assertEqual(
+                summary["hemolytic_transfusion_reaction_hooks"],
+                {"configured": True, "invoked": 2,
+                 "failed": 0, "retries": 0, "delivered": 2},
+            )
+            run = summarize(path)
+            self.assertEqual(
+                run["hemolytic_transfusion_reaction"]["event_count"], 2
+            )
+            self.assertTrue(
+                run["hemolytic_transfusion_reaction"][
+                    "hemolytic_transfusion_reaction_hooks"
+                ]["configured"]
+            )
+            self.assertEqual(
+                run["hemolytic_transfusion_reaction"][
+                    "hemolytic_transfusion_reaction_hooks"
                 ]["invoked"],
                 2,
             )

@@ -277,14 +277,21 @@ fluids, broad-spectrum antibiotics, and
 urgent biliary drainage relieving the
 obstruction and settling it again — acute
 cholangitis starting or ending — fires the
-ward's ``acute_cholangitis_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
+ward's ``acute_cholangitis_hooks``; an incompatible
+transfusion destroys transfused red cells in a
+hemolytic transfusion reaction or stopping the
+transfusion, IV fluids, and supportive care
+halting the hemolysis and settling it again —
+hemolytic transfusion reaction starting or
+ending — fires the ward's
+``hemolytic_transfusion_reaction_hooks``; an alarm storm starting, ending, becoming fully acknowledged,
 or a bed's mean time to ack crossing the slowest-bed alert
 threshold — or dropping back below it — the ward raising at least
 ``threshold`` alarms within ``window_s`` seconds, the rate
 falling back below it, the storm's last alarm being
 acked, and a bed falling behind the threshold or recovering
 below it — fires the ward's ``alarm_storm_hooks``.
-All seventy share
+All seventy-one share
 the same ``AlertHooks`` machinery — the same webhook and
 callback channels, the same best-effort delivery — just a
 different event payload.
@@ -1389,6 +1396,25 @@ def validate_acute_cholangitis_hooks(value):
     return _validate_hooks(
         value, "acute_cholangitis",
         "acute_cholangitis_hooks",
+    )
+
+
+def validate_hemolytic_transfusion_reaction_hooks(value):
+    """Normalize a hemolytic-transfusion-reaction
+    hook config (see :func:`_validate_hooks`).
+
+    Fires when a hemolytic transfusion reaction
+    starts or ends — when an incompatible
+    transfusion destroys transfused red cells
+    and when stopping the transfusion, IV
+    fluids, and supportive care halt the
+    hemolysis and settle the hemolytic
+    transfusion reaction again — rather than
+    when a NEWS2 event fires.
+    """
+    return _validate_hooks(
+        value, "hemolytic_transfusion_reaction",
+        "hemolytic_transfusion_reaction_hooks",
     )
 
 

@@ -1806,6 +1806,17 @@ python3 -m ward.cli scenarios/acute-mesenteric-ischemia-hooks.json --seed 42
 # dead endpoint is logged, never fatal)
 python3 -m ward.cli scenarios/acute-cholangitis-hooks.json --seed 42
 
+# Hemolytic-transfusion-reaction hooks:
+# the same ward, with the hemolytic
+# transfusion reaction starting at 5 s and
+# stopping the transfusion, IV fluids, and
+# supportive care halting the hemolysis
+# and settling it at 60 s also POSTed to a
+# webhook (here a placeholder URL — point
+# it at your own endpoint; a dead endpoint
+# is logged, never fatal)
+python3 -m ward.cli scenarios/hemolytic-transfusion-reaction-hooks.json --seed 42
+
 # Toxic-shock-syndrome hooks: the same ward, with
 # the toxic shock syndrome starting at 5 s and
 # source control and clindamycin, antibiotics,
@@ -12719,6 +12730,105 @@ cholangitis at
 webhook, with 2 hook deliveries invoked
 and 0 failed against a stub server.
 
+## Hemolytic-transfusion-reaction hooks
+
+A patient with a hemolytic transfusion
+reaction is the moment a ward most needs
+the outside world to hear about it — and
+the moment someone needs to stop the
+transfusion and start IV fluids and
+supportive care, because the patient is
+deteriorating now and will keep drifting
+until the hemolytic transfusion reaction
+settles, as an incompatible transfusion
+destroys transfused red cells. A ward
+that wants the outside
+world to hear about that moment — a
+dashboard, a pager, the team treating
+the hemolytic transfusion reaction —
+configures hemolytic-transfusion-reaction
+hooks, the same channels as the NEWS2
+hooks (webhook and/or in-process
+callback), on the same best-effort,
+never-fatal terms:
+
+```json
+{"hemolytic_transfusion_reaction_hooks": {"webhook_url": "http://127.0.0.1:18099/hooks"}}
+```
+
+Two events fire.
+`hemolytic_transfusion_reaction_started`
+fires once, in the tick a patient
+develops a hemolytic transfusion
+reaction,
+with the hemolytic-transfusion-reaction
+window (`"at"`, `"ends"`, `"duration"`),
+the beds it covers — a
+hemolytic-transfusion-reaction window is
+per-bed, so only the beds the event
+targets — and the
+hemolytic-transfusion-reaction config, its
+drift rates and its recovery rate, so a
+hook knows how fast the patient will
+drift and recover.
+`hemolytic_transfusion_reaction_ended`
+fires once, in the tick
+stopping the transfusion, IV fluids, and
+supportive care halt the hemolysis and
+settle the hemolytic transfusion
+reaction,
+with the same window and config. A patient with a hemolytic transfusion
+reaction for fifty-five ticks fires
+once, not fifty-five times, and a second
+hemolytic-transfusion-reaction window fires
+again — the start and end are per
+event, not per run. An in-process
+callback gets the same payloads in the
+tick the event fires (Python API only —
+a scenario file cannot hold a callable),
+so scenario code can page the team
+directly. Each event records whether
+the hook was invoked (`"hook_invoked"`,
+False with no hooks) and any
+synchronous error (`"hook_errors"`), and
+the hemolytic-transfusion-reaction summary
+carries the current state
+(`"beds_affected"`, `"beds_drifting"`,
+`"max_drift"`, per-bed
+`"hemolytic_transfusion_reaction_active"`,
+`"hemolytic_transfusion_reaction_until"`,
+and `"drift"`), the event totals
+(`"event_count"`, the full `"events"`
+history) and the ward
+hemolytic-transfusion-reaction hook totals
+(`"hemolytic_transfusion_reaction_hooks"`:
+whether any hook is configured, how
+many deliveries were invoked, how many
+failed, how many retries were spent,
+and how many deliveries eventually
+landed) — in
+`GET /hemolytic-transfusion-reaction`, every
+snapshot and WebSocket frame, and the
+run summary (`--summary`). The same
+retry rules as the NEWS2 hooks apply — a
+failed webhook POST is retried with
+backoff up to `"max_retries"` times, and
+the event records `"hook_retries"` and
+`"hook_final_status"` alongside
+`"hook_invoked"`. Hooks are off by
+default, so a ward with none configured
+behaves exactly as before. See
+`scenarios/hemolytic-transfusion-reaction-hooks.json`
+for a runnable example: over a seeded
+65-tick run bed 0's patient has a
+hemolytic transfusion reaction from 5 s
+and stopping the transfusion, IV fluids,
+and supportive care halt the hemolysis
+and settle the hemolytic transfusion
+reaction at 60 s — POSTed to the configured
+webhook, with 2 hook deliveries invoked
+and 0 failed against a stub server.
+
 ## Acute-kidney-injury hooks
 
 A patient with acute kidney injury is the moment a
@@ -17982,3 +18092,25 @@ the hook totals.
   `GET /hemolytic-transfusion-reaction`
   endpoint, and the run summary)
   — done in v0.190.0
+- Hemolytic-transfusion-reaction hooks
+  (when a patient develops a hemolytic
+  transfusion reaction or stopping the
+  transfusion, IV fluids, and supportive
+  care halt the hemolysis and settle the
+  hemolytic transfusion reaction, the ward
+  POSTs an
+  `hemolytic_transfusion_reaction_started` /
+  `hemolytic_transfusion_reaction_ended`
+  event to a configured webhook and/or
+  in-process callback, on the same
+  best-effort, never-fatal terms as the
+  other chaos hooks — with the
+  hemolytic-transfusion-reaction window, the
+  beds it covers, and the
+  hemolytic-transfusion-reaction drift and
+  recovery config; the event history and
+  hook totals in
+  `GET /hemolytic-transfusion-reaction`, every
+  snapshot, WebSocket frame, and the run
+  summary)
+  — done in v0.191.0

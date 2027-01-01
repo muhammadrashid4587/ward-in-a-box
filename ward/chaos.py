@@ -4946,6 +4946,16 @@ class ChaosEngine:
         # fires again.
         self._acute_cholangitis_started = set()
         self._acute_cholangitis_ended = set()
+        # Hemolytic-transfusion-reaction events
+        # fire their start hook once, on the
+        # first tick inside the window, and
+        # their end hook once, on the first
+        # tick after it — a second hemolytic
+        # transfusion reaction window on the
+        # same beds is a new event, so it
+        # fires again.
+        self._hemolytic_transfusion_reaction_started = set()
+        self._hemolytic_transfusion_reaction_ended = set()
 
     def stockouts(self, ward, now):
         """Active pharmacy stockouts: ``{bed_id: {med, ...}}``.
@@ -6367,6 +6377,38 @@ class ChaosEngine:
                 ):
                     self._acute_cholangitis_ended.add(id(ev))
                     ward._acute_cholangitis_ended(ev, now)
+            # Hemolytic transfusion reaction:
+            # the start hook fires once, on the
+            # first tick inside the window, and
+            # the end hook once, on the first
+            # tick after it — so scenario code
+            # hears the hemolytic transfusion reaction
+            # start and
+            # stopping the transfusion,
+            # IV fluids, and supportive care
+            # halting the hemolysis and settling
+            # the hemolytic transfusion reaction
+            # exactly once per event, even
+            # across a run that ticks past the
+            # end. The check runs before the
+            # active gate below, so an end is
+            # caught on the tick the window
+            # closes. An
+            # hemolytic-transfusion-reaction window
+            # is per-bed, so the payload names
+            # the beds the event covers, not
+            # the whole ward.
+            if ev.type == "hemolytic_transfusion_reaction":
+                if ev.active(now):
+                    if id(ev) not in self._hemolytic_transfusion_reaction_started:
+                        self._hemolytic_transfusion_reaction_started.add(id(ev))
+                        ward._hemolytic_transfusion_reaction_started(ev, now)
+                elif (
+                    id(ev) in self._hemolytic_transfusion_reaction_started
+                    and id(ev) not in self._hemolytic_transfusion_reaction_ended
+                ):
+                    self._hemolytic_transfusion_reaction_ended.add(id(ev))
+                    ward._hemolytic_transfusion_reaction_ended(ev, now)
             # Staff shortage: the start hook fires once, on the
             # first tick inside the window, and the end hook
             # once, on the first tick after it — so scenario

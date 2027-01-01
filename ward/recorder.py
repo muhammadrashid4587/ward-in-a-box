@@ -3898,7 +3898,13 @@ def summarize(path):
         # hemolytic_transfusion_reaction, how
         # many are drifting, the largest
         # drift per vital, and each
-        # drifting bed's drift — so a run's
+        # drifting bed's drift — plus how many
+        # hemolytic-transfusion-reaction hook
+        # events fired this run, and whether
+        # the hemolytic-transfusion-reaction
+        # hooks are configured and how many
+        # hook deliveries were invoked, failed,
+        # retried, and delivered — so a run's
         # hemolytic_transfusion_reaction and
         # its clinical cost are visible
         # without replaying every tick.
@@ -3924,6 +3930,23 @@ def summarize(path):
                     ]
                     if b["drifting"]
                 },
+                "event_count": (
+                    last_hemolytic_transfusion_reaction.get(
+                        "event_count", 0
+                    )
+                ),
+                "hemolytic_transfusion_reaction_hooks": (
+                    last_hemolytic_transfusion_reaction.get(
+                        "hemolytic_transfusion_reaction_hooks",
+                        {
+                            "configured": False,
+                            "invoked": 0,
+                            "failed": 0,
+                            "retries": 0,
+                            "delivered": 0,
+                        },
+                    )
+                ),
             }
             if last_hemolytic_transfusion_reaction is not None
             else None
